@@ -3159,7 +3159,7 @@ fn notp_samples() -> Vec<Sample> {
             "list_ledgers_request",
             permguard_notp::ListLedgersRequest {
                 round: Some(permguard_notp::Round {
-                    data_plane:
+                    follower:
                         "permguard://cluster.local/global/local-region/platform/data-plane/dp-01"
                             .into(),
                     plane_id: String::new(),
@@ -3208,7 +3208,7 @@ fn notp_samples() -> Vec<Sample> {
             "list_ledgers_request",
             permguard_notp::ListLedgersRequest {
                 round: Some(permguard_notp::Round {
-                    data_plane:
+                    follower:
                         "permguard://cluster.local/global/local-region/platform/data-plane/dp-01"
                             .into(),
                     plane_id: String::new(),

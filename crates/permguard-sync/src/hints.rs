@@ -27,10 +27,10 @@ use tracing::{debug, warn};
 
 use super::source::TaskSelections;
 
-const COMPONENT: &str = "data-plane";
-
 /// What every task's watch reads: the tasks, the narrowing, where the mirrors are, what to wake.
 pub struct Watching {
+    /// Who runs the watches.
+    pub runner: &'static crate::Runner,
     pub tasks: Arc<dyn MemberTasks>,
     pub selections: TaskSelections,
     pub root: PathBuf,
@@ -75,7 +75,7 @@ async fn watch_one(watching: Arc<Watching>, task: MemberTask) {
                     Ok(hints) => {
                         debug!(
                             event.name = "sync.hinted",
-                            component = COMPONENT,
+                            component = watching.runner.component,
                             task = task.task_id.as_str(),
                             refs = hints.len(),
                             "a ref moved: the round runs now"
@@ -88,7 +88,7 @@ async fn watch_one(watching: Arc<Watching>, task: MemberTask) {
                         // is open again.
                         warn!(
                             event.name = "sync.watch_lost",
-                            component = COMPONENT,
+                            component = watching.runner.component,
                             task = task.task_id.as_str(),
                             error = %refusal,
                             "the task's watch ended: the round runs now, then the watch reopens"
@@ -100,7 +100,7 @@ async fn watch_one(watching: Arc<Watching>, task: MemberTask) {
             },
             Err(refusal) => debug!(
                 event.name = "sync.watch_unopened",
-                component = COMPONENT,
+                component = watching.runner.component,
                 task = task.task_id.as_str(),
                 error = %refusal,
                 "the task's watch did not open: polling covers it"
@@ -142,7 +142,7 @@ pub async fn run(watching: Arc<Watching>, mut stop: tokio::sync::watch::Receiver
             if unwatched.insert(label.clone()) {
                 debug!(
                     event.name = "sync.watch_skipped",
-                    component = COMPONENT,
+                    component = watching.runner.component,
                     task = task.task_id.as_str(),
                     max_concurrency = task.max_concurrency,
                     "the task allows one session at a time, which its rounds take: it is not \
@@ -396,6 +396,7 @@ mod tests {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let watching = tokio::spawn(run(
             Arc::new(Watching {
+                runner: &crate::TEST_RUNNER,
                 tasks: Arc::clone(&tasks) as Arc<dyn MemberTasks>,
                 selections: TaskSelections::default(),
                 root: root.clone(),
@@ -457,6 +458,7 @@ mod tests {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let watching = tokio::spawn(run(
             Arc::new(Watching {
+                runner: &crate::TEST_RUNNER,
                 tasks: Arc::clone(&tasks) as Arc<dyn MemberTasks>,
                 selections: TaskSelections::default(),
                 root,
@@ -514,6 +516,7 @@ mod tests {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let watching = tokio::spawn(run(
             Arc::new(Watching {
+                runner: &crate::TEST_RUNNER,
                 tasks: Arc::clone(&tasks) as Arc<dyn MemberTasks>,
                 selections: TaskSelections::default(),
                 root,

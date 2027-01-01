@@ -85,8 +85,8 @@ pub(crate) fn report(context: &super::round::Context, authority: HostId) -> perm
     fences.sort_by_key(|fence| fence.tenant);
     fences.dedup_by_key(|fence| fence.tenant);
     permguard_notp::Round {
-        data_plane: context
-            .data_plane
+        follower: context
+            .follower
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_default(),
@@ -100,6 +100,7 @@ pub(crate) fn report(context: &super::round::Context, authority: HostId) -> perm
 /// `authority`'s fences, when every listing answered them: the highest generation of each tenant.
 /// A round whose listings answered none is kept as answered, the fences held unconfirmed.
 pub(crate) fn confirmed(
+    runner: &crate::Runner,
     root: &std::path::Path,
     authority: HostId,
     answered: Option<Vec<permguard_notp::MirroredFence>>,
@@ -113,9 +114,8 @@ pub(crate) fn confirmed(
             event.name = "sync.fences_unconfirmed",
             component = COMPONENT,
             server = super::round::source_key(authority).as_str(),
-            "the coordinator answered no fences this round: once tenants.fence.ack_timeout has \
-             passed since a round confirmed them, this plane serves none of the zones it mirrors \
-             from it until a round does"
+            "{}",
+            runner.no_fences
         );
         // Only a round of this boot is kept as answered: one of an earlier boot confirms nothing.
         if let Some(held) = permguard_mirror::fences::read(root, authority)
@@ -211,7 +211,8 @@ mod tests {
         super::super::round::Context {
             cleanup: Some(spool as Arc<dyn Cleanup>),
             expire_after: None,
-            data_plane: None,
+            runner: &crate::TEST_RUNNER,
+            follower: None,
             plane_id: String::new(),
             tasks: None,
             selections: Default::default(),
@@ -243,7 +244,8 @@ mod tests {
         let plane_id = "0198f2aa-0000-7000-8000-0000000000dd";
         let context = super::super::round::Context {
             expire_after: Some(std::time::Duration::from_secs(600)),
-            data_plane: Some(
+            runner: &crate::TEST_RUNNER,
+            follower: Some(
                 permguard_core::identifier::PermguardId::parse(
                     "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01",
                 )
@@ -266,7 +268,7 @@ mod tests {
         let report = super::report(&context, AUTHORITY);
         assert_eq!(report.plane_id, plane_id);
         assert_eq!(
-            report.data_plane,
+            report.follower,
             "permguard://cluster.local/global/local-region/platform/data-plane/billing-dp-01"
         );
         assert_eq!(report.expire_after, Some(600));

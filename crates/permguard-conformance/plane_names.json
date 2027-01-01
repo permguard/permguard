@@ -1881,20 +1881,6 @@
       }
     },
     {
-      "source": "crates/permguard-mirror/src/block.rs",
-      "until": "WP-08",
-      "names": {
-        "permguard_authz": 1
-      }
-    },
-    {
-      "source": "crates/permguard-notp/src/mirror.rs",
-      "until": "WP-08",
-      "names": {
-        "data plane": 3
-      }
-    },
-    {
       "source": "crates/permguard-offline/src/factories.rs",
       "until": "WP-08",
       "names": {
@@ -1962,45 +1948,6 @@
       "until": "WP-08",
       "names": {
         "control plane": 1
-      }
-    },
-    {
-      "source": "crates/permguard-sync/src/fenced.rs",
-      "until": "WP-08",
-      "names": {
-        "data plane": 2,
-        "fence ack": 1,
-        "tenants.…": 1
-      }
-    },
-    {
-      "source": "crates/permguard-sync/src/hints.rs",
-      "until": "WP-08",
-      "names": {
-        "data plane": 5
-      }
-    },
-    {
-      "source": "crates/permguard-sync/src/progress.rs",
-      "until": "WP-08",
-      "names": {
-        "\"control\"": 1,
-        "data plane": 2
-      }
-    },
-    {
-      "source": "crates/permguard-sync/src/round.rs",
-      "until": "WP-08",
-      "names": {
-        "control plane": 1,
-        "data plane": 43
-      }
-    },
-    {
-      "source": "crates/permguard-sync/src/source.rs",
-      "until": "WP-08",
-      "names": {
-        "data plane": 2
       }
     }
   ]

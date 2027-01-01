@@ -269,7 +269,7 @@ impl Mirror {
             .collect::<Vec<_>>();
         tenants.extend(acknowledged.iter().map(|(tenant, _, _)| *tenant));
         let report = crate::fences::Report {
-            data_plane: round.data_plane.clone(),
+            data_plane: round.follower.clone(),
             plane_id: round.plane_id.clone(),
             expire_after: round.expire_after,
             acknowledged,

@@ -35,3 +35,5 @@ permguard-host = { workspace = true, features = ["test-support"] }
 ring.workspace = true
 # `start_paused` lets a round's waits be tested without waiting.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+# What a round says is read from its log lines.
+tracing-subscriber.workspace = true

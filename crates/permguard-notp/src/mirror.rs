@@ -19,7 +19,7 @@
 //!
 //! ListLedgersRequest = {1 held: [{1 zone_id, 2 ledger_id}], ? 2 after: {1 zone_id, 2 ledger_id},
 //!                       ? 3 round: Round}
-//! Round              = {1 data_plane, 2 plane_id, ? 3 expire_after,
+//! Round              = {1 follower, 2 plane_id, ? 3 expire_after,
 //!                       4 fences: [{1 tenant, 2 generation, 3 cleaned}]}
 //! ListLedgersAnswer  = {1 ledgers: [{1 zone_id, 2 zone_name, 3 ledger_id, 4 ledger_name,
 //!                       5 tenant}], 2 complete, ? 3 deleted: [{1 zone_id, 2 ledger_id}],
@@ -203,7 +203,7 @@ pub const MAX_FENCES: usize = 4096;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Round {
     /// The Data Plane's identifier.
-    pub data_plane: String,
+    pub follower: String,
     /// The replica's space on its Host.
     pub plane_id: String,
     /// `dataPlane.mirrors.expire_after`, in seconds; absent when it runs with none.
@@ -263,7 +263,7 @@ impl Round {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut pairs = vec![
-            (1, Value::Text(self.data_plane.clone())),
+            (1, Value::Text(self.follower.clone())),
             (2, Value::Text(self.plane_id.clone())),
         ];
         if let Some(expire_after) = self.expire_after {
@@ -295,7 +295,7 @@ impl Round {
             ));
         }
         Ok(Self {
-            data_plane: text(need(pairs, 1)?)?,
+            follower: text(need(pairs, 1)?)?,
             plane_id: text(need(pairs, 2)?)?,
             expire_after: field(pairs, 3).map(uint).transpose()?,
             fences,

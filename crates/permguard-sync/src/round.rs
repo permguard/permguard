@@ -38,8 +38,6 @@ use tracing::{debug, error, info, warn};
 use crate::layout::{self, Mirror};
 use crate::measure;
 
-const COMPONENT: &str = "data-plane";
-
 /// What one round did, for the log line, the audit record and the gauges.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -158,6 +156,8 @@ impl std::fmt::Debug for Holds {
 
 /// Everything a round needs, resolved once at start.
 pub struct Context {
+    /// Who runs the round.
+    pub runner: &'static crate::Runner,
     /// The member side of `policy.mirror` (WP-7.2a): the tasks this Host holds, snapshot every
     /// round, and a session on each. `None` where the Host holds no memberships.
     pub tasks: Option<Arc<dyn MemberTasks>>,
@@ -176,9 +176,9 @@ pub struct Context {
     /// `dataPlane.mirrors.expire_after`, which every round reports to its coordinators
     /// (`req1-iam-community.md`, Tenants): what an `expired` exclusion is checked against.
     pub expire_after: Option<Duration>,
-    /// The Data Plane's identifier, which every round reports; none when no credential names it,
-    /// which the report's wire text writes empty.
-    pub data_plane: Option<permguard_core::identifier::PermguardId>,
+    /// The identifier of the Plane that follows the tasks, which every round reports; none when no
+    /// credential names it, which the report's wire text writes empty.
+    pub follower: Option<permguard_core::identifier::PermguardId>,
     /// The replica's space on its Host, the plane id of the Host's registry, which every round
     /// reports beside its Host: a fence is acknowledged by replica (`req1-iam-community.md`
     /// Tenants); empty for a Data Plane of a Host with no registry.
@@ -245,13 +245,12 @@ pub async fn run(context: Arc<Context>) -> Outcome {
             // so it is never mistaken for a quiet plane.
             warn!(
                 event.name = "sync.no_task",
-                component = COMPONENT,
-                "this Host holds no active `policy.mirror` task: it mirrors nothing, and serves only \
-                 the mirrors it already holds, until its join at start is admitted by a grant at \
-                 the Control Plane `dataPlane.control` names, or its membership is resumed"
+                component = context.runner.component,
+                "{}",
+                context.runner.no_task
             );
         }
-        context.selections.report_unmatched(&held);
+        context.selections.report_unmatched(context.runner, &held);
         required.extend(held.iter().filter(|task| task.required).map(task_label));
         // A required task the file leaves out still counts for readiness: the signed manifest
         // says what the plane waits for, not a local file (WP-7.2a).
@@ -282,6 +281,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
             let round_started = std::time::SystemTime::now();
             let report = super::fenced::report(&context, coordinator.authority);
             match listed(
+                context.runner,
                 tasks.as_ref(),
                 &coordinator,
                 &context.selections,
@@ -300,6 +300,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                     fences,
                 }) => {
                     super::fenced::confirmed(
+                        context.runner,
                         &context.root,
                         coordinator.authority,
                         fences,
@@ -310,7 +311,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                     sessions.extend(opened);
                     debug!(
                         event.name = "sync.discovered",
-                        component = COMPONENT,
+                        component = context.runner.component,
                         server = key.as_str(),
                         mirrors = found.len(),
                         complete,
@@ -323,7 +324,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                     } else {
                         warn!(
                             event.name = "sync.listing_incomplete",
-                            component = COMPONENT,
+                            component = context.runner.component,
                             server = key.as_str(),
                             mirrors = found.len(),
                             "the coordinator's listing is not complete: the ledgers past the ones \
@@ -337,7 +338,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                     Some(code) => {
                         warn!(
                             event.name = "sync.server_refused",
-                            component = COMPONENT,
+                            component = context.runner.component,
                             server = key.as_str(),
                             code = code.as_str(),
                             error = %error,
@@ -350,7 +351,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                         outcome.unreachable += 1;
                         warn!(
                             event.name = "sync.server_unreachable",
-                            component = COMPONENT,
+                            component = context.runner.component,
                             server = key.as_str(),
                             error = %error,
                             "the coordinator did not answer: nothing it serves is removed on its \
@@ -387,7 +388,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
         if later.identity.authority != kept.identity.authority {
             warn!(
                 event.name = "sync.mirror_claimed",
-                component = COMPONENT,
+                component = context.runner.component,
                 server = later.server.as_str(),
                 ledger = later.mirror.label().as_str(),
                 "another coordinator lists these ids too: they are mirrored from one coordinator \
@@ -422,10 +423,10 @@ pub async fn run(context: Arc<Context>) -> Outcome {
             }),
         ));
         if running.len() >= parallelism {
-            outcome.absorb(join(&mut running).await);
+            outcome.absorb(join(context.runner, &mut running).await);
         }
     }
-    outcome.absorb(join(&mut running).await);
+    outcome.absorb(join(context.runner, &mut running).await);
 
     // Reap, but only what a coordinator that *answered this round* no longer wants.
     let known = Known {
@@ -441,7 +442,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
     // Once this round's sessions leased what they could: the mirrors of a task past its offline
     // grace are not served until its coordinator leases it again (BUG-0437).
     if let Some(tasks) = &context.tasks {
-        mark_lapsed(&context.root, &tasks.lapsed_tasks());
+        mark_lapsed(context.runner, &context.root, &tasks.lapsed_tasks());
     }
     // Two mirrors answering to one name are refused at the decision path: said here too, every
     // round, so the contest is seen before a request is refused over it (WP-7.2a).
@@ -449,7 +450,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
         outcome.contested += 1;
         warn!(
             event.name = "sync.ledger_contested",
-            component = COMPONENT,
+            component = context.runner.component,
             zone = zone.as_str(),
             ledger = ledger.as_str(),
             mirrors = claimants.join(", ").as_str(),
@@ -469,6 +470,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
     outcome.stale = staleness(&context, &required);
     // What each task's mirrors came to, on its own session (WP-7.2d).
     super::progress::report(
+        context.runner,
         &context.root,
         &sessions,
         context.stale_after,
@@ -527,7 +529,10 @@ impl Outcome {
 }
 
 /// Waits for the running mirrors and counts how they ended, by the server that offered each.
-async fn join(running: &mut Vec<(String, tokio::task::JoinHandle<(Mirror, Attempt)>)>) -> Tally {
+async fn join(
+    runner: &crate::Runner,
+    running: &mut Vec<(String, tokio::task::JoinHandle<(Mirror, Attempt)>)>,
+) -> Tally {
     let mut tally = Tally::default();
     for (server, handle) in running.drain(..) {
         match handle.await {
@@ -556,7 +561,7 @@ async fn join(running: &mut Vec<(String, tokio::task::JoinHandle<(Mirror, Attemp
                 *tally.failed_by_server.entry(server).or_default() += 1;
                 warn!(
                     event.name = "sync.mirror_panicked",
-                    component = COMPONENT,
+                    component = runner.component,
                     error = %error,
                     "a mirror task ended abnormally"
                 );
@@ -672,6 +677,7 @@ pub(super) fn by_coordinator(tasks: Vec<MemberTask>) -> Vec<Coordinator> {
 /// its ledgers of the coordinator's authority. A task that cannot be opened or listed fails
 /// the coordinator for this round.
 async fn listed(
+    runner: &crate::Runner,
     tasks: &dyn MemberTasks,
     coordinator: &Coordinator,
     selections: &super::source::TaskSelections,
@@ -700,7 +706,7 @@ async fn listed(
         let Some(ring) = session.ring() else {
             warn!(
                 event.name = "sync.task_unverified_ring",
-                component = COMPONENT,
+                component = runner.component,
                 task = task.task_id.as_str(),
                 "the session presented no coordinator `control.attest` set this Host can verify: \
                  none of the task's ledgers is mirrored"
@@ -831,7 +837,7 @@ pub fn task_label(task: &MemberTask) -> String {
 
 /// Marks every mirror a task of `lapsed` listed as lapsed, and clears the mark of every other
 /// (BUG-0437): the coordinator signed how long its policies are served unreached.
-pub(crate) fn mark_lapsed(root: &std::path::Path, lapsed: &[LapsedTask]) {
+pub(crate) fn mark_lapsed(runner: &crate::Runner, root: &std::path::Path, lapsed: &[LapsedTask]) {
     for mirror in permguard_mirror::held::mirrors(root) {
         let lapse = mirror.identity.task.as_deref().and_then(|label| {
             lapsed.iter().find(|task| {
@@ -853,7 +859,7 @@ pub(crate) fn mark_lapsed(root: &std::path::Path, lapsed: &[LapsedTask]) {
         );
         warn!(
             event.name = "sync.mirror_lapsed",
-            component = COMPONENT,
+            component = runner.component,
             ledger = mirror.log_id().as_str(),
             reason = reason.as_str(),
             "a mirror's task is past its offline grace: it is not served until its coordinator \
@@ -862,7 +868,7 @@ pub(crate) fn mark_lapsed(root: &std::path::Path, lapsed: &[LapsedTask]) {
         if let Err(error) = permguard_mirror::held::mark_lapsed(&mirror.path, &reason) {
             error!(
                 event.name = "sync.mirror_lapse_unrecorded",
-                component = COMPONENT,
+                component = runner.component,
                 ledger = mirror.log_id().as_str(),
                 error = error.as_str(),
                 "a mirror past its task's offline grace could not be marked: the next round tries \
@@ -893,7 +899,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
     {
         warn!(
             event.name = "sync.mirror_claimed",
-            component = COMPONENT,
+            component = context.runner.component,
             server = server,
             ledger = mirror.label().as_str(),
             "another coordinator's mirror holds these ids: it is not pulled from this one"
@@ -909,6 +915,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
         Ok(permit) => permit,
         Err(_) => return Attempt::Failed,
     };
+    let runner = context.runner;
     let work = blocking(move || {
         let _permit = permit;
         std::fs::create_dir_all(&path).map_err(|error| format!("creating the mirror: {error}"))?;
@@ -950,7 +957,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             if unanchored {
                 warn!(
                     event.name = "sync.checkpoint_unreadable",
-                    component = COMPONENT,
+                    component = runner.component,
                     ledger = label.as_str(),
                     error = error.as_str(),
                     "the mirror's checkpoint did not parse and its journal holds no state: it is \
@@ -960,7 +967,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             } else {
                 warn!(
                     event.name = "sync.checkpoint_repaired",
-                    component = COMPONENT,
+                    component = runner.component,
                     ledger = label.as_str(),
                     error = error.as_str(),
                     "the mirror's checkpoint did not parse: it is written again from the mirror's \
@@ -1022,7 +1029,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             if let Some((held_counter, held_head)) = replaced {
                 warn!(
                     event.name = "sync.mirror_reanchored",
-                    component = COMPONENT,
+                    component = context.runner.component,
                     server = server,
                     ledger = mirror.label().as_str(),
                     counter = counter,
@@ -1058,7 +1065,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             if fetched > 0 {
                 info!(
                     event.name = "sync.mirrored",
-                    component = COMPONENT,
+                    component = context.runner.component,
                     server = server,
                     ledger = mirror.label().as_str(),
                     counter = counter,
@@ -1092,7 +1099,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             );
             debug!(
                 event.name = "sync.ledger_empty",
-                component = COMPONENT,
+                component = context.runner.component,
                 server = server,
                 ledger = mirror.label().as_str(),
                 "the ledger has no history yet: the mirror waits for the first commit"
@@ -1112,7 +1119,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             if let Err(marking) = permguard_mirror::held::mark_diverged(&mirror_path, &error) {
                 error!(
                     event.name = "sync.mirror_unmarked",
-                    component = COMPONENT,
+                    component = context.runner.component,
                     ledger = mirror.label().as_str(),
                     error = %marking,
                     "the divergence could not be recorded: the mirror is still served"
@@ -1120,7 +1127,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             }
             error!(
                 event.name = "sync.mirror_diverged",
-                component = COMPONENT,
+                component = context.runner.component,
                 server = server,
                 ledger = mirror.label().as_str(),
                 error = %error,
@@ -1142,7 +1149,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             if matches!(warm(context, served).await, Attempt::Damaged) {
                 warn!(
                     event.name = "sync.mirror_failed",
-                    component = COMPONENT,
+                    component = context.runner.component,
                     server = server,
                     ledger = mirror.label().as_str(),
                     error = %error,
@@ -1154,7 +1161,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             }
             warn!(
                 event.name = "sync.mirror_failed",
-                component = COMPONENT,
+                component = context.runner.component,
                 server = server,
                 ledger = mirror.label().as_str(),
                 error = %error,
@@ -1172,7 +1179,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             if matches!(warm(context, served).await, Attempt::Damaged) {
                 warn!(
                     event.name = "sync.mirror_timeout",
-                    component = COMPONENT,
+                    component = context.runner.component,
                     server = server,
                     ledger = mirror.label().as_str(),
                     deadline.seconds = context.deadline.as_secs(),
@@ -1184,7 +1191,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             }
             warn!(
                 event.name = "sync.mirror_timeout",
-                component = COMPONENT,
+                component = context.runner.component,
                 server = server,
                 ledger = mirror.label().as_str(),
                 deadline.seconds = context.deadline.as_secs(),
@@ -1234,7 +1241,7 @@ fn staleness(
         let is_required = required.contains(&source);
         warn!(
             event.name = "sync.mirror_stale",
-            component = COMPONENT,
+            component = context.runner.component,
             ledger = mirror.label().as_str(),
             source = source.as_str(),
             required = is_required,
@@ -1280,7 +1287,7 @@ async fn warm(context: &Context, served: &Served) -> Attempt {
             if *compiled > 0 {
                 info!(
                     event.name = "sync.ledger_ready",
-                    component = COMPONENT,
+                    component = context.runner.component,
                     ledger = served.mirror.label().as_str(),
                     partitions = compiled,
                     "the ledger is compiled and ready to answer decisions"
@@ -1294,7 +1301,7 @@ async fn warm(context: &Context, served: &Served) -> Attempt {
         crate::Warmed::Damaged(detail) => {
             warn!(
                 event.name = "sync.ledger_damaged",
-                component = COMPONENT,
+                component = context.runner.component,
                 ledger = served.mirror.label().as_str(),
                 error = detail.as_str(),
                 "the mirror is present and could not be read for serving: it is refused \
@@ -1394,7 +1401,7 @@ fn reap(
                 Ok(true) => {
                     info!(
                         event.name = "sync.mirror_restored",
-                        component = COMPONENT,
+                        component = context.runner.component,
                         ledger = mirror.label().as_str(),
                         "its task lists the mirror again: it is no longer a reap candidate"
                     );
@@ -1403,7 +1410,7 @@ fn reap(
                 Ok(false) => {}
                 Err(error) => warn!(
                     event.name = "sync.tombstone_unremovable",
-                    component = COMPONENT,
+                    component = context.runner.component,
                     ledger = mirror.label().as_str(),
                     error = error.as_str(),
                     "the tombstone of a listed mirror could not be removed"
@@ -1421,7 +1428,7 @@ fn reap(
             }
             info!(
                 event.name = "sync.mirror_ended",
-                component = COMPONENT,
+                component = context.runner.component,
                 ledger = mirror.label().as_str(),
                 reason,
                 "this Host knows the mirror is no longer served — its membership ended, its \
@@ -1452,7 +1459,7 @@ fn reap(
                 None => {
                     debug!(
                         event.name = "sync.reap_skipped",
-                        component = COMPONENT,
+                        component = context.runner.component,
                         ledger = mirror.label().as_str(),
                         task = task.as_str(),
                         "the task that listed it did not list whole this round: nothing is removed"
@@ -1469,7 +1476,7 @@ fn reap(
             Some(server) => {
                 debug!(
                     event.name = "sync.reap_skipped",
-                    component = COMPONENT,
+                    component = context.runner.component,
                     ledger = mirror.label().as_str(),
                     server = server.as_str(),
                     "its server did not answer this round: nothing is removed on its account"
@@ -1486,7 +1493,7 @@ fn reap(
                 );
                 warn!(
                     event.name = "sync.reap_unattributable",
-                    component = COMPONENT,
+                    component = context.runner.component,
                     ledger = mirror.label().as_str(),
                     "the mirror names no server: it was left in place"
                 );
@@ -1503,7 +1510,7 @@ fn reap(
                     // Unreadable: the candidacy starts again, never shortened.
                     warn!(
                         event.name = "sync.tombstone_unreadable",
-                        component = COMPONENT,
+                        component = context.runner.component,
                         ledger = mirror.label().as_str(),
                         error = error.as_str(),
                         "the mirror's tombstone could not be read: its grace starts again"
@@ -1521,7 +1528,7 @@ fn reap(
                     Ok(()) => {
                         info!(
                             event.name = "sync.mirror_tombstoned",
-                            component = COMPONENT,
+                            component = context.runner.component,
                             ledger = mirror.label().as_str(),
                             grace.seconds = context.reap_grace.as_secs(),
                             "its task no longer lists the mirror: it is a reap candidate, and \
@@ -1531,7 +1538,7 @@ fn reap(
                     }
                     Err(error) => warn!(
                         event.name = "sync.reap_refused",
-                        component = COMPONENT,
+                        component = context.runner.component,
                         ledger = mirror.label().as_str(),
                         error = error.as_str(),
                         "the mirror's tombstone could not be written: it was left in place"
@@ -1542,7 +1549,7 @@ fn reap(
             if now.saturating_sub(first) < context.reap_grace.as_secs() {
                 debug!(
                     event.name = "sync.reap_deferred",
-                    component = COMPONENT,
+                    component = context.runner.component,
                     ledger = mirror.label().as_str(),
                     "the mirror is a reap candidate within its grace"
                 );
@@ -1573,7 +1580,7 @@ fn held_by_a_hold(context: &Context, mirror: &Mirror, now: u64) -> bool {
         Ok(true) => {
             info!(
                 event.name = "sync.reap_held",
-                component = COMPONENT,
+                component = context.runner.component,
                 ledger = mirror.label().as_str(),
                 "a hold keeps this ledger: the mirror stays"
             );
@@ -1582,7 +1589,7 @@ fn held_by_a_hold(context: &Context, mirror: &Mirror, now: u64) -> bool {
         Err(error) => {
             warn!(
                 event.name = "sync.reap_refused",
-                component = COMPONENT,
+                component = context.runner.component,
                 ledger = mirror.label().as_str(),
                 error = error.as_str(),
                 "the holds could not be read: nothing is removed"
@@ -1607,7 +1614,7 @@ fn remove_reaped(
             );
             info!(
                 event.name = "sync.reaped",
-                component = COMPONENT,
+                component = context.runner.component,
                 ledger = mirror.label().as_str(),
                 reason,
                 "the mirror is no longer followed and was removed"
@@ -1618,7 +1625,7 @@ fn remove_reaped(
         Err(error) => {
             warn!(
                 event.name = "sync.reap_refused",
-                component = COMPONENT,
+                component = context.runner.component,
                 ledger = mirror.label().as_str(),
                 error = %format!("{error:#}"),
                 "the mirror was left in place"
@@ -1643,10 +1650,7 @@ fn holdings(context: &Context) {
     let held: std::collections::BTreeSet<String> = present.iter().map(mirror_key).collect();
     for (metric, how) in [
         (&measure::MIRROR_AGE, permguard_core::Aggregate::Max),
-        (
-            &permguard_mirror::block::BLOCKED,
-            permguard_core::Aggregate::Sum,
-        ),
+        (&context.runner.blocked, permguard_core::Aggregate::Sum),
     ] {
         context
             .metrics

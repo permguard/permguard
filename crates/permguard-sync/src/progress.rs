@@ -28,8 +28,6 @@ use tracing::warn;
 
 use super::layout;
 
-const COMPONENT: &str = "data-plane";
-
 /// The progress states, most urgent first.
 pub const UNVERIFIED: &str = "unverified";
 pub const DIVERGED: &str = "diverged";
@@ -51,6 +49,7 @@ fn urgency(state: &str) -> u8 {
 /// The snapshot `task` reports: one resource per mirror of it under `root`, the most urgent first
 /// and no more than a report carries.
 pub fn resources(
+    runner: &crate::Runner,
     root: &Path,
     task: &MemberTask,
     stale_after: Option<Duration>,
@@ -60,7 +59,7 @@ pub fn resources(
     let plane = permguard_core::authz::Resource::parse(&task.resource)
         .ok()
         .and_then(|resource| resource.plane_id().map(ToOwned::to_owned))
-        .unwrap_or_else(|| "control".to_owned());
+        .unwrap_or_else(|| runner.listed_plane.to_owned());
     let Ok(held) = layout::on_disk(root) else {
         return Vec::new();
     };
@@ -160,13 +159,14 @@ fn one(
 /// Reports every task's snapshot on its session, within `deadline`; a report that fails is
 /// logged, and the next round reports again.
 pub async fn report(
+    runner: &crate::Runner,
     root: &Path,
     sessions: &[(MemberTask, super::task::Shared)],
     stale_after: Option<Duration>,
     deadline: Duration,
 ) {
     for (task, session) in sessions {
-        let resources = resources(root, task, stale_after);
+        let resources = resources(runner, root, task, stale_after);
         let sent = tokio::time::timeout(deadline, async {
             session.lock().await.report(resources).await
         })
@@ -178,7 +178,7 @@ pub async fn report(
         };
         warn!(
             event.name = "sync.progress_failed",
-            component = COMPONENT,
+            component = runner.component,
             task = task.task_id.as_str(),
             error = failure.as_str(),
             "the task's progress could not be reported: the next round reports it again"
@@ -370,7 +370,7 @@ mod tests {
             Some(1),
         );
 
-        let reported = resources(&root, &task(), None);
+        let reported = resources(&crate::TEST_RUNNER, &root, &task(), None);
         let states: Vec<(String, &str)> = reported
             .iter()
             .map(|resource| (resource.resource.clone(), resource.state.as_str()))
@@ -414,7 +414,12 @@ mod tests {
             .expect("the marker")
             .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
             .expect("aged");
-        let reported = resources(&root, &task(), Some(Duration::from_secs(60)));
+        let reported = resources(
+            &crate::TEST_RUNNER,
+            &root,
+            &task(),
+            Some(Duration::from_secs(60)),
+        );
         let stale: Vec<&ProgressResource> = reported
             .iter()
             .filter(|resource| resource.state == STALE)
@@ -456,7 +461,7 @@ mod tests {
             "unverified",
             None,
         );
-        let reported = resources(&root, &task(), None);
+        let reported = resources(&crate::TEST_RUNNER, &root, &task(), None);
         assert_eq!(reported.len(), MAX_PROGRESS_RESOURCES);
         assert_eq!(reported[0].state, UNVERIFIED);
         assert!(

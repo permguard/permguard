@@ -349,7 +349,7 @@ mod tests {
             since: 1_700_000_000,
         };
 
-        super::super::round::mark_lapsed(&root, std::slice::from_ref(&lapsed));
+        super::super::round::mark_lapsed(&crate::TEST_RUNNER, &root, std::slice::from_ref(&lapsed));
         let reason = store::lapsed(&path).expect("marked");
         assert!(reason.contains("offline grace"), "{reason}");
         hold_unservable(&plane, &root, None, true, false);
@@ -364,7 +364,7 @@ mod tests {
         .expect_err("a lapsed mirror satisfies nothing");
         assert!(refused.contains("offline grace"), "{refused}");
 
-        super::super::round::mark_lapsed(&root, &[]);
+        super::super::round::mark_lapsed(&crate::TEST_RUNNER, &root, &[]);
         assert_eq!(store::lapsed(&path), None);
         hold_unservable(&plane, &root, None, true, false);
         assert!(!health.lifecycle().holds().contains_key(UNSERVABLE));

@@ -57,6 +57,19 @@ use tracing::{debug, info, warn};
 
 const COMPONENT: &str = "data-plane";
 
+/// The Data Plane as the synchronization it runs names it.
+pub static RUNNER: permguard_sync::Runner = permguard_sync::Runner {
+    component: COMPONENT,
+    listed_plane: "control",
+    no_task: "this Host holds no active `policy.mirror` task: it mirrors nothing, and serves only \
+              the mirrors it already holds, until its join at start is admitted by a grant at the \
+              Control Plane `dataPlane.control` names, or its membership is resumed",
+    no_fences: "the coordinator answered no fences this round: once tenants.fence.ack_timeout has \
+                passed since a round confirmed them, this plane serves none of the zones it \
+                mirrors from it until a round does",
+    blocked: crate::authz::measure::BLOCKED,
+};
+
 /// What a Data Plane's space holds, by tenant, on its volume (`req1-iam-community.md` Inventory
 /// Plane, Tenants and Usage; Tenants on the volume, the Data Plane's row): each tenant's
 /// directory `tenants/<tenant>/` of its data, the zones it mirrors there and the bytes it holds.
@@ -249,6 +262,7 @@ impl PlaneTask for MirrorService {
 
             let interval = self.tick.unwrap_or_else(|| config.mirrors_interval());
             let context_for_round = Arc::new(round::Context {
+                runner: &RUNNER,
                 tasks: Some(tasks),
                 selections,
                 root,
@@ -260,7 +274,7 @@ impl PlaneTask for MirrorService {
                 parallelism: config.mirrors_parallelism(),
                 stale_after: config.mirrors_stale_after(),
                 expire_after: config.mirrors_expire_after(),
-                data_plane: context.identifier().cloned(),
+                follower: context.identifier().cloned(),
                 plane_id: crate::handles::plane_id(context),
                 cleanup: Some(Arc::new(Cleanup::of(context))),
                 reap_grace: config.mirrors_reap_grace(),
@@ -316,6 +330,7 @@ impl PlaneTask for MirrorService {
             if let Some(tasks) = context_for_round.tasks.clone() {
                 tokio::spawn(hints::run(
                     Arc::new(hints::Watching {
+                        runner: &RUNNER,
                         tasks,
                         selections: context_for_round.selections.clone(),
                         root: context_for_round.root.clone(),

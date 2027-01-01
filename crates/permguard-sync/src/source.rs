@@ -134,7 +134,7 @@ impl TaskSelections {
 
     /// Warns of every narrowing that names no task this Host holds: a mistyped id follows
     /// nothing, and says so rather than staying silent.
-    pub fn report_unmatched(&self, held: &[MemberTask]) {
+    pub fn report_unmatched(&self, runner: &crate::Runner, held: &[MemberTask]) {
         for selection in &self.selections {
             let matched = held.iter().any(|task| {
                 Uuid::from_bytes(task.membership_id).to_string() == selection.membership
@@ -143,7 +143,7 @@ impl TaskSelections {
             if !matched {
                 tracing::warn!(
                     event.name = "sync.task_unmatched",
-                    component = "data-plane",
+                    component = runner.component,
                     membership = selection.membership.as_str(),
                     task = selection.task.as_str(),
                     "`mirrors.tasks` names a task no active membership of this Host holds"
@@ -153,7 +153,7 @@ impl TaskSelections {
         if self.local.is_some() && !held.iter().any(permguard_host::tasks::local::is_local) {
             tracing::warn!(
                 event.name = "sync.task_unmatched",
-                component = "data-plane",
+                component = runner.component,
                 task = LOCAL_TASK,
                 "`mirrors.local` narrows the local task, which only a process hosting both Planes \
                  has"

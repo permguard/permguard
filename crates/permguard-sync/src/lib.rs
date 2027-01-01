@@ -45,6 +45,22 @@ pub static POLICY_MIRROR: Contract = Contract {
     messages: "7-contracts/6-contract-ledger-notp.md: the NOTP pull messages and WatchRefs",
 };
 
+/// Who runs the synchronization, as its log lines and its reports say it: this package names no
+/// Plane.
+#[derive(Debug)]
+pub struct Runner {
+    /// The `component` of a round's lines, and of the watches' between rounds.
+    pub component: &'static str,
+    /// The Plane whose ledgers a task lists, when the resource it covers names none.
+    pub listed_plane: &'static str,
+    /// What is said, each round, while the Host holds no task.
+    pub no_task: &'static str,
+    /// What is said when a coordinator answers no fences.
+    pub no_fences: &'static str,
+    /// The gauge of the ledgers it cannot serve, which a round keeps to the mirrors still held.
+    pub blocked: permguard_core::metrics::Metric,
+}
+
 /// What warming one mirror concluded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Warmed {
@@ -76,3 +92,16 @@ impl Warmed {
 pub trait Warm: Send + Sync {
     fn warm(&self, mirror: &permguard_mirror::held::Mirror) -> Warmed;
 }
+
+/// The runner of the tests.
+#[cfg(test)]
+pub(crate) static TEST_RUNNER: Runner = Runner {
+    component: "sync-test",
+    listed_plane: "control",
+    no_task: "this Host holds no task",
+    no_fences: "the coordinator answered no fences",
+    blocked: permguard_core::metrics::Metric::gauge(
+        "permguard_sync_test_blocked",
+        "Ledgers the runner of a test cannot serve.",
+    ),
+};

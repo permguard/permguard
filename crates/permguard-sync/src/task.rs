@@ -1115,7 +1115,8 @@ mod tests {
         let context = std::sync::Arc::new(super::super::round::Context {
             cleanup: None,
             expire_after: None,
-            data_plane: None,
+            runner: &crate::TEST_RUNNER,
+            follower: None,
             plane_id: String::new(),
             tasks: Some(std::sync::Arc::new(OneTask {
                 ring: ring.clone(),
@@ -1230,7 +1231,8 @@ mod tests {
         let context = std::sync::Arc::new(super::super::round::Context {
             cleanup: None,
             expire_after: None,
-            data_plane: None,
+            runner: &crate::TEST_RUNNER,
+            follower: None,
             plane_id: String::new(),
             tasks: Some(std::sync::Arc::new(OneTask {
                 ring: ring.clone(),
@@ -1343,7 +1345,8 @@ mod tests {
         std::sync::Arc::new(super::super::round::Context {
             cleanup: None,
             expire_after: None,
-            data_plane: None,
+            runner: &crate::TEST_RUNNER,
+            follower: None,
             plane_id: String::new(),
             tasks: Some(std::sync::Arc::new(OneTask {
                 ring: ring.clone(),
@@ -1362,6 +1365,158 @@ mod tests {
             permits: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             metrics: permguard_core::Metrics::none(),
         })
+    }
+
+    /// A Host that holds no task.
+    struct NoTask;
+
+    impl permguard_host::tasks::member::MemberTasks for NoTask {
+        fn tasks(&self) -> Vec<permguard_host::tasks::member::MemberTask> {
+            Vec::new()
+        }
+
+        fn open<'a>(
+            &'a self,
+            _task: &'a permguard_host::tasks::member::MemberTask,
+        ) -> permguard_core::BoxFuture<'a, Result<Box<dyn MemberSession>, MemberRefusal>> {
+            unreachable!("no task is held")
+        }
+
+        fn watch<'a>(
+            &'a self,
+            _task: &'a permguard_host::tasks::member::MemberTask,
+            _positions: Vec<(String, u64)>,
+        ) -> permguard_core::BoxFuture<
+            'a,
+            Result<Box<dyn permguard_host::tasks::member::MemberWatch>, MemberRefusal>,
+        > {
+            unreachable!("no task is held")
+        }
+    }
+
+    /// Keeps nothing: what is asserted is what the gauge aggregates.
+    #[derive(Debug)]
+    struct Discards;
+
+    impl permguard_core::metrics::Recorder for Discards {
+        fn record(
+            &self,
+            _: &permguard_core::metrics::Metric,
+            _: &[permguard_core::metrics::Label<'_>],
+            _: f64,
+        ) {
+        }
+
+        fn snapshot(&self) -> Vec<permguard_core::metrics::Sample> {
+            Vec::new()
+        }
+    }
+
+    /// The synchronization names no Plane of its own accord: whoever runs it says under which
+    /// component its lines are, what it says with no task and with no fences, and which gauge of
+    /// its blocked ledgers a round keeps to the mirrors held.
+    #[tokio::test]
+    async fn a_round_speaks_as_who_runs_it() {
+        #[derive(Clone, Default)]
+        struct Captured(std::sync::Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Captured {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("the log").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Captured::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        // A second dispatcher, alive while this one is: with one alone, tracing caches whether a
+        // line is wanted by the default of the thread that reaches it first, another test's.
+        let _beside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let said = || {
+            let text = String::from_utf8(std::mem::take(&mut *logs.0.lock().expect("the log")))
+                .expect("text");
+            text.lines()
+                .filter(|line| line.contains("event.name=\"sync."))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let runner = &crate::TEST_RUNNER;
+        let component = format!("component=\"{}\"", runner.component);
+        let root = scratch("round-runner");
+        let ring = pinned(&keypair(1));
+        // Every read is refused: the round lists the ledger, is answered no fences, and fails.
+        let answer: std::sync::Arc<Mutex<Answer>> =
+            std::sync::Arc::new(Mutex::new(Box::new(|_: &MirrorRequest| {
+                Err(MemberRefusal {
+                    code: "unavailable".to_owned(),
+                    reason: "this stand-in serves no ledger".to_owned(),
+                })
+            })));
+        let over = |tasks: Option<
+            std::sync::Arc<dyn permguard_host::tasks::member::MemberTasks>,
+        >,
+                    metrics: &permguard_core::Metrics| {
+            let mut context = std::sync::Arc::into_inner(reading_context(&root, &ring, &answer))
+                .expect("held here alone");
+            if let Some(tasks) = tasks {
+                context.tasks = Some(tasks);
+            }
+            context.metrics = metrics.clone();
+            std::sync::Arc::new(context)
+        };
+
+        let metrics = permguard_core::Metrics::new(std::sync::Arc::new(Discards));
+        let blocked =
+            || metrics.aggregated_within(&runner.blocked, permguard_core::Aggregate::Sum, |_| true);
+        metrics.set_aggregated(
+            &runner.blocked,
+            permguard_core::Aggregate::Sum,
+            "a ledger no longer held",
+            1.0,
+        );
+        assert_eq!(blocked(), Some(1.0));
+        super::super::round::run(over(Some(std::sync::Arc::new(NoTask)), &metrics)).await;
+        let lines = said();
+        assert!(
+            lines.iter().any(|line| line.contains("sync.no_task")
+                && line.contains(&component)
+                && line.contains(runner.no_task)),
+            "{lines:#?}"
+        );
+        assert_ne!(
+            blocked(),
+            Some(1.0),
+            "a ledger no longer held stops counting"
+        );
+
+        super::super::round::run(over(None, &metrics)).await;
+        let lines = said();
+        assert!(
+            lines.iter().any(|line| line.contains("sync.mirror_failed")),
+            "{lines:#?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("sync.fences_unconfirmed")
+                    && line.contains(runner.no_fences)),
+            "{lines:#?}"
+        );
+        for line in &lines {
+            assert!(
+                // The fences' lines are the synchronization's own.
+                line.contains(&component) || line.contains("component=\"sync\""),
+                "{line}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// The task's mirror under `root`, and how a round's outcome names it.
