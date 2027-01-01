@@ -5516,6 +5516,17 @@ fn the_old_values_of_the_authority_plane_are_refused_by_name() {
         "authorityPlane: { ports: null, tls: null, storage: null }\ncontrolPlane: { ports: { authority: 8443 } }\n",
         "Upgrade with --reset-then-reuse-values, or with the release's own values file.",
     );
+
+    // Each is refused by the one template of an upgrade, before any other reads the values.
+    for values in [
+        "controlPlane: { ports: { authority: 8443 } }\n",
+        "authorityPlane: { ports: null, tls: null, storage: null, service: null, egress: null }\n",
+    ] {
+        refused(
+            values,
+            "execution error at (permguard/templates/upgrade.yaml:",
+        );
+    }
 }
 
 /// D-032: each Host keeps its identity, its keys and its Plane's state in a schema and under a

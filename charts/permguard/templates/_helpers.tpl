@@ -294,7 +294,6 @@ renders and checks them from; the Data Plane's groups are `permguard.dataPlaneGr
 so no workload of its own is rendered there.
 */}}
 {{- define "permguard.workloads" -}}
-{{- include "permguard.refuseMoved" . -}}
 {{- $workloads := dict -}}
 {{- range $label, $component := dict "controlPlane" "control-plane" "authorityPlane" "authority-plane" "platformPlane" "platform-plane" "auditPlane" "audit-plane" "inventoryPlane" "inventory-plane" "allInOne" "all-in-one" -}}
 {{- if and (get $.Values $label).enabled (not (and (eq $label "authorityPlane") $.Values.allInOne.enabled)) -}}
@@ -847,7 +846,6 @@ its own, or in the all-in-one. Otherwise the partition's is the one `platformPla
 names, of another release or of another product.
 */}}
 {{- define "permguard.runsAuthority" -}}
-{{- include "permguard.refuseMoved" . -}}
 {{- if .Values.authorityPlane.enabled }}true{{ end -}}
 {{- end -}}
 

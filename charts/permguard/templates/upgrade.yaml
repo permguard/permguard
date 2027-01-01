@@ -1,0 +1,13 @@
+{{- /*
+Copyright (c) 2022 Nitro Agility S.r.l.
+SPDX-License-Identifier: Apache-2.0
+*/ -}}
+{{- /*
+What the values of the chart before still say, refused before any other template reads them
+(`permguard.refuseMoved`): with `helm upgrade --reuse-values` they hold none of this chart's defaults,
+and every other template would stop on one of them first, with a message about nil.
+
+Helm renders a chart's templates in the reverse order of their names (`sortTemplates`,
+pkg/engine/engine.go), so this one comes first by its name. Renders nothing, or refuses.
+*/ -}}
+{{- include "permguard.refuseMoved" . }}
