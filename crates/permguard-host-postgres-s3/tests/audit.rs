@@ -614,6 +614,7 @@ fn a_day_lost_from_the_rows_or_from_the_bucket_is_never_passed_over() {
             Engine::over(
                 Arc::clone(&trails) as Arc<dyn Trails>,
                 Vec::new(),
+                permguard_host::audit::REGISTRY,
                 Stamp {
                     host_id: HostId::from_bytes([1; 16]),
                     boot_id: [2; 16],

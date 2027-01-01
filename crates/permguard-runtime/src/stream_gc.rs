@@ -435,6 +435,7 @@ mod tests {
         let time = Arc::new(TimeGuard::system(Duration::from_secs(30)));
         let engine = Engine::open(
             &volume,
+            permguard_host::audit::REGISTRY,
             permguard_host::audit::Stamp {
                 host_id: HostId::from_bytes([1; 16]),
                 boot_id: [2; 16],

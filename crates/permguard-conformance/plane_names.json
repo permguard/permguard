@@ -1108,6 +1108,21 @@
   ],
   "exceptions": [
     {
+      "source": "crates/permguard-host/src/api/members/declared.rs",
+      "until": "WP-05",
+      "names": {
+        "mirrors": 1,
+        "policy mirror": 2
+      }
+    },
+    {
+      "source": "crates/permguard-host/src/membership/actions.rs",
+      "until": "WP-05",
+      "names": {
+        "\"control\"": 1
+      }
+    },
+    {
       "source": "crates/permguard-host/src/membership/contracts.rs",
       "until": "WP-05",
       "names": {
@@ -1220,14 +1235,6 @@
       "until": "WP-05",
       "names": {
         "control plane": 1
-      }
-    },
-    {
-      "source": "crates/permguard-host/src/api/status.rs",
-      "until": "WP-05",
-      "names": {
-        "mirrors": 1,
-        "policy mirror": 2
       }
     },
     {
@@ -1742,7 +1749,6 @@
       "source": "crates/permguard-host/src/audit/mod.rs",
       "until": "WP-08",
       "names": {
-        "\"control\"": 1,
         "authority tokens": 2,
         "authority trust": 1,
         "control plane": 1,

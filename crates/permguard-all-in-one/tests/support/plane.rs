@@ -97,8 +97,12 @@ pub async fn start(volume: &Path) -> Plane {
         .host_id(HostId::from_bytes([0x11; 16]))
         // Every ref update runs in a mutation transaction (WP-7.12).
         .mutations(Arc::new(
-            permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
-                .expect("the mutation journal opens"),
+            permguard_host::operations::mutation::Mutations::open_offline(
+                &held,
+                permguard_host::membership::registry(),
+                "test",
+            )
+            .expect("the mutation journal opens"),
         ))
         // This suite is about mirroring, not about who may read the catalog.
         .authorization(Arc::new(

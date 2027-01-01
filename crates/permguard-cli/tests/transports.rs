@@ -2000,8 +2000,12 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
     let volume =
         Volume::claim(&dir.join("volume"), AssuranceProfile::Development).expect("claimed");
     let mutations = Arc::new(
-        permguard_host::operations::mutation::Mutations::open_offline(&volume, "test")
-            .expect("the mutation journal"),
+        permguard_host::operations::mutation::Mutations::open_offline(
+            &volume,
+            permguard_host::membership::registry(),
+            "test",
+        )
+        .expect("the mutation journal"),
     );
     let identity = Arc::new(
         permguard_host::identity::Identity::provision(

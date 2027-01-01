@@ -37,7 +37,7 @@ use permguard_host::keys::ring::store::RingStore as _;
 use permguard_host::keys::slots::files::FileSlots;
 use permguard_host::keys::slots::{Kind, SlotStore};
 use permguard_host::membership::files::FileMembers;
-use permguard_host::membership::store::MemberStore as _;
+use permguard_host::membership::store::{MemberStore as _, SharedMembers};
 use permguard_host::registration::host::{AtCoordinator, Registered, RegisteredStore as _};
 use permguard_host::registration::registrar::{RegistrationStore as _, Registry};
 use permguard_host::registration::store::{
@@ -437,7 +437,12 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
         Some(b"a KMS key's name".to_vec())
     );
     assert_eq!(
-        (shared.members)(billing).entries().expect("read"),
+        (shared
+            .handle::<SharedMembers>()
+            .expect("the memberships")
+            .space)(billing)
+        .entries()
+        .expect("read"),
         members.entries().expect("read")
     );
     assert_eq!(shared.clock_mark.read().expect("read"), Some(mark));

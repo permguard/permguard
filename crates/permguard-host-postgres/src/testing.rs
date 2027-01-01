@@ -115,14 +115,14 @@ impl Cases {
     }
 }
 
-/// The audit engine of a test over the trails of `database`: the process's registry, and the
-/// actions the tests of this backend record that the product does not.
+/// The audit engine of a test over the trails of `database`: the Host's registry with the
+/// memberships' actions, and those the tests of this backend record that the product does not.
 pub fn audit(database: &Database) -> std::sync::Arc<permguard_host::audit::Engine> {
-    use permguard_host::audit::{ActionSchema, Class, Engine, HOST, REGISTRY, Stamp};
+    use permguard_host::audit::{ActionSchema, Class, Engine, HOST, Stamp};
 
     static ACTIONS: std::sync::OnceLock<&'static [ActionSchema]> = std::sync::OnceLock::new();
     let registry = ACTIONS.get_or_init(|| {
-        let mut actions = REGISTRY.to_vec();
+        let mut actions = permguard_host::membership::registry().to_vec();
         for action in ["suite.operated", "host.grant.created"] {
             actions.push(ActionSchema {
                 action,
@@ -135,7 +135,7 @@ pub fn audit(database: &Database) -> std::sync::Arc<permguard_host::audit::Engin
         }
         Box::leak(actions.into_boxed_slice())
     });
-    let engine = Engine::over_registry(
+    let engine = Engine::over(
         std::sync::Arc::new(crate::audit::PostgresTrails::new(database.clone())),
         Vec::new(),
         *registry,

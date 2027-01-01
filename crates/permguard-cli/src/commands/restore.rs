@@ -642,10 +642,13 @@ fn plan(
     // through the configured custody.
     let custodian = custodian(&held, server_config)?;
     let opened = open_identity(&held, server_config)?;
-    let mutations =
-        Mutations::open_offline_as(&held, permguard_core::build::VERSION, Some(&opened)).map_err(
-            |error| Failure::unavailable(format!("opening the mutation journal: {error}")),
-        )?;
+    let mutations = Mutations::open_offline_as(
+        &held,
+        permguard_host::membership::registry(),
+        permguard_core::build::VERSION,
+        Some(&opened),
+    )
+    .map_err(|error| Failure::unavailable(format!("opening the mutation journal: {error}")))?;
     mutations
         .recover(&permguard_host::identity::Identities(&opened))
         .and_then(|_| mutations.recover(&restore::Restores(&VolumeRestore(&held))))
@@ -1197,10 +1200,13 @@ fn finish_clone(
             Arc::clone(&time),
         )
         .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
-        let mutations = Mutations::open_offline_as(held, permguard_core::build::VERSION, None)
-            .map_err(|error| {
-                Failure::unavailable(format!("opening the mutation journal: {error}"))
-            })?;
+        let mutations = Mutations::open_offline_as(
+            held,
+            permguard_host::membership::registry(),
+            permguard_core::build::VERSION,
+            None,
+        )
+        .map_err(|error| Failure::unavailable(format!("opening the mutation journal: {error}")))?;
         let resumed = identity::reset::resume_run(
             &mutations,
             held,

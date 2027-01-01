@@ -1631,7 +1631,10 @@ fn bootstrap(
         );
         let stores = (stores.space)(space.plane_id()).map_err(Failure::unavailable)?;
         let engine = backend
-            .offline_engine(permguard_core::build::VERSION)
+            .offline_engine(
+                permguard_host::membership::registry(),
+                permguard_core::build::VERSION,
+            )
             .map_err(Failure::unavailable)?;
         // The space's `security_seq`: its row of the Host's shared state, raised in the operation.
         let security = permguard_authority_plane::security::Counter(
@@ -1703,6 +1706,7 @@ fn bootstrap(
         let engine = std::sync::Arc::new(
             permguard_host::operations::mutation::Mutations::open_offline_as(
                 &held,
+                permguard_host::membership::registry(),
                 permguard_core::build::VERSION,
                 Some(&host),
             )

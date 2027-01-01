@@ -360,8 +360,12 @@ impl AuthorityRings {
     /// rotate` does.
     pub fn rotate_identity(&self) {
         let identity = self.presenter.identity().expect("an identity");
-        let mutations = crate::operations::mutation::Mutations::open_offline(&self.volume, "test")
-            .expect("the journal opens");
+        let mutations = crate::operations::mutation::Mutations::open_offline(
+            &self.volume,
+            crate::audit::REGISTRY,
+            "test",
+        )
+        .expect("the journal opens");
         crate::identity::rotate(
             &mutations,
             identity,

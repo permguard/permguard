@@ -43,6 +43,11 @@ is cut.
   A Host built by hand is given the contracts it knows with `Host::builder().contracts(..)`, those of `permguard_host::membership::contracts::contracts()` for the memberships of Permguard; without them it registers no Plane that declares a task of Permguard.
   A contract names no key set any more: a stream's descriptor says the ring its batches are signed under, so a descriptor is no longer refused for a ring its task's contract does not name.
   No signed record changes: those in force read, sign and verify as before.
+- **For Rust callers, an audit engine is opened with the actions it records.**
+  `audit::Engine::open`, `Mutations::open_offline` and what a shared backend opens offline take the registry.
+  `audit::REGISTRY` holds the Host's own actions, and `permguard_host::membership::registry()` adds those of the memberships.
+  An engine refuses an action its registry does not hold.
+  A shared backend gives the memberships' store among its handles, as `permguard_host::membership::store::SharedMembers`, and not as a field of `backend::Shared`.
 - **For Rust callers, a Plane declares the key sets it keeps.**
   `Declaration::keeps_ring` names a ring, `<plane>.<purpose>`, and the custody rule it is opened under; a ring a Plane only signs under is no longer opened.
   A Plane written outside this repository that signs under a ring of its own adds that line, or `Declaration::turns_ring_off` when its configuration turns the ring off, and its signer is then `None`.

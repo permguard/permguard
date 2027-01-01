@@ -14,6 +14,9 @@
 //! | -------------------------------- | -------------------------------------------- |
 //! | [`files`](super::files), default | `spaces/<plane_id>/members/`, one per space  |
 
+use std::sync::Arc;
+
+use permguard_host_core::ids::PlaneId;
 use permguard_objects::cbor::Value;
 
 use super::MembershipError;
@@ -87,6 +90,14 @@ pub struct Listed {
 /// A change of one document: it is given the document as it stands, `None` when there is none,
 /// and answers the document to keep, or `None` to leave it as it is.
 pub type Change<'a> = &'a mut dyn FnMut(Option<&[u8]>) -> Result<Option<Vec<u8>>, MembershipError>;
+
+/// The memberships on a backend that is not a volume: what the composition finds among
+/// [`crate::backend::Shared::handles`].
+pub struct SharedMembers {
+    /// A space's side of its memberships, made for its plane id: every row it keeps names it
+    /// (`req1-iam-community.md` Host Space Capabilities, Membership sides).
+    pub space: Box<dyn Fn(PlaneId) -> Arc<dyn MemberStore> + Send + Sync>,
+}
 
 /// The store of a Host's memberships: the only way the Host reads and writes them
 /// (`1-architecture/8` Store contracts).

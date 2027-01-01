@@ -49,15 +49,6 @@ pub fn shared(connected: &Connected, planes: &[Plane]) -> Result<Shared> {
             permguard_host_core::rings::HOST_IDENTITY,
         )),
         rings: Arc::new(PostgresRings::new(database.clone())),
-        members: {
-            let database = database.clone();
-            Box::new(move |plane_id| {
-                Arc::new(permguard_host_postgres::members::PostgresMembers::new(
-                    database.clone(),
-                    plane_id,
-                ))
-            })
-        },
         witnesses: Arc::new(permguard_host_postgres::witnesses::PostgresWitnesses::new(
             database.clone(),
         )),
@@ -161,6 +152,18 @@ fn handles(connected: &Connected, instance: &str) -> Result<Vec<Handle>> {
     let instance = instance.to_owned();
     Ok(vec![
         Arc::new(connected.clone()),
+        // Each space's side of its memberships, made for its plane id.
+        Arc::new(permguard_host::membership::store::SharedMembers {
+            space: {
+                let database = database.clone();
+                Box::new(move |plane_id| {
+                    Arc::new(permguard_host_postgres::members::PostgresMembers::new(
+                        database.clone(),
+                        plane_id,
+                    ))
+                })
+            },
+        }),
         // The task sessions every instance holds, for the clone alarm (WP-28.4).
         Arc::new(permguard_host::membership::task::SharedSessions(Arc::new(
             {

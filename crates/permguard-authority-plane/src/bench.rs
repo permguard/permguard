@@ -230,7 +230,10 @@ impl Operating {
         let volume =
             Volume::claim(&root, AssuranceProfile::Development).expect("the volume is claimed");
         Self {
-            engine: Arc::new(Mutations::open_offline(&volume, "suite").expect("the engine opens")),
+            engine: Arc::new(
+                Mutations::open_offline(&volume, permguard_host::audit::REGISTRY, "suite")
+                    .expect("the engine opens"),
+            ),
             root,
             next: AtomicUsize::new(0),
         }
@@ -579,8 +582,14 @@ fn file_stores(root: &std::path::Path, time: &Arc<TimeGuard>) -> Stores {
     )
     .expect("a stamp");
     let trail = Arc::new(
-        permguard_host::audit::Engine::open(&volume, stamp, Arc::clone(time), None)
-            .expect("the audit engine opens"),
+        permguard_host::audit::Engine::open(
+            &volume,
+            permguard_host::audit::REGISTRY,
+            stamp,
+            Arc::clone(time),
+            None,
+        )
+        .expect("the audit engine opens"),
     );
     let engine = Arc::new(
         Mutations::open(

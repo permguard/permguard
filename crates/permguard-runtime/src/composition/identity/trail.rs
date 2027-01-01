@@ -55,13 +55,18 @@ impl Composition {
             };
             let pseudonyms =
                 pseudonym_root.map(permguard_host::audit::pseudonym::ResourcePseudonyms::new);
-            let registry = permguard_host::audit::registry_with(self.plane_actions(config));
+            let registry = permguard_host::audit::registry_with(
+                permguard_host::membership::actions::ACTIONS
+                    .iter()
+                    .copied()
+                    .chain(self.plane_actions(config)),
+            );
             Arc::new(
                 match backend {
                     Backend::Volume(volume) => {
-                        Engine::open_with(volume, registry, stamp, Arc::clone(time), pseudonyms)
+                        Engine::open(volume, registry, stamp, Arc::clone(time), pseudonyms)
                     }
-                    Backend::Shared(shared) => Engine::over_registry(
+                    Backend::Shared(shared) => Engine::over(
                         Arc::clone(&shared.trails),
                         Vec::new(),
                         registry,

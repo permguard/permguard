@@ -2038,7 +2038,9 @@ async fn test_a_forensic_volume_is_never_served() {
     let mark = |mode: Mode| {
         let volume =
             Volume::claim(Path::new(&volume_root), AssuranceProfile::Development).expect("claimed");
-        let mutations = Mutations::open_offline(&volume, "test").expect("the journal");
+        let mutations =
+            Mutations::open_offline(&volume, permguard_host::membership::registry(), "test")
+                .expect("the journal");
         record(
             &mutations,
             &VolumeRestore(&volume),

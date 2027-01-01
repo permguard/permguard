@@ -775,6 +775,7 @@ impl SharedBackend {
         ));
         let audit = shared
             .offline_audit(
+                permguard_host::membership::registry(),
                 permguard_host::audit::Stamp {
                     host_id: identity.host_id(),
                     boot_id: identity.boot_id(),
@@ -868,7 +869,11 @@ impl SharedBackend {
         .map_err(|error| Failure::unavailable(format!("opening the audit trails: {error}")))?;
         let audit = self
             .shared
-            .offline_audit(stamp, Arc::clone(&time))
+            .offline_audit(
+                permguard_host::membership::registry(),
+                stamp,
+                Arc::clone(&time),
+            )
             .map_err(|error| Failure::unavailable(format!("opening the audit trails: {error}")))?;
         let mutations = (self.shared.mutations)(
             audit as Arc<dyn permguard_host::operations::mutation::Projection>,

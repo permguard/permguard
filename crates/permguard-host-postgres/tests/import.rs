@@ -213,7 +213,9 @@ fn claimed(name: &str) -> (std::path::PathBuf, Volume) {
 
 /// Runs `work` inside one operation of the file mutation engine of `volume`.
 fn on_files(volume: &Volume, work: &mut dyn FnMut(&Applying<'_>)) {
-    let mutations = Mutations::open_offline(volume, "import").expect("the engine opens");
+    let mutations =
+        Mutations::open_offline(volume, permguard_host::membership::registry(), "import")
+            .expect("the engine opens");
     mutations
         .run(
             Begin {

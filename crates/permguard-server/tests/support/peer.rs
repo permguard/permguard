@@ -307,6 +307,7 @@ pub async fn side_with(
     let audit = Arc::new(
         permguard_host::audit::Engine::open(
             &host.volume,
+            permguard_host::membership::registry(),
             permguard_host::audit::Stamp {
                 host_id: host.identity.host_id(),
                 boot_id: host.identity.boot_id(),

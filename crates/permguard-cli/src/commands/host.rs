@@ -420,7 +420,10 @@ fn grants_bootstrap(
             };
             trace.say(format!("backend: {}", shared.backend));
             let mutations = shared
-                .offline_engine(permguard_core::build::VERSION)
+                .offline_engine(
+                    permguard_host::membership::registry(),
+                    permguard_core::build::VERSION,
+                )
                 .map_err(Failure::unavailable)?;
             grants::bootstrap(
                 mutations.as_ref(),
@@ -943,8 +946,13 @@ pub(super) fn offline_engine(
         trace.say("the volume holds no Host identity yet; records name its volume id".to_owned());
         None
     };
-    Mutations::open_offline_as(held, permguard_core::build::VERSION, identity.as_ref())
-        .map_err(|error| Failure::unavailable(format!("opening the mutation journal: {error}")))
+    Mutations::open_offline_as(
+        held,
+        permguard_host::membership::registry(),
+        permguard_core::build::VERSION,
+        identity.as_ref(),
+    )
+    .map_err(|error| Failure::unavailable(format!("opening the mutation journal: {error}")))
 }
 
 /// The custody `serve` keeps the volume's keys in (WP-3.2, owner decision of 2026-10-08): read
@@ -1965,11 +1973,15 @@ fn reset(
             let config = super::offline_ops::server_config_of(server_config)?;
             let custodian = custodian(&held, server_config)?;
             let opened = open_identity(&held, server_config)?;
-            let mutations =
-                Mutations::open_offline_as(&held, permguard_core::build::VERSION, Some(&opened))
-                    .map_err(|error| {
-                        Failure::unavailable(format!("opening the mutation journal: {error}"))
-                    })?;
+            let mutations = Mutations::open_offline_as(
+                &held,
+                permguard_host::membership::registry(),
+                permguard_core::build::VERSION,
+                Some(&opened),
+            )
+            .map_err(|error| {
+                Failure::unavailable(format!("opening the mutation journal: {error}"))
+            })?;
             let store = open_members(&held)?;
             mutations
                 .recover(&identity::Identities(&opened))
@@ -2099,11 +2111,15 @@ fn reset(
                     };
                     Failure::unavailable(format!("the key rings: {error:#}{hint}"))
                 })?;
-                let mutations =
-                    Mutations::open_offline_as(&held, permguard_core::build::VERSION, None)
-                        .map_err(|error| {
-                            Failure::unavailable(format!("opening the mutation journal: {error}"))
-                        })?;
+                let mutations = Mutations::open_offline_as(
+                    &held,
+                    permguard_host::membership::registry(),
+                    permguard_core::build::VERSION,
+                    None,
+                )
+                .map_err(|error| {
+                    Failure::unavailable(format!("opening the mutation journal: {error}"))
+                })?;
                 let resumed = identity::reset::resume_run(
                     &mutations,
                     &held,
@@ -2418,6 +2434,7 @@ pub(super) fn audit_offline(
     );
     permguard_host::audit::Engine::open(
         held,
+        permguard_host::membership::registry(),
         permguard_host::audit::Stamp {
             host_id: identity.host_id(),
             boot_id: identity.boot_id(),
@@ -2533,7 +2550,10 @@ fn provision_shared(
         Err(other) => return Err(Failure::unavailable(other)),
     };
     shared
-        .offline_engine(permguard_core::build::VERSION)
+        .offline_engine(
+            permguard_host::membership::registry(),
+            permguard_core::build::VERSION,
+        )
         .map_err(Failure::unavailable)?
         .project(
             &permguard_core::AuditEvent::new(

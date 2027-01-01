@@ -50,7 +50,7 @@ fn guard() -> (Arc<ManualClock>, Arc<TimeGuard>) {
 }
 
 fn open_engine(volume: &Volume, time: Arc<TimeGuard>) -> Engine {
-    Engine::open(volume, stamp(), time, None).expect("the engine opens")
+    Engine::open(volume, crate::audit::REGISTRY, stamp(), time, None).expect("the engine opens")
 }
 
 /// A registry with the shapes the process's registry does not use yet.
@@ -237,7 +237,8 @@ fn a_session_established_on_a_registration_is_recorded() {
     let root = scratch("session-established");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     let (_, time) = guard();
-    let engine = open_engine(&volume, time);
+    let engine = Engine::open(&volume, crate::membership::registry(), stamp(), time, None)
+        .expect("the engine opens");
     let plane_id = "01a27c94-52a8-78c2-b006-f676433aa7d0";
     engine
         .append(
@@ -815,6 +816,7 @@ fn a_principal_is_pseudonymised_per_resource() {
     let (_, time) = guard();
     let engine = Engine::open(
         &volume,
+        crate::audit::REGISTRY,
         stamp(),
         time,
         Some(pseudonym::ResourcePseudonyms::new(local_pseudonyms())),
@@ -844,6 +846,7 @@ fn a_principal_s_issuer_is_recorded_beside_it_and_survives_the_round_trip() {
     let (_, time) = guard();
     let engine = Engine::open(
         &volume,
+        crate::audit::REGISTRY,
         stamp(),
         time,
         Some(pseudonym::ResourcePseudonyms::new(local_pseudonyms())),
@@ -2424,7 +2427,8 @@ fn a_coordinating_sides_membership_change_is_recorded_in_its_spaces_trail_never_
         .plane_id()
         .as_bytes();
     let (_, time) = guard();
-    let engine = open_engine(&volume, time);
+    let engine = Engine::open(&volume, crate::membership::registry(), stamp(), time, None)
+        .expect("the engine opens");
     let facts = [
         ("change", Fact::Text("granted")),
         ("after", Fact::Text("{}")),

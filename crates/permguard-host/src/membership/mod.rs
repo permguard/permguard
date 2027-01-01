@@ -23,6 +23,7 @@
 //! successor naming its predecessor's digest: the epoch is the fence, and the same epoch with
 //! another digest is equivocation.
 
+pub mod actions;
 pub mod appraisal;
 pub mod contracts;
 pub mod dormancy;
@@ -84,6 +85,7 @@ use permguard_host_core::manifest::{
 };
 use record::{Entry, Kind, OperatorApproval, Pending, chain};
 
+pub use actions::registry;
 pub use sides::{Side, Sides, keeps_a_side};
 
 pub use files::{

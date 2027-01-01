@@ -44,8 +44,12 @@ fn fences(root: &std::path::Path) -> Arc<Fences> {
         permguard_core::assurance::AssuranceProfile::Development,
     )
     .expect("a test volume");
-    let engine = permguard_host::operations::mutation::Mutations::open_offline(&volume, "test")
-        .expect("a mutation transaction");
+    let engine = permguard_host::operations::mutation::Mutations::open_offline(
+        &volume,
+        permguard_host::audit::REGISTRY,
+        "test",
+    )
+    .expect("a mutation transaction");
     Fences::testing(
         root.join("fences"),
         Arc::new(Authorization::closed()),

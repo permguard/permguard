@@ -32,7 +32,8 @@ fn the_file_backend_keeps_the_contract() {
     let made = std::sync::atomic::AtomicUsize::new(0);
     let engine_volume =
         Volume::claim(&scratch("suite-engine"), AssuranceProfile::Development).expect("a volume");
-    let mutations = Mutations::open_offline(&engine_volume, "suite").expect("the engine opens");
+    let mutations = Mutations::open_offline(&engine_volume, crate::audit::REGISTRY, "suite")
+        .expect("the engine opens");
     let next = std::sync::atomic::AtomicU64::new(1);
     // The volumes stay claimed while their stores are used.
     let volumes = Mutex::new(Vec::new());

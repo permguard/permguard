@@ -319,7 +319,13 @@ fn on_a_volume_of(plane: &str, tag: &str, scenario: impl FnOnce(Fixture<'_>)) {
         permguard_host::audit::config_revision(std::iter::empty()),
     )
     .expect("a stamp");
-    let audit = permguard_host::audit::Engine::open(&held, stamp, Arc::clone(&time), None);
+    let audit = permguard_host::audit::Engine::open(
+        &held,
+        permguard_host::membership::registry(),
+        stamp,
+        Arc::clone(&time),
+        None,
+    );
     let audit = Arc::new(audit.expect("the trails"));
     let projection =
         Arc::clone(&audit) as Arc<dyn permguard_host::operations::mutation::Projection>;
@@ -1011,7 +1017,13 @@ impl Shipped {
         let settings = permguard_host::audit::config_revision(std::iter::empty());
         let stamp = permguard_host::audit::Stamp::draw(fixture.host.host_id, "test", settings);
         let stamp = stamp.expect("a stamp");
-        let engine = permguard_host::audit::Engine::open(&held, stamp, time, None);
+        let engine = permguard_host::audit::Engine::open(
+            &held,
+            permguard_host::membership::registry(),
+            stamp,
+            time,
+            None,
+        );
         let engine = engine.expect("the trails");
         engine.seal_with(ring as Arc<dyn CheckpointSigner>);
         let keys = permguard_host::audit::verify::volume_keys(held.host().path());

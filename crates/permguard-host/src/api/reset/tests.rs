@@ -323,6 +323,7 @@ fn sealing(
     let engine = Arc::new(
         crate::audit::Engine::open(
             volume,
+            crate::membership::registry(),
             crate::audit::Stamp {
                 host_id: identity.host_id(),
                 boot_id: identity.boot_id(),
@@ -500,6 +501,7 @@ async fn a_process_that_seals_no_trail_refuses_the_reset_before_anything_changes
             api.audit = Some(Arc::new(
                 crate::audit::Engine::open(
                     &volume,
+                    crate::membership::registry(),
                     crate::audit::Stamp {
                         host_id: identity.host_id(),
                         boot_id: identity.boot_id(),

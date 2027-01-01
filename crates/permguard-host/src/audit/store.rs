@@ -27,8 +27,7 @@ use crate::time::TimeGuard;
 use super::pseudonym::ResourcePseudonyms;
 use super::trail::{self, State, Trail, TrailStore};
 use super::{
-    ACCESS_QUEUE, ActionSchema, Class, DIRECTORY, Engine, REGISTRY, Refused, Stamp, TRAILS, index,
-    record,
+    ACCESS_QUEUE, ActionSchema, Class, DIRECTORY, Engine, Refused, Stamp, TRAILS, index, record,
 };
 
 /// One trail a listing found.
@@ -416,19 +415,9 @@ fn held_in(space: Option<[u8; 16]>, root: &Root) -> Result<Vec<Listed>, String> 
 
 /// The audit engine on the file backend: the trails of a volume under it.
 impl Engine {
-    /// The engine of the volume `volume` holds, with the process's registry.
+    /// The engine of the volume `volume` holds, recording the actions of `registry`: the Host's own
+    /// and those of the parts and the Planes the process runs ([`super::registry_with`]).
     pub fn open(
-        volume: &Volume,
-        stamp: Stamp,
-        time: Arc<TimeGuard>,
-        pseudonyms: Option<ResourcePseudonyms>,
-    ) -> Result<Self, Refused> {
-        Self::open_with(volume, REGISTRY, stamp, time, pseudonyms)
-    }
-
-    /// [`Engine::open`] with `registry`: the process's registry and the actions its Planes
-    /// register ([`super::registry_with`]).
-    pub fn open_with(
         volume: &Volume,
         registry: impl Into<Arc<[ActionSchema]>>,
         stamp: Stamp,

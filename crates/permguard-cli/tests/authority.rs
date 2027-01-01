@@ -491,8 +491,12 @@ fn serve_with(
         vec![Arc::clone(&ring), Arc::clone(&trust_ring)],
     ));
     let mutations = Arc::new(
-        permguard_host::operations::mutation::Mutations::open_offline(&volume, "test")
-            .expect("the mutation journal opens"),
+        permguard_host::operations::mutation::Mutations::open_offline(
+            &volume,
+            permguard_host::membership::registry(),
+            "test",
+        )
+        .expect("the mutation journal opens"),
     );
     let trust = Arc::new(AuthorityTrust::in_memory(Some(ISSUER)));
     let config: &'static Config = Box::leak(Box::new(

@@ -2076,6 +2076,10 @@ fn shared_stores(host: &super::shared::OfflineHost, space: &Space) -> Result<Sto
                 .shared
                 .handle::<permguard_host::registration::store::SharedRegistrations>()
                 .ok_or_else(|| Failure::internal("the shared backend keeps no registrations"))?;
+            let members = host
+                .shared
+                .handle::<permguard_host::membership::store::SharedMembers>()
+                .ok_or_else(|| Failure::internal("the shared backend keeps no memberships"))?;
             Ok(Stores::Control {
                 state: permguard_control_plane::security::State {
                     catalog: permguard_control_plane::open::shared_catalog(&host.shared, plane)
@@ -2086,7 +2090,7 @@ fn shared_stores(host: &super::shared::OfflineHost, space: &Space) -> Result<Sto
                     )),
                 },
                 registrations: (registrations.space)(plane).map_err(Failure::unavailable)?,
-                members: (host.shared.members)(plane),
+                members: (members.space)(plane),
             })
         }
     }

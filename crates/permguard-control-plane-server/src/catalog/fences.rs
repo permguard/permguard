@@ -707,8 +707,12 @@ mod tests {
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .expect("a volume");
-        let engine = permguard_host::operations::mutation::Mutations::open_offline(&volume, "test")
-            .expect("a transaction");
+        let engine = permguard_host::operations::mutation::Mutations::open_offline(
+            &volume,
+            permguard_host::audit::REGISTRY,
+            "test",
+        )
+        .expect("a transaction");
         CatalogFacade {
             pool: permguard_host::blocking::for_tests(
                 permguard_host::blocking::Store::ControlPlane,

@@ -177,8 +177,12 @@ fn serve_as(
     )
     .expect("the volume is claimed");
     let mutations = Arc::new(
-        permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
-            .expect("the mutation journal opens"),
+        permguard_host::operations::mutation::Mutations::open_offline(
+            &held,
+            permguard_host::audit::REGISTRY,
+            "test",
+        )
+        .expect("the mutation journal opens"),
     );
     let module = permguard_control_plane_server::module();
     let registration = Host::builder()

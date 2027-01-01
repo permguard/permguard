@@ -77,7 +77,7 @@ fn world(tag: &str) -> World {
     let (wall, time) = guard();
     let memory = Arc::new(Memory::default());
     let engine = Arc::new(
-        Engine::over_registry(
+        Engine::over(
             Arc::clone(&memory) as Arc<dyn Trails>,
             Vec::new(),
             REGISTRY,

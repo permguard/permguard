@@ -591,9 +591,13 @@ fn sec_039_a_restore_older_than_a_tenants_tombstone_never_brings_it_back() {
             .expect("the Control Plane's space");
     let last = || {
         let held = permguard_host_core::storage::volume::hold(&dir).expect("the volume is held");
-        permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
-            .expect("the journal")
-            .last_security_seq(&space.plane_id())
+        permguard_host::operations::mutation::Mutations::open_offline(
+            &held,
+            permguard_host::membership::registry(),
+            "test",
+        )
+        .expect("the journal")
+        .last_security_seq(&space.plane_id())
     };
     let before = last();
 

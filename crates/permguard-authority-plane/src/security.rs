@@ -256,8 +256,10 @@ mod tests {
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .expect("claimed");
-        let engine: Arc<dyn Engine> =
-            Arc::new(Mutations::open_offline(&volume, "test").expect("the engine opens"));
+        let engine: Arc<dyn Engine> = Arc::new(
+            Mutations::open_offline(&volume, permguard_host::audit::REGISTRY, "test")
+                .expect("the engine opens"),
+        );
         let space = permguard_host_core::ids::PlaneId::from_bytes([4; 16]);
         let counter = Counter(SecurityCounter::new(Arc::clone(&engine), space));
         let mut taken = Vec::new();

@@ -85,7 +85,10 @@ impl Plane {
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .expect("the volume is claimed");
-        let engine = Arc::new(Mutations::open_offline(&volume, "crash").expect("it opens"));
+        let engine = Arc::new(
+            Mutations::open_offline(&volume, permguard_host::audit::REGISTRY, "crash")
+                .expect("it opens"),
+        );
         std::mem::forget(volume);
         let catalog: Arc<dyn Catalog> = Arc::new(FileCatalog::new(root.join("zones")));
         let mutations = catalog::recovered(

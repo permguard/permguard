@@ -1067,7 +1067,11 @@ pub mod testing {
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .map_err(|error| error.to_string())?;
-        Ok(Arc::new(Mutations::open_offline(&volume, "test")?))
+        Ok(Arc::new(Mutations::open_offline(
+            &volume,
+            permguard_host::audit::REGISTRY,
+            "test",
+        )?))
     }
 
     /// Runs `work` inside one ref-update operation of `mutations`, for a conformance suite.

@@ -124,7 +124,8 @@ fn sec_011_sec_027_a_key_revoked_and_a_fingerprint_trusted_after_the_snapshot_re
         rings: vec![Arc::clone(&ring)],
         remove_space: Arc::new(|_| Ok(false)),
     };
-    let engine = Mutations::open_offline(&volume, "test").expect("a journal");
+    let engine =
+        Mutations::open_offline(&volume, crate::audit::REGISTRY, "test").expect("a journal");
     for round in 0..2 {
         let notes = engine
             .run(
@@ -326,7 +327,8 @@ fn sec_027_a_space_removed_after_the_snapshot_is_removed_again_by_the_replay() {
             move |plane_id| crate::spaces::remove_on_volume(&root, plane_id)
         }),
     };
-    let engine = Mutations::open_offline(&volume, "test").expect("a journal");
+    let engine =
+        Mutations::open_offline(&volume, crate::audit::REGISTRY, "test").expect("a journal");
     for round in 0..2 {
         let notes = engine
             .run(

@@ -1934,9 +1934,12 @@ fn a_hold_keeps_a_quarantined_batch_past_its_retention_on_a_volume() {
         Arc::new(FileHolds::open(&w.volume).expect("the holds")),
         Arc::new(VolumeTrail::open(&w.volume).expect("the trail")),
     );
-    let mutations =
-        permguard_host::operations::mutation::Mutations::open_offline(&w.volume, "test")
-            .expect("the transaction");
+    let mutations = permguard_host::operations::mutation::Mutations::open_offline(
+        &w.volume,
+        permguard_host::audit::REGISTRY,
+        "test",
+    )
+    .expect("the transaction");
     a_hold_keeps_a_quarantined_batch_past_its_retention(&w, &holds, &mutations);
 }
 

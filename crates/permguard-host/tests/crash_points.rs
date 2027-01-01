@@ -727,7 +727,9 @@ mod mutating {
     fn reopen(path: &Path) -> (Volume, Notes, Mutations) {
         let volume = claim_volume(path);
         let store = Notes::open(&volume);
-        let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
+        let mutations =
+            Mutations::open_offline(&volume, permguard_host::membership::registry(), "test")
+                .expect("the journal opens");
         (volume, store, mutations)
     }
 
@@ -878,6 +880,7 @@ mod auditing {
     fn engine(volume: &volume::Volume) -> Engine {
         Engine::open(
             volume,
+            permguard_host::membership::registry(),
             Stamp {
                 host_id: HostId::from_bytes([1; 16]),
                 boot_id: [2; 16],
@@ -997,7 +1000,9 @@ mod stores {
     fn open_holds(path: &Path) -> (Volume, FileHolds, Mutations) {
         let volume = claim_volume(path);
         let store = FileHolds::open(&volume).expect("the holds open");
-        let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
+        let mutations =
+            Mutations::open_offline(&volume, permguard_host::membership::registry(), "test")
+                .expect("the journal opens");
         (volume, store, mutations)
     }
 
@@ -1244,7 +1249,9 @@ mod stores {
         let (store, _) = FileReplay::open(&volume, now()).expect("the replay opens");
         let store = Arc::new(store);
         let replay = Replay::new(Arc::clone(&store) as Arc<dyn replay::ReplayStore>);
-        let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
+        let mutations =
+            Mutations::open_offline(&volume, permguard_host::membership::registry(), "test")
+                .expect("the journal opens");
         (volume, store, replay, mutations)
     }
 
@@ -1463,7 +1470,9 @@ mod identifying {
         let volume = claim_volume(path);
         let identity = Identity::open(&volume, provider(&volume))
             .map(|identity| identity.with_provisioner(provisioner(&volume)));
-        let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
+        let mutations =
+            Mutations::open_offline(&volume, permguard_host::membership::registry(), "test")
+                .expect("the journal opens");
         (volume, identity, mutations)
     }
 
@@ -1492,7 +1501,9 @@ mod identifying {
     fn child_bootstrap() {
         let volume = claim_volume(&root());
         let store = FileBootstrap::open(&volume).expect("the store opens");
-        let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
+        let mutations =
+            Mutations::open_offline(&volume, permguard_host::membership::registry(), "test")
+                .expect("the journal opens");
         grants::bootstrap(&mutations, &store, &"ab".repeat(32), NOW).expect("committed");
     }
 
@@ -1620,7 +1631,9 @@ mod identifying {
             );
             let volume = claim_volume(&path);
             let store = FileBootstrap::open(&volume).expect("the store opens");
-            let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
+            let mutations =
+                Mutations::open_offline(&volume, permguard_host::membership::registry(), "test")
+                    .expect("the journal opens");
             let recovered = mutations.recover(&Grants(&store)).expect("recovers");
             assert!(mutations.open_intents().is_empty(), "{point}");
             let held = store.bootstrap().expect("the commitment reads");
@@ -1986,7 +1999,7 @@ mod ringing {
         let volume = claim_volume(&root());
         let ring = ring_at(&volume, START + 1);
         // Retired as an identity reset retires it: inside one operation of the engine.
-        Mutations::open_offline(&volume, "test")
+        Mutations::open_offline(&volume, permguard_host::membership::registry(), "test")
             .expect("the journal opens")
             .run(
                 Begin {
@@ -2090,7 +2103,9 @@ mod membering {
             Arc::new(permguard_host::membership::contracts::testing::known()),
         )
         .expect("the memberships open");
-        let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
+        let mutations =
+            Mutations::open_offline(&volume, permguard_host::membership::registry(), "test")
+                .expect("the journal opens");
         let space = permguard_host::spaces::Space::new(
             MEMBERS_SPACE,
             permguard_core::identifier::PermguardId::parse(
@@ -2191,7 +2206,9 @@ mod membering {
                 Arc::new(permguard_host::membership::contracts::testing::known()),
             )
             .expect("the memberships open again");
-            let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
+            let mutations =
+                Mutations::open_offline(&volume, permguard_host::membership::registry(), "test")
+                    .expect("the journal opens");
             let recovered = mutations.recover(&Memberships(&store)).expect("recovers");
             assert!(mutations.open_intents().is_empty(), "{point}");
             assert_eq!(

@@ -1314,10 +1314,14 @@ impl Mutations {
     }
 
     /// Opens the engine over an audit engine of its own on `volume`, with a stamp drawn here and
-    /// the system clock: what a process that runs no server uses, the offline CLI. Its records
-    /// land in the same trails a server writes.
-    pub fn open_offline(volume: &Volume, build: &str) -> Result<Self, String> {
-        Self::open_offline_as(volume, build, None)
+    /// the system clock: what a process that runs no server uses, the offline CLI. Its records, of
+    /// the actions `registry` names, land in the same trails a server writes.
+    pub fn open_offline(
+        volume: &Volume,
+        registry: impl Into<Arc<[crate::audit::ActionSchema]>>,
+        build: &str,
+    ) -> Result<Self, String> {
+        Self::open_offline_as(volume, registry, build, None)
     }
 
     /// [`Mutations::open_offline`], its records stamped with `identity`'s `host_id` and
@@ -1325,6 +1329,7 @@ impl Mutations {
     /// provisioned before WP-2.2 is.
     pub fn open_offline_as(
         volume: &Volume,
+        registry: impl Into<Arc<[crate::audit::ActionSchema]>>,
         build: &str,
         identity: Option<&crate::identity::Identity>,
     ) -> Result<Self, String> {
@@ -1340,7 +1345,7 @@ impl Mutations {
             None => crate::audit::Stamp::draw(HostId::from_bytes(volume.id()), build, revision)
                 .map_err(|error| error.to_string())?,
         };
-        let audit = crate::audit::Engine::open(volume, stamp, Arc::clone(&time), None)
+        let audit = crate::audit::Engine::open(volume, registry, stamp, Arc::clone(&time), None)
             .map_err(|error| error.to_string())?;
         Self::open(volume, Arc::new(audit), time).map_err(|error| error.to_string())
     }

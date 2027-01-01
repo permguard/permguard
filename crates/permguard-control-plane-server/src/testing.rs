@@ -26,8 +26,12 @@ pub fn catalog_mutations_for_tests(
         permguard_core::assurance::AssuranceProfile::Development,
     )
     .unwrap_or_else(|error| unreachable!("a test volume is claimed: {error}"));
-    let engine = permguard_host::operations::mutation::Mutations::open_offline(&volume, "test")
-        .unwrap_or_else(|error| unreachable!("a test mutation transaction opens: {error}"));
+    let engine = permguard_host::operations::mutation::Mutations::open_offline(
+        &volume,
+        permguard_host::audit::REGISTRY,
+        "test",
+    )
+    .unwrap_or_else(|error| unreachable!("a test mutation transaction opens: {error}"));
     permguard_host::composition::MutationHandle::new(
         std::sync::Arc::new(engine),
         permguard_control_plane::catalog::CATALOG_DOMAIN,

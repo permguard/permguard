@@ -434,7 +434,7 @@ async fn iso_014_the_hosts_own_sink_on_a_volume_that_hangs_never_holds_the_stop(
     let (trails, lost) = FileTrails::open(&volume, "2026-12-31").expect("the trails open");
     assert!(lost.is_empty(), "{lost:?}");
     let gate = Arc::new(Gate::default());
-    let engine = Engine::over_registry(
+    let engine = Engine::over(
         Arc::new(HeldTrails {
             trails,
             gate: Arc::clone(&gate),

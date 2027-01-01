@@ -13,7 +13,6 @@
 //! | the clock's high-water mark   | [`ClockMark`]                                    |
 //! | the identity, its key slots   | [`IdentityStore`], [`SlotStore`]                 |
 //! | the rings                     | [`Home`]                                         |
-//! | the memberships, by space     | [`MemberStore`]                                  |
 //! | the witnesses, space secrets  | [`WitnessStore`], [`SpaceSecrets`], sealed       |
 //! | the version witnesses         | [`VersionWitnesses`]                             |
 //! | what is held of the authority | [`HeldStore`]                                    |
@@ -26,8 +25,8 @@
 //! | the backups                   | [`BackupStore`], over the mutation engine        |
 //!
 //! What is not the Host's own comes among the [`handles`](Shared::handles), each found by its type:
-//! the stores of the other crates and of
-//! the Planes the build composed into the backend.
+//! the memberships, the stores of the other crates and those of the Planes the build composed into
+//! the backend.
 
 use std::sync::Arc;
 
@@ -42,7 +41,6 @@ use crate::identity::store::IdentityStore;
 use crate::identity::witness::VersionWitnesses;
 use crate::keys::registry::Home;
 use crate::keys::slots::SlotStore;
-use crate::membership::store::MemberStore;
 use crate::operations::backup::BackupStore;
 use crate::operations::mutation::{Engine, Projection};
 use crate::platform::PlatformStore;
@@ -54,11 +52,6 @@ use crate::time::ClockMark;
 /// The space registry of a backend, opened for one start: the lease it takes to add a space is
 /// held until the store is dropped.
 pub type Spaces = Box<dyn Fn() -> Box<dyn SpaceStore> + Send + Sync>;
-
-/// A space's side of its memberships on a backend, made for that space: every row it keeps names
-/// its plane id (`req1-iam-community.md` Host Space Capabilities, Membership sides).
-pub type Members =
-    Box<dyn Fn(permguard_host_core::ids::PlaneId) -> Arc<dyn MemberStore> + Send + Sync>;
 
 /// The mutation engine of a backend, made once the audit engine it projects through exists.
 pub type Mutations = Box<dyn Fn(Arc<dyn Projection>) -> Arc<dyn Engine> + Send + Sync>;
@@ -128,8 +121,6 @@ pub struct Shared {
     pub identity: Arc<dyn IdentityStore>,
     pub identity_slots: Arc<dyn SlotStore>,
     pub rings: Arc<dyn Home + Send + Sync>,
-    /// Each space's side of its memberships, made for its plane id.
-    pub members: Members,
     pub witnesses: Arc<dyn WitnessStore>,
     /// Each space's secrets, its tenants' zone roots and delivered keys, made for its plane id.
     pub secrets: Secrets,
@@ -162,9 +153,13 @@ pub struct Shared {
 
 impl Shared {
     /// The mutation engine of an offline command on this backend, the server stopped: its
-    /// records written by an audit engine over the backend's trails, under a start of its own
-    /// drawn for its Host, as an offline command on files draws one.
-    pub fn offline_engine(&self, build: &str) -> Result<Arc<dyn Engine>, String> {
+    /// records, of the actions `registry` names, written by an audit engine over the backend's
+    /// trails, under a start of its own drawn for its Host, as an offline command on files draws one.
+    pub fn offline_engine(
+        &self,
+        registry: impl Into<Arc<[crate::audit::ActionSchema]>>,
+        build: &str,
+    ) -> Result<Arc<dyn Engine>, String> {
         let time = Arc::new(crate::time::TimeGuard::system(
             std::time::Duration::from_secs(30),
         ));
@@ -178,20 +173,28 @@ impl Shared {
             });
         let stamp =
             crate::audit::Stamp::draw(host, build, revision).map_err(|error| error.to_string())?;
-        Ok((self.mutations)(self.offline_audit(stamp, time)?))
+        Ok((self.mutations)(self.offline_audit(registry, stamp, time)?))
     }
 
     /// The audit engine of an offline command on this backend, over the backend's trails, its
-    /// records stamped `stamp`: what [`Shared::offline_engine`] projects through, and what an
-    /// offline command that seals checkpoints, an emergency reset's, holds itself.
+    /// records of the actions `registry` names stamped `stamp`: what [`Shared::offline_engine`]
+    /// projects through, and what an offline command that seals checkpoints, an emergency
+    /// reset's, holds itself.
     pub fn offline_audit(
         &self,
+        registry: impl Into<Arc<[crate::audit::ActionSchema]>>,
         stamp: crate::audit::Stamp,
         time: Arc<crate::time::TimeGuard>,
     ) -> Result<Arc<crate::audit::Engine>, String> {
-        let engine =
-            crate::audit::Engine::over(Arc::clone(&self.trails), Vec::new(), stamp, time, None)
-                .map_err(|error| error.to_string())?;
+        let engine = crate::audit::Engine::over(
+            Arc::clone(&self.trails),
+            Vec::new(),
+            registry,
+            stamp,
+            time,
+            None,
+        )
+        .map_err(|error| error.to_string())?;
         // Every record names the Audit Plane of the platform record the Host holds, an offline
         // command's too, as on a volume (`req1-iam-community.md` Audit Plane, Bound): a trail that
         // named one never names none. None is named while the Host holds no record.

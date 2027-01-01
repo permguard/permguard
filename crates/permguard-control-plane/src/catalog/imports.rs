@@ -947,8 +947,12 @@ mod tests {
         )
         .expect("a volume");
         let engine = Arc::new(
-            permguard_host::operations::mutation::Mutations::open_offline(&volume, "test")
-                .expect("the engine opens"),
+            permguard_host::operations::mutation::Mutations::open_offline(
+                &volume,
+                permguard_host::audit::REGISTRY,
+                "test",
+            )
+            .expect("the engine opens"),
         );
         fixture.target.mutations = Some(permguard_host::composition::MutationHandle::new(
             Arc::clone(&engine),

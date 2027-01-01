@@ -86,7 +86,14 @@ fn sealed_volume_with(
         build: "9.9.9".to_owned(),
         config_revision: config_revision([("PERMGUARD_TEST", Some("on"))]),
     };
-    let engine = Engine::open(&volume, stamp, Arc::clone(&time), None).expect("the engine opens");
+    let engine = Engine::open(
+        &volume,
+        permguard_host::audit::REGISTRY,
+        stamp,
+        Arc::clone(&time),
+        None,
+    )
+    .expect("the engine opens");
     engine.seal_with(operations(&volume, time));
     let both = |engine: &Engine| {
         engine

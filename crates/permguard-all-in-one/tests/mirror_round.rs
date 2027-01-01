@@ -960,8 +960,12 @@ async fn a_held_ledger_keeps_its_mirror() {
     )
     .expect("the Host's volume");
     let store: Arc<dyn HoldStore> = Arc::new(FileHolds::open(&claimed).expect("the holds"));
-    let mutations = permguard_host::operations::mutation::Mutations::open_offline(&claimed, "test")
-        .expect("the transaction");
+    let mutations = permguard_host::operations::mutation::Mutations::open_offline(
+        &claimed,
+        permguard_host::membership::registry(),
+        "test",
+    )
+    .expect("the transaction");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("after the epoch")

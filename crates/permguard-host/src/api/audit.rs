@@ -547,6 +547,7 @@ mod tests {
         let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
         let engine = Engine::open(
             &volume,
+            crate::audit::REGISTRY,
             Stamp {
                 host_id: HostId::from_bytes([1; 16]),
                 boot_id: [2; 16],

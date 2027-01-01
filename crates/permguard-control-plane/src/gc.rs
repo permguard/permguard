@@ -1384,7 +1384,8 @@ mod tests {
         let volume =
             Volume::claim(&root.join("volume"), AssuranceProfile::Development).expect("a volume");
         let holds = Arc::new(FileHolds::open(&volume).expect("the holds"));
-        let mutations = Mutations::open_offline(&volume, "test").expect("the transaction");
+        let mutations = Mutations::open_offline(&volume, permguard_host::audit::REGISTRY, "test")
+            .expect("the transaction");
         let trail =
             Arc::new(permguard_host::holds::files::VolumeTrail::open(&volume).expect("the trail"));
         Fixture {

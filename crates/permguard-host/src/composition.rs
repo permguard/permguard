@@ -4850,7 +4850,9 @@ mod tests {
             permguard_core::assurance::AssuranceProfile::Development,
         )
         .expect("claimed");
-        let engine = Arc::new(Mutations::open_offline(&volume, "test").expect("opens"));
+        let engine = Arc::new(
+            Mutations::open_offline(&volume, crate::audit::REGISTRY, "test").expect("opens"),
+        );
         let handle = MutationHandle::new(Arc::clone(&engine), "mine");
         let applied = std::cell::Cell::new(false);
         let refused = handle.run_checked(
@@ -6187,7 +6189,9 @@ mod tests {
             build: "9.9.9".to_owned(),
             config_revision: permguard_objects::digest::Digest::compute(b"settings"),
         };
-        let engine = Arc::new(Engine::open(&volume, stamp, time, None).expect("opens"));
+        let engine = Arc::new(
+            Engine::open(&volume, crate::audit::REGISTRY, stamp, time, None).expect("opens"),
+        );
         let sink = Arc::new(HostAuditSink::new(Arc::clone(&engine), None));
         let host = Host::builder()
             .contracts(crate::membership::contracts::contracts())

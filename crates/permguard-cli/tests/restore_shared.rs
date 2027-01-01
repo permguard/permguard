@@ -337,7 +337,9 @@ impl Snapshot {
         use permguard_host::operations::mutation::{Applied, Begin, Failure};
 
         let (_, shared) = self.backend();
-        let engine = shared.offline_engine("test").expect("the engine");
+        let engine = shared
+            .offline_engine(permguard_host::membership::registry(), "test")
+            .expect("the engine");
         for _ in 0..n {
             engine
                 .run(

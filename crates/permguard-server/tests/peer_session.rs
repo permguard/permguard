@@ -1232,6 +1232,7 @@ fn security_records(side: &Side) -> Vec<permguard_host::audit::record::AuditReco
     use permguard_host::audit::{Class, Engine, HOST, Stamp, query::Query};
     let engine = Engine::open(
         &side.host.volume,
+        permguard_host::membership::registry(),
         Stamp {
             host_id: side.host.identity.host_id(),
             boot_id: side.host.identity.boot_id(),

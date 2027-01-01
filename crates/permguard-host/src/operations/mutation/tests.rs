@@ -1085,6 +1085,7 @@ fn the_intent_record_of_an_operation_is_remembered_where_the_trail_wrote_it() {
     let audit = Arc::new(
         crate::audit::Engine::open(
             &volume,
+            crate::audit::REGISTRY,
             crate::audit::Stamp {
                 host_id: HostId::from_bytes([1; 16]),
                 boot_id: [2; 16],
@@ -1106,7 +1107,7 @@ fn the_intent_record_of_an_operation_is_remembered_where_the_trail_wrote_it() {
     let mut ids = Vec::new();
     for request in ["r1", "r2"] {
         let begin = Begin {
-            action: "host.membership.granted",
+            action: "host.backup.prepared",
             ..begin(Some(request), request)
         };
         engine
@@ -1657,7 +1658,7 @@ fn sec_027_an_action_registered_beside_the_hosts_own_keeps_its_number_in_its_out
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     let (_, time) = guard();
     let audit = Arc::new(
-        crate::audit::Engine::open_with(
+        crate::audit::Engine::open(
             &volume,
             crate::audit::registry_with([NUMBERED]),
             crate::audit::Stamp {

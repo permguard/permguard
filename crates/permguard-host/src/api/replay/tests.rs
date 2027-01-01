@@ -457,7 +457,8 @@ fn the_file_backend_keeps_the_contract() {
         AssuranceProfile::Development,
     )
     .expect("claimed");
-    let mutations = Mutations::open_offline(&engine_volume, "suite").expect("the engine opens");
+    let mutations = Mutations::open_offline(&engine_volume, crate::audit::REGISTRY, "suite")
+        .expect("the engine opens");
     let made = AtomicUsize::new(0);
     let next = AtomicU64::new(1);
     // The volumes stay claimed while their stores are used.

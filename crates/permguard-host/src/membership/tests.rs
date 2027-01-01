@@ -779,6 +779,7 @@ fn verification_recovery_keeps_the_exact_result_after_consumption_and_a_later_sc
     let first_revision = coordinator.store.membership(&id).expect("held").revision;
     let mutations = crate::operations::mutation::Mutations::open_offline(
         coordinator.volume(),
+        crate::membership::registry(),
         "verification-recovery-test",
     )
     .expect("the mutation engine opens");
@@ -2907,7 +2908,7 @@ fn every_membership_action_is_a_registered_mutation() {
         AUDIT_SYNCED,
         AUDIT_ORPHANED,
     ] {
-        let schema = crate::audit::REGISTRY
+        let schema = crate::membership::actions::ACTIONS
             .iter()
             .find(|schema| schema.action == action)
             .unwrap_or_else(|| panic!("`{action}` is not registered"));
@@ -4272,8 +4273,12 @@ fn sec_003_a_revoked_host_stays_recorded_across_a_restart_on_a_volume() {
         permguard_core::assurance::AssuranceProfile::Development,
     )
     .expect("a volume");
-    let mutations = crate::operations::mutation::Mutations::open_offline(&volume, "revoked-hosts")
-        .expect("the mutation engine opens");
+    let mutations = crate::operations::mutation::Mutations::open_offline(
+        &volume,
+        crate::membership::registry(),
+        "revoked-hosts",
+    )
+    .expect("the mutation engine opens");
     suite::revoked_hosts_survive_a_restart(
         &|| {
             Arc::new(
@@ -4569,7 +4574,14 @@ fn sec_024_a_run_dropped_on_ledger_not_held_is_recorded_in_the_hosts_trail() {
     )
     .expect("a stamp");
     let engine = Arc::new(
-        crate::audit::Engine::open(&volume, stamp, Arc::clone(&time), None).expect("opens"),
+        crate::audit::Engine::open(
+            &volume,
+            crate::membership::registry(),
+            stamp,
+            Arc::clone(&time),
+            None,
+        )
+        .expect("opens"),
     );
     let mutations = crate::operations::mutation::Mutations::open(
         &volume,
@@ -4773,8 +4785,12 @@ fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_a
  {
     let (c, m) = (Host::new("replay-c"), Host::new("replay-m"));
     let engine = security::testing::Recording::new(Arc::new(
-        crate::operations::mutation::Mutations::open_offline(&c._volume, "membership-replay")
-            .expect("the mutation engine opens"),
+        crate::operations::mutation::Mutations::open_offline(
+            &c._volume,
+            crate::membership::registry(),
+            "membership-replay",
+        )
+        .expect("the mutation engine opens"),
     ));
     let numbered: Arc<dyn crate::operations::mutation::Engine> = engine.clone();
     c.store.number_security(

@@ -169,6 +169,7 @@ fn host_state(volume: &Volume, database: &pg::Database, imported: &mut Imported)
         .context("reading the platform record")?;
     let engine = permguard_host::operations::mutation::Mutations::open_offline(
         volume,
+        permguard_host::membership::registry(),
         permguard_core::build::VERSION,
     )
     .map_err(anyhow::Error::msg)
@@ -262,6 +263,7 @@ fn registrations(
 fn at_rest(volume: &Volume) -> Result<()> {
     let mutations = permguard_host::operations::mutation::Mutations::open_offline(
         volume,
+        permguard_host::membership::registry(),
         permguard_core::build::VERSION,
     )
     .map_err(said)

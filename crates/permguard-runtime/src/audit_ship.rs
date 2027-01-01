@@ -983,6 +983,7 @@ pub(crate) mod tests {
         let years = std::time::Duration::from_secs(3650 * 86_400);
         let engine = Engine::open(
             volume,
+            permguard_host::audit::REGISTRY,
             permguard_host::audit::Stamp {
                 host_id: HostId::from_bytes([1; 16]),
                 boot_id: BOOT,

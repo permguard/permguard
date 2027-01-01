@@ -186,7 +186,9 @@ impl Deployment {
     /// Another instance of the Host: its engine, and the backups it serves through it.
     fn instance(&self) -> (Arc<dyn Engine>, SharedBackups) {
         let shared = self.backend();
-        let engine = shared.offline_engine("test").expect("the engine");
+        let engine = shared
+            .offline_engine(permguard_host::membership::registry(), "test")
+            .expect("the engine");
         let connected = shared
             .handle::<permguard_host_postgres_s3::Connected>()
             .expect("the connection");
@@ -320,7 +322,9 @@ impl Opened {
     }
 
     fn engine(&self) -> Arc<dyn Engine> {
-        self.shared.offline_engine("test").expect("the engine")
+        self.shared
+            .offline_engine(permguard_host::membership::registry(), "test")
+            .expect("the engine")
     }
 
     fn signing(&self) -> Signing<'_> {

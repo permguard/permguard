@@ -105,8 +105,12 @@ fn facade_at(root: &std::path::Path) -> CatalogFacade {
         permguard_core::assurance::AssuranceProfile::Development,
     )
     .expect("a volume");
-    let engine = permguard_host::operations::mutation::Mutations::open_offline(&volume, "test")
-        .expect("a transaction");
+    let engine = permguard_host::operations::mutation::Mutations::open_offline(
+        &volume,
+        permguard_host::audit::REGISTRY,
+        "test",
+    )
+    .expect("a transaction");
     CatalogFacade {
         pool: permguard_host::blocking::for_tests(permguard_host::blocking::Store::ControlPlane),
         fences: crate::fences::Fences::testing(
@@ -823,6 +827,7 @@ async fn under_regulated_a_zone_change_is_witnessed_once_the_audit_plane_acknowl
         let trail = Arc::new(
             permguard_host::audit::Engine::open(
                 &volume,
+                permguard_host::audit::REGISTRY,
                 permguard_host::audit::Stamp::draw(
                     HostId::from_bytes(volume.id()),
                     "witnessed",

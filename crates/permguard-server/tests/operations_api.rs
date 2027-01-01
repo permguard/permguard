@@ -204,8 +204,12 @@ fn facade_on(tag: &str) -> (Arc<HostApi>, PathBuf) {
     let root = scratch(tag);
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     let mutations = Arc::new(
-        permguard_host::operations::mutation::Mutations::open_offline(&volume, "test")
-            .expect("the mutation journal opens"),
+        permguard_host::operations::mutation::Mutations::open_offline(
+            &volume,
+            permguard_host::membership::registry(),
+            "test",
+        )
+        .expect("the mutation journal opens"),
     );
     let keys_path = permguard_host::identity::directories(&volume)
         .expect("the identity directory")
@@ -273,6 +277,7 @@ fn facade_on(tag: &str) -> (Arc<HostApi>, PathBuf) {
     let audit = Arc::new(
         permguard_host::audit::Engine::open(
             &volume,
+            permguard_host::membership::registry(),
             permguard_host::audit::Stamp::draw(
                 identity.host_id(),
                 "9.9.9",

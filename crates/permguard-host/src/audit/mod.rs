@@ -180,7 +180,7 @@ const fn action(action: &'static str, class: Class, root: &'static str) -> Actio
 }
 
 /// A `security` action recorded at each phase of a mutation transaction (WP-3.6).
-const fn mutation(action: &'static str, root: &'static str) -> ActionSchema {
+pub const fn mutation(action: &'static str, root: &'static str) -> ActionSchema {
     ActionSchema {
         phases: true,
         ..self::action(action, Class::Security, root)
@@ -201,7 +201,7 @@ const fn numbered(action: &'static str, root: &'static str) -> ActionSchema {
 }
 
 /// A mutation an operator may give a reason for, at most 256 bytes (BUG-0153).
-const fn mutation_with_reason(action: &'static str, root: &'static str) -> ActionSchema {
+pub const fn mutation_with_reason(action: &'static str, root: &'static str) -> ActionSchema {
     ActionSchema {
         facts: &[("reason", FactType::Text(256))],
         ..mutation(action, root)
@@ -253,7 +253,9 @@ pub const AUDIT_SUCCESSION_RECORDED: &str = "authority.succession.recorded";
 /// A trail the volume's index names, found gone when the Host started (BUG-0156).
 pub const AUDIT_TRAIL_LOST: &str = "host.audit.trail_lost";
 
-/// Every action the process records, with its class (owner decisions of 2026-10-07).
+/// Every action the Host records by itself, with its class (owner decisions of 2026-10-07). An
+/// engine is opened with these and the actions of the parts and the Planes the process runs
+/// ([`registry_with`]).
 pub const REGISTRY: &[ActionSchema] = &[
     // The Host's lifecycle and services.
     action("server.start", Class::Operations, HOST),
@@ -744,105 +746,6 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 8 * 1024,
         phases: true,
     },
-    // The memberships (WP-4.1): every change of a grant or a membership a mutation, on either
-    // side; no token, proof or key is ever a fact.
-    mutation("host.membership.granted", HOST),
-    mutation("host.membership.grant_suspended", HOST),
-    mutation("host.membership.grant_resumed", HOST),
-    mutation("host.membership.grant_revoked", HOST),
-    mutation("host.membership.enrolled", HOST),
-    mutation("host.membership.approved", HOST),
-    mutation_with_reason("host.membership.rejected", HOST),
-    mutation_with_reason("host.membership.suspended", HOST),
-    // Dormancy (WP-4.6): a membership silent past its `dormant_after`, suspended by the system.
-    mutation("host.membership.dormant", HOST),
-    // A Host the Authority Plane revoked, recorded by its coordinator (Revocation, Host
-    // compromised).
-    mutation("host.membership.host_revoked", HOST),
-    mutation_with_reason("host.membership.resumed", HOST),
-    mutation_with_reason("host.membership.fenced", HOST),
-    // A member renamed or regrouped (iteration 02, WP-10.3).
-    mutation("host.membership.member_record", HOST),
-    mutation_with_reason("host.membership.revoke_planned", HOST),
-    mutation_with_reason("host.membership.revoked", HOST),
-    mutation("host.membership.joined", HOST),
-    mutation("host.membership.synced", HOST),
-    // A restored coordinator's re-anchoring manifest adopted (BUG-0199).
-    mutation("host.membership.reanchored", HOST),
-    // An operator's acceptance of a gap in imported history (BUG-0128).
-    mutation_with_reason("host.imports.gap_accepted", HOST),
-    mutation("host.membership.verified", HOST),
-    mutation("host.membership.orphaned", HOST),
-    // Every operation of a coordinating side, its journal entries whole, with the space's
-    // `security_seq`, in that space's own trail, never the Host's, so `restore reconcile` replays
-    // it with the space's other records (`req1-iam-community.md` Restore and clone; Audit Plane,
-    // "kept apart from each space's trail").
-    ActionSchema {
-        action: crate::membership::security::AUDIT_RECORDED,
-        class: Class::Security,
-        root: SPACE,
-        facts: &[
-            ("change", FactType::Text(16)),
-            ("after", FactType::Text(48 * 1024)),
-            ("security_epoch", FactType::Uint),
-            ("security_number", FactType::Uint),
-        ],
-        max_bytes: 64 * 1024,
-        phases: true,
-    },
-    // Task sessions (WP-4.3): every lease issued, every epoch refused, every clone alarm, each
-    // a security record of the coordinator; a hold for review a mutation.
-    ActionSchema {
-        action: "host.membership.lease_issued",
-        class: Class::Security,
-        root: HOST,
-        facts: &[
-            ("task", FactType::Text(128)),
-            ("epoch", FactType::Uint),
-            ("resource", FactType::Text(512)),
-            ("member_boot_id", FactType::Text(32)),
-            ("coordinator_boot_id", FactType::Text(32)),
-            ("expires_at", FactType::Uint),
-        ],
-        max_bytes: 8 * 1024,
-        phases: false,
-    },
-    ActionSchema {
-        action: "host.membership.epoch_stale",
-        class: Class::Security,
-        root: HOST,
-        facts: &[
-            ("task", FactType::Text(128)),
-            ("presented", FactType::Uint),
-            ("current", FactType::Uint),
-        ],
-        max_bytes: 8 * 1024,
-        phases: false,
-    },
-    ActionSchema {
-        action: "host.membership.epoch_unknown",
-        class: Class::Security,
-        root: HOST,
-        facts: &[
-            ("task", FactType::Text(128)),
-            ("presented", FactType::Uint),
-            ("current", FactType::Uint),
-        ],
-        max_bytes: 8 * 1024,
-        phases: false,
-    },
-    ActionSchema {
-        action: "host.membership.clone_alarm",
-        class: Class::Security,
-        root: HOST,
-        facts: &[
-            ("task", FactType::Text(128)),
-            ("open_boot_id", FactType::Text(32)),
-            ("new_boot_id", FactType::Text(32)),
-        ],
-        max_bytes: 8 * 1024,
-        phases: false,
-    },
     // Retention (WP-5.6b, owner decision of 2026-10-17): every pass of the garbage collection
     // over a stream, written after the run's anchor and before anything is deleted, also when
     // nothing is.
@@ -883,68 +786,6 @@ pub const REGISTRY: &[ActionSchema] = &[
             ("task", FactType::Text(128)),
             ("stream", FactType::Text(256)),
             ("at_seq", FactType::Uint),
-        ],
-        max_bytes: 8 * 1024,
-        phases: false,
-    },
-    mutation("host.membership.held", HOST),
-    // Assurance appraisal (WP-4.2): an appraisal a mutation; each operator approval it takes a
-    // record of its own inside that operation, with its principal, scope, reason and expiry; no
-    // evidence is ever a fact.
-    mutation("host.membership.appraised", HOST),
-    ActionSchema {
-        action: "host.membership.assurance_revoked",
-        class: Class::Security,
-        root: HOST,
-        facts: &[
-            ("controls", FactType::Text(1200)),
-            ("reason", FactType::Text(512)),
-        ],
-        max_bytes: 8 * 1024,
-        phases: true,
-    },
-    ActionSchema {
-        action: "host.membership.assurance_approved",
-        class: Class::Security,
-        root: HOST,
-        facts: &[
-            ("control", FactType::Text(64)),
-            ("tasks", FactType::Text(4200)),
-            ("reason", FactType::Text(512)),
-            ("expires_at", FactType::Uint),
-            ("record", FactType::Text(80)),
-        ],
-        max_bytes: 8 * 1024,
-        phases: true,
-    },
-    // Peer Host sessions (WP-2.3): each one established or refused.
-    ActionSchema {
-        action: "host.session.established",
-        class: Class::Security,
-        root: HOST,
-        facts: &[
-            ("role", FactType::Text(16)),
-            ("epoch", FactType::Uint),
-            ("operation", FactType::Text(16)),
-            ("declared_assurance", FactType::Text(16)),
-            // The member's registration the session resolved (Key registration): its Host and
-            // its space.
-            ("host_id", FactType::Text(36)),
-            ("plane_id", FactType::Text(36)),
-        ],
-        max_bytes: 8 * 1024,
-        phases: false,
-    },
-    ActionSchema {
-        action: "host.session.refused",
-        class: Class::Security,
-        root: HOST,
-        facts: &[
-            ("role", FactType::Text(16)),
-            ("code", FactType::Text(64)),
-            ("reason", FactType::Text(512)),
-            ("epoch", FactType::Uint),
-            ("operation", FactType::Text(16)),
         ],
         max_bytes: 8 * 1024,
         phases: false,
@@ -1445,23 +1286,12 @@ impl Engine {
         let _ = self.inner.witness.set(witness);
     }
 
-    /// The engine over `trails`, the trails of the Host on whatever backend keeps them, with
-    /// the process's registry; `lost` names the trails found gone, each recorded in the Host's
-    /// own security trail.
+    /// The engine over `trails`, the trails of the Host on whatever backend keeps them, recording
+    /// the actions of `registry`: the Host's own and those of the parts and the Planes the process
+    /// runs ([`registry_with`]), or a test's own. `lost` names the trails found gone, each recorded
+    /// in the Host's own security trail. The trails of each space of a kind the Host runs several
+    /// Planes of are the ones `trails` keeps apart ([`Trails::apart`]).
     pub fn over(
-        trails: Arc<dyn Trails>,
-        lost: Vec<String>,
-        stamp: Stamp,
-        time: Arc<TimeGuard>,
-        pseudonyms: Option<ResourcePseudonyms>,
-    ) -> Result<Self, Refused> {
-        Self::over_registry(trails, lost, REGISTRY, stamp, time, pseudonyms)
-    }
-
-    /// [`Engine::over`] with `registry`: the process's registry and the actions its Planes
-    /// register ([`registry_with`]), or a test's own. The trails of each space of a kind the Host
-    /// runs several Planes of are the ones `trails` keeps apart ([`Trails::apart`]).
-    pub fn over_registry(
         trails: Arc<dyn Trails>,
         lost: Vec<String>,
         registry: impl Into<Arc<[ActionSchema]>>,

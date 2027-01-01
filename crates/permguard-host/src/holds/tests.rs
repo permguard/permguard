@@ -598,7 +598,8 @@ fn the_file_backend_keeps_the_contract() {
     let made = std::sync::atomic::AtomicUsize::new(0);
     let engine_volume =
         Volume::claim(&scratch("suite-engine"), AssuranceProfile::Development).expect("a volume");
-    let mutations = Mutations::open_offline(&engine_volume, "suite").expect("the engine opens");
+    let mutations = Mutations::open_offline(&engine_volume, crate::audit::REGISTRY, "suite")
+        .expect("the engine opens");
     let next = std::sync::atomic::AtomicU64::new(1);
     // The volumes stay claimed while their stores are used.
     let volumes = Mutex::new(Vec::new());
@@ -646,7 +647,8 @@ fn open_trailed(tag: &str) -> (Volume, Arc<FileHolds>, Mutations, Arc<VolumeTrai
     let volume =
         Volume::claim(&scratch(tag), AssuranceProfile::Development).expect("a test volume");
     let store = Arc::new(FileHolds::open(&volume).expect("the holds open"));
-    let mutations = Mutations::open_offline(&volume, "test").expect("the transaction opens");
+    let mutations = Mutations::open_offline(&volume, crate::audit::REGISTRY, "test")
+        .expect("the transaction opens");
     let trail = Arc::new(VolumeTrail::open(&volume).expect("the trail opens"));
     (volume, store, mutations, trail)
 }
@@ -980,7 +982,14 @@ fn sec_048_arch_010_a_persisted_resource_keeps_profile_native_and_no_path_is_a_p
         config_revision: permguard_objects::digest::Digest::compute(b"settings"),
     };
     let audit = Arc::new(
-        crate::audit::Engine::open(&volume, stamp, Arc::clone(&time), None).expect("opens"),
+        crate::audit::Engine::open(
+            &volume,
+            crate::audit::REGISTRY,
+            stamp,
+            Arc::clone(&time),
+            None,
+        )
+        .expect("opens"),
     );
     let mutations = Mutations::open(&volume, Arc::clone(&audit) as Arc<dyn Projection>, time)
         .expect("the journal opens");

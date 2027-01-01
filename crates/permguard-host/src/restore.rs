@@ -1745,7 +1745,8 @@ mod tests {
     fn a_clone_runs_records_are_shown_by_the_step_they_reached() {
         let root = scratch("progress");
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-        let mutations = Mutations::open_offline(&volume, "test").expect("the journal");
+        let mutations =
+            Mutations::open_offline(&volume, crate::audit::REGISTRY, "test").expect("the journal");
         let store = VolumeRestore(&volume);
         let restores = Restores(&store);
         let id = OperationId::from_bytes([1; 16]);
@@ -1789,7 +1790,8 @@ mod tests {
     fn a_run_is_recorded_and_shown_by_its_plan() {
         let root = scratch("record");
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-        let mutations = Mutations::open_offline(&volume, "test").expect("the journal");
+        let mutations =
+            Mutations::open_offline(&volume, crate::audit::REGISTRY, "test").expect("the journal");
         let id = OperationId::from_bytes([1; 16]);
         let store = VolumeRestore(&volume);
         let restores = Restores(&store);
@@ -2054,7 +2056,8 @@ mod tests {
         let spaces = registered(&volume, &[AUTHORITY, CONTROL, DATA]);
         let control = spaces.of(&space(CONTROL)).expect("held").plane_id();
         let authority = spaces.of(&space(AUTHORITY)).expect("held").plane_id();
-        let mutations = Mutations::open_offline(&volume, "test").expect("the journal");
+        let mutations =
+            Mutations::open_offline(&volume, crate::audit::REGISTRY, "test").expect("the journal");
         for _ in 0..3 {
             mutations
                 .run(

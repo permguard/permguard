@@ -291,6 +291,7 @@ fn launch_host(
             let audit = Arc::new(
                 permguard_host::audit::Engine::open(
                     &volume,
+                    permguard_host::membership::registry(),
                     permguard_host::audit::Stamp {
                         host_id: identity.host_id(),
                         boot_id: identity.boot_id(),

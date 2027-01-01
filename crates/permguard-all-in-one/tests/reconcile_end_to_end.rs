@@ -848,7 +848,9 @@ impl Restored {
 
         let held = permguard_host_core::storage::volume::hold(&self.control_dir)
             .expect("the volume is held");
-        let journal = Mutations::open_offline(&held, "test").expect("the journal");
+        let journal =
+            Mutations::open_offline(&held, permguard_host::membership::registry(), "test")
+                .expect("the journal");
         let stopped = journal.run::<(), String>(
             Begin {
                 domain: restore::DOMAIN,
@@ -1298,10 +1300,14 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
         let last = {
             let held = permguard_host_core::storage::volume::hold(&world.control_dir)
                 .expect("the volume is held");
-            permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
-                .expect("the journal")
-                .last_security_seq(&plane_id)
-                .expect("the space took numbers")
+            permguard_host::operations::mutation::Mutations::open_offline(
+                &held,
+                permguard_host::membership::registry(),
+                "test",
+            )
+            .expect("the journal")
+            .last_security_seq(&plane_id)
+            .expect("the space took numbers")
         };
         assert_eq!(last.number(), shipped_number, "every number shipped");
         world.last = last;
@@ -1384,9 +1390,13 @@ fn sec_027_sec_010_a_space_restored_dr_is_reconciled_from_the_audit_plane_end_to
     let counter = {
         let held = permguard_host_core::storage::volume::hold(&world.control_dir)
             .expect("the volume is held");
-        permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
-            .expect("the journal")
-            .last_security_seq(&world.plane_id)
+        permguard_host::operations::mutation::Mutations::open_offline(
+            &held,
+            permguard_host::membership::registry(),
+            "test",
+        )
+        .expect("the journal")
+        .last_security_seq(&world.plane_id)
     };
     assert_eq!(counter, Some(world.last), "the counter continues from it");
 
@@ -2417,10 +2427,14 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
     ] {
         let held = {
             let held = permguard_host_core::storage::volume::hold(&copy_dir).expect("held");
-            permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
-                .expect("the journal")
-                .last_security_seq(&space)
-                .map_or(0, |seq| seq.number())
+            permguard_host::operations::mutation::Mutations::open_offline(
+                &held,
+                permguard_host::membership::registry(),
+                "test",
+            )
+            .expect("the journal")
+            .last_security_seq(&space)
+            .map_or(0, |seq| seq.number())
         };
         wait_for(
             &[&whole_dir],

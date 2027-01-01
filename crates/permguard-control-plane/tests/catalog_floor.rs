@@ -55,7 +55,10 @@ async fn a_write_refused_at_the_floor_changes_nothing_and_stops_no_later_change(
         permguard_core::assurance::AssuranceProfile::Development,
     )
     .expect("the volume is claimed");
-    let engine = Arc::new(Mutations::open_offline(&volume, "floor").expect("it opens"));
+    let engine = Arc::new(
+        Mutations::open_offline(&volume, permguard_host::audit::REGISTRY, "floor")
+            .expect("it opens"),
+    );
     let zones_root = root.join("zones");
     let catalog: Arc<dyn Catalog> = Arc::new(FileCatalog::new(zones_root.clone()));
     let mutations = catalog::recovered(
