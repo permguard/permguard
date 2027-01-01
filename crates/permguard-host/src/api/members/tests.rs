@@ -4210,3 +4210,250 @@ async fn a_release_ends_what_it_can_and_names_what_it_could_not() {
     assert_eq!(released.ended[0].membership_id, left);
     assert_eq!(status(&held.one, 0x71), Status::Orphaned);
 }
+
+/// A coordinator that is down, and before it says so the membership `id` of `store` ends by
+/// itself, as one another call, or its coordinator, ended.
+struct EndsMeanwhile {
+    store: Arc<crate::membership::Store>,
+    id: u8,
+    down: DownConnector,
+}
+
+impl EndsMeanwhile {
+    fn end(&self) {
+        // Once: the other memberships asked through this connector end as they are asked to.
+        if self
+            .store
+            .membership(&[self.id; 16])
+            .is_some_and(|held| !held.status.is_terminal())
+        {
+            self.store
+                .orphan(
+                    &Applying::for_tests(0xe0),
+                    &[self.id; 16],
+                    permguard_core::time::unix_now(),
+                )
+                .expect("orphaned");
+        }
+    }
+}
+
+impl Connector for EndsMeanwhile {
+    fn prove(
+        &self,
+        target: crate::membership::member::Target,
+    ) -> permguard_core::BoxFuture<
+        '_,
+        Result<crate::membership::member::ProvedPeer, crate::session::Refusal>,
+    > {
+        self.end();
+        self.down.prove(target)
+    }
+
+    fn open_task(
+        &self,
+        target: crate::membership::member::Target,
+        open: crate::membership::member::TaskOpen,
+    ) -> permguard_core::BoxFuture<
+        '_,
+        Result<crate::membership::member::TaskOpened, crate::session::Refusal>,
+    > {
+        self.end();
+        self.down.open_task(target, open)
+    }
+
+    fn exchange(
+        &self,
+        target: crate::membership::member::Target,
+        exchange: crate::membership::member::Exchange,
+    ) -> permguard_core::BoxFuture<
+        '_,
+        Result<crate::membership::member::Exchanged, crate::session::Refusal>,
+    > {
+        self.end();
+        self.down.exchange(target, exchange)
+    }
+}
+
+/// The side `at` of `api` again, with `connector`, and following `control` when given.
+fn with_connector(
+    api: &mut HostApi,
+    at: usize,
+    connector: Arc<dyn Connector>,
+    control: Option<permguard_core::planes::settings::FollowedControl>,
+) {
+    let side = Arc::clone(&api.memberships[at]);
+    api.memberships[at] = Arc::new(MembershipService {
+        space: side.space.clone(),
+        store: Arc::clone(&side.store),
+        contracts: Arc::clone(&side.contracts),
+        connector: Some(connector),
+        control: control.or_else(|| side.control.clone()),
+        appraisal: crate::membership::appraisal::tests::appraisal(),
+        live: Arc::default(),
+        shipping: None,
+        importing: None,
+    });
+}
+
+/// A membership that ended by itself between a release reading it and ending it is over: what the
+/// operator asked of it is so, the release is not refused for it, and a refusal for another names
+/// it among those that ended.
+#[tokio::test]
+async fn a_membership_that_ended_by_itself_meanwhile_is_no_failure_of_a_release() {
+    use crate::api::testing::bearer;
+    use permguard_core::authz::{AuthorizationDetail, Resource};
+
+    for other_in_flight in [false, true] {
+        let mut held = two_followers(&format!("ended-meanwhile-{other_in_flight}"));
+        let connector = Arc::new(EndsMeanwhile {
+            store: Arc::clone(&held.one.store),
+            id: 0x71,
+            down: DownConnector::default(),
+        });
+        with_connector(&mut held.api, 1, connector, None);
+        let operator = bearer(
+            "ended-meanwhile-operator",
+            vec![AuthorizationDetail {
+                actions: [operations::MEMBERSHIP_ADMIN.to_owned()].into(),
+                selector: Selector::under(Resource::host()),
+            }],
+        );
+        let release = ReleaseControl {
+            idempotency: permguard_core::idempotency::Idempotency::keyed(
+                "ended-meanwhile".to_owned(),
+            ),
+            reason: "decommissioned".to_owned(),
+        };
+        let (by_itself, other) = (
+            Uuid::from_bytes([0x71; 16]).to_string(),
+            Uuid::from_bytes([0x72; 16]).to_string(),
+        );
+        let key = crate::operations::journal::RequestKey::of(
+            &control::ending_of(&release.idempotency, &other),
+            REVOKE_RUN,
+            &(),
+        )
+        .expect("a key")
+        .expect("given");
+        let in_flight = other_in_flight.then(|| {
+            held.api
+                .replay
+                .begin(&operator.principal().expect("known"), &key.request_id)
+                .expect("the first to ask")
+        });
+        let answered = held.api.release_control(&operator, release).await;
+        drop(in_flight);
+        if other_in_flight {
+            let refused = answered.expect_err("the other did not end");
+            assert_eq!(code(&refused), codes::host::REQUEST_IN_FLIGHT);
+            let said = refused.message();
+            assert!(
+                said.starts_with(&format!(
+                    "1 of 2 `control` memberships are not known to have ended: `{other}` of "
+                )) && said.ends_with(&format!("Ended: `{by_itself}`, orphaned")),
+                "{said}"
+            );
+        } else {
+            let released = answered.expect("nothing is left in force");
+            let ended: Vec<&str> = released
+                .ended
+                .iter()
+                .map(|one| one.membership_id.as_str())
+                .collect();
+            assert_eq!(ended, [other.as_str()], "what the release ended");
+        }
+    }
+}
+
+/// A replace that ends one membership of the coordinator left and not another is refused naming
+/// both, as a release is, and joins nothing; asked again, it ends what is left.
+#[tokio::test]
+async fn a_replace_that_ended_one_membership_and_not_another_names_both() {
+    use crate::api::testing::{DATA_PLANE, bearer};
+    use permguard_core::authz::{AuthorizationDetail, Resource};
+
+    let mut held = two_followers("half-replaced");
+    let first = &held._coordinators[0];
+    held.one
+        .store
+        .join(
+            &Applying::for_tests(0x73),
+            &crate::membership::tests::pending_of(
+                0x73,
+                first,
+                &held.one,
+                vec![crate::membership::tests::granting(
+                    crate::membership::record::TaskType::EVENTS_SHIP,
+                    "plane/data/*",
+                )],
+            ),
+            permguard_core::time::unix_now(),
+        )
+        .expect("joined");
+    let second = permguard_core::planes::settings::FollowedControl {
+        url: "https://coordinator:7443".to_owned(),
+        identifier: held._coordinators[1].control_space().identifier().clone(),
+    };
+    let connector = Arc::new(DownConnector::default());
+    with_connector(&mut held.api, 1, connector, Some(second));
+    let operator = bearer(
+        "half-replaced-operator",
+        vec![AuthorizationDetail {
+            actions: [operations::MEMBERSHIP_ADMIN.to_owned()].into(),
+            selector: Selector::under(Resource::host()),
+        }],
+    );
+    let replace = || ReplaceControl {
+        idempotency: permguard_core::idempotency::Idempotency::keyed("half-replace".to_owned()),
+        reason: "moved".to_owned(),
+        drain_timeout_seconds: Some(1),
+        abandon_unshipped: false,
+        space: Some(DATA_PLANE.to_owned()),
+    };
+    let (ended, left) = (
+        Uuid::from_bytes([0x71; 16]).to_string(),
+        Uuid::from_bytes([0x73; 16]).to_string(),
+    );
+    let key = crate::operations::journal::RequestKey::of(
+        &control::ending_of(&replace().idempotency, &left),
+        REVOKE_RUN,
+        &(),
+    )
+    .expect("a key")
+    .expect("given");
+    let in_flight = held
+        .api
+        .replay
+        .begin(&operator.principal().expect("known"), &key.request_id)
+        .expect("the first to ask");
+    let refused = held
+        .api
+        .replace_control(&operator, replace())
+        .await
+        .expect_err("one did not end");
+    assert_eq!(code(&refused), codes::host::REQUEST_IN_FLIGHT);
+    let said = refused.message();
+    assert!(
+        said.starts_with(&format!(
+            "1 of 2 `control` memberships are not known to have ended: `{left}` of `{DATA_PLANE}`, \
+             pending, "
+        )) && said.ends_with(&format!("Ended: `{ended}`, orphaned")),
+        "{said}"
+    );
+    drop(in_flight);
+
+    // Asked again: what is left ends, and the join is the next step, refused by a coordinator down.
+    let refused = held
+        .api
+        .replace_control(&operator, replace())
+        .await
+        .expect_err("the new coordinator is down");
+    assert!(
+        refused
+            .message()
+            .contains(&format!("memberships {left} were ended first")),
+        "{}",
+        refused.message()
+    );
+}

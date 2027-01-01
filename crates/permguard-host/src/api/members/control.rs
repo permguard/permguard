@@ -140,7 +140,18 @@ pub(super) fn ending_of(idempotency: &Idempotency, membership_id: &str) -> Idemp
     })
 }
 
-/// A `control` membership a release did not end, as far as it knows.
+/// What a replace or a release did to the `control` memberships it goes through.
+#[derive(Default)]
+struct Ending {
+    /// Those it ended.
+    ended: Vec<ControlEnded>,
+    /// Every one that is over, by id, with its status: those it ended, and one that ended by
+    /// itself before its turn, revoked at its coordinator or orphaned by another call.
+    over: Vec<(String, String)>,
+    failed: Vec<NotEnded>,
+}
+
+/// A `control` membership a replace or a release did not end, as far as it knows.
 struct NotEnded {
     membership_id: String,
     /// The space that holds it.
@@ -150,12 +161,12 @@ struct NotEnded {
     refusal: Refusal,
 }
 
-/// What a release that left a membership in force is refused with, `None` when each ended: of the
+/// What a call that left a membership in force is refused with, `None` when each ended: of the
 /// class and code of the first that did not end, naming every one that did not and why, and every
 /// one that did, which the operator would otherwise take for left. What the server alone may know
 /// of each stays internal.
-fn released_in_part(ended: &[ControlEnded], mut failed: Vec<NotEnded>) -> Option<Refusal> {
-    if ended.is_empty() && failed.len() == 1 {
+fn ended_in_part(over: &[(String, String)], mut failed: Vec<NotEnded>) -> Option<Refusal> {
+    if over.is_empty() && failed.len() == 1 {
         return failed.pop().map(|only| only.refusal);
     }
     let first = failed.first()?;
@@ -163,7 +174,7 @@ fn released_in_part(ended: &[ControlEnded], mut failed: Vec<NotEnded>) -> Option
     let message = format!(
         "{} of {} `control` memberships are not known to have ended: {}. Ended: {}",
         failed.len(),
-        failed.len() + ended.len(),
+        failed.len() + over.len(),
         listed(
             failed
                 .iter()
@@ -176,13 +187,12 @@ fn released_in_part(ended: &[ControlEnded], mut failed: Vec<NotEnded>) -> Option
                 ))
                 .collect()
         ),
-        if ended.is_empty() {
+        if over.is_empty() {
             "none".to_owned()
         } else {
             listed(
-                ended
-                    .iter()
-                    .map(|one| format!("`{}`, {}", one.membership_id, one.status))
+                over.iter()
+                    .map(|(id, status)| format!("`{id}`, {status}"))
                     .collect(),
             )
         }
@@ -376,12 +386,24 @@ impl HostApi {
                 behind.len()
             )
         };
-        let mut ended = Vec::new();
-        for id in &ending {
-            ended.push(
-                self.end_control(&admitted.principal, &replace.idempotency, id, &reason)
-                    .await?,
-            );
+        let mut done = Ending::default();
+        self.end_each(
+            &admitted.principal,
+            &replace.idempotency,
+            memberships,
+            &ending,
+            &reason,
+            &mut done,
+        )
+        .await;
+        let Ending {
+            ended,
+            over,
+            failed,
+        } = done;
+        // Nothing is joined while one is in force.
+        if let Some(refusal) = ended_in_part(&over, failed) {
+            return Err(refusal);
         }
         let joined = self
             .acting_member(memberships, connector)?
@@ -401,9 +423,8 @@ impl HostApi {
                         "{}; the `control` memberships {} were ended first: the space joins the \
                          new coordinator at its next start, inside a grant there",
                         error.disclosed_message(permguard_core::Disclosure::Minimal),
-                        ended
-                            .iter()
-                            .map(|ended| ended.membership_id.as_str())
+                        over.iter()
+                            .map(|(id, _)| id.as_str())
                             .collect::<Vec<_>>()
                             .join(", ")
                     ),
@@ -512,7 +533,8 @@ impl HostApi {
     /// holds as a member, of every side that follows a coordinator, its coordinator asked,
     /// `orphaned` when it does not acknowledge (iteration 05, decision C10). Nothing recorded is
     /// deleted. One that does not end keeps no other from ending: the release is then refused,
-    /// naming which did not end and which did.
+    /// naming which did not end and which did. One that ended by itself meanwhile is over, and not
+    /// among those the release answers it ended.
     pub async fn release_control(
         &self,
         actor: &Actor,
@@ -530,34 +552,61 @@ impl HostApi {
         }
         .validated()?;
         reason_of(&release.reason)?;
-        let (mut ended, mut failed) = (Vec::new(), Vec::new());
+        let mut done = Ending::default();
         for side in sides {
-            for id in side.store.live_control().keys() {
-                match self
-                    .end_control(
-                        &admitted.principal,
-                        &release.idempotency,
-                        id,
-                        &release.reason,
-                    )
-                    .await
-                {
-                    Ok(one) => ended.push(one),
-                    Err(refusal) => failed.push(NotEnded {
-                        membership_id: Uuid::from_bytes(*id).to_string(),
-                        space: side.space.identifier().to_string(),
-                        status: side
-                            .store
-                            .membership(id)
-                            .map_or("no longer held", |held| held.status.as_str()),
-                        refusal,
-                    }),
+            let live = side.store.live_control().into_keys().collect();
+            self.end_each(
+                &admitted.principal,
+                &release.idempotency,
+                side,
+                &live,
+                &release.reason,
+                &mut done,
+            )
+            .await;
+        }
+        match ended_in_part(&done.over, done.failed) {
+            Some(refusal) => Err(refusal),
+            None => Ok(ControlReleased { ended: done.ended }),
+        }
+    }
+
+    /// Ends each of `ids`, `control` memberships `side` holds as a member, into `done`: one that
+    /// does not end keeps no other from ending. One that cannot be ended as it is over already,
+    /// or held no more, is over: what was asked of it is so.
+    async fn end_each(
+        &self,
+        principal: &Principal,
+        idempotency: &Idempotency,
+        side: &MembershipService,
+        ids: &BTreeSet<[u8; 16]>,
+        reason: &str,
+        done: &mut Ending,
+    ) {
+        for id in ids {
+            match self.end_control(principal, idempotency, id, reason).await {
+                Ok(one) => {
+                    done.over
+                        .push((one.membership_id.clone(), one.status.clone()));
+                    done.ended.push(one);
+                }
+                Err(refusal) => {
+                    let membership_id = Uuid::from_bytes(*id).to_string();
+                    match side.store.membership(id).map(|held| held.status) {
+                        Some(status) if !status.is_terminal() => done.failed.push(NotEnded {
+                            membership_id,
+                            space: side.space.identifier().to_string(),
+                            status: status.as_str(),
+                            refusal,
+                        }),
+                        over => done.over.push((
+                            membership_id,
+                            over.map_or("no longer held", |status| status.as_str())
+                                .to_owned(),
+                        )),
+                    }
                 }
             }
-        }
-        match released_in_part(&ended, failed) {
-            Some(refusal) => Err(refusal),
-            None => Ok(ControlReleased { ended }),
         }
     }
 
