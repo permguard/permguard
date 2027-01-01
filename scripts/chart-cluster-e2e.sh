@@ -92,11 +92,10 @@ cleanup() {
             done
         fi
         if [ "${KEEP:-0}" = "1" ]; then
-            echo "kept: the cluster ${cluster} and ${work}"
+            echo "kept: the cluster ${cluster} and ${work}, its kubeconfig among the files"
             return
         fi
         kind delete cluster --name "${cluster}" >/dev/null 2>&1 || true
-        rm -f "${TMPDIR:-/tmp}/kubeconfig-${cluster}"
     fi
     rm -rf "${work}"
 }
@@ -112,7 +111,8 @@ for plane in authority-plane control-plane data-plane platform-plane audit-plane
 done
 
 step "a disposable cluster, ${cluster}"
-export KUBECONFIG="${TMPDIR:-/tmp}/kubeconfig-${cluster}"
+# Beside the run's other files, so a creation that fails leaves none behind.
+export KUBECONFIG="${work}/kubeconfig"
 # Its own from here on: a creation that fails leaves nothing, and one that is not this run's is not
 # deleted by it.
 kind create cluster --name "${cluster}" --wait 120s

@@ -8281,7 +8281,7 @@ fn a_change_of_one_plane_replaces_no_pod_of_another() {
 
 /// `scripts/chart-cluster-e2e.sh` takes and deletes no cluster it did not make: one of its name that
 /// is there already is refused, a name that is not the script's is refused, and a creation that
-/// fails is followed by no deletion. Every tool that reaches a cluster is a stub that writes down
+/// fails is followed by no deletion and leaves no kubeconfig behind. Every tool that reaches a cluster is a stub that writes down
 /// what it is asked, so this asks none.
 #[cfg(unix)]
 #[test]
@@ -8295,7 +8295,7 @@ fn the_cluster_e2e_deletes_no_cluster_it_did_not_make() {
     for (tool, answer) in [
         (
             "kind",
-            "case \"$1 $2\" in 'get clusters') printf '%s\\n' ${CLUSTERS} ;; 'create cluster') exit 1 ;; esac",
+            "case \"$1 $2\" in 'get clusters') printf '%s\\n' ${CLUSTERS} ;; 'create cluster') : >\"${KUBECONFIG}\"; exit 1 ;; esac",
         ),
         ("helm", "echo v4.3.3"),
         ("docker", "cat >/dev/null"),
@@ -8358,6 +8358,12 @@ fn the_cluster_e2e_deletes_no_cluster_it_did_not_make() {
             reaches_creation,
             "{cluster}, beside `{there}`:\n{asked}"
         );
+        let left: Vec<PathBuf> = std::fs::read_dir(&directory)
+            .expect("the directory is readable")
+            .map(|entry| entry.expect("an entry").path())
+            .filter(|path| path.to_string_lossy().contains("kubeconfig-"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
     let _ = std::fs::remove_dir_all(&directory);
 }
