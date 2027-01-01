@@ -402,6 +402,57 @@ fn each_crate_is_read_by_its_scope() {
     );
 }
 
+/// The memberships are a capability only some Planes select: one may name them, and no shared crate.
+#[test]
+fn the_memberships_are_named_by_a_capability_and_by_no_shared_crate() {
+    let names = "fn setting() { read(\"membership.lease_ttl\"); read(\"tenants.fence_ack_timeout\"); }\n\
+                 fn section() { read(\"membership\"); read(\"tenants\"); }\n\
+                 fn variable() { read(\"PERMGUARD_MEMBERSHIP_LEASE_TTL\"); read(\"PERMGUARD_SECRETS_ZONE\"); }\n\
+                 fn types(a: MembershipSection, b: TenantsSection) {}\n\
+                 fn task() { run(\"zone.secrets\"); }\n\
+                 fn table() { query(\"SELECT 1 FROM permguard_task_sessions\"); }\n\
+                 fn fences() { count(\"permguard_fence_epochs\"); }\n";
+    let workspace = Workspace::new(
+        "plane-names-memberships",
+        &[
+            ("permguard-decisions/Cargo.toml", ""),
+            ("permguard-decisions/src/lib.rs", names),
+            ("permguard-host/Cargo.toml", ""),
+            ("permguard-host/src/lib.rs", names),
+        ],
+    );
+    let found = workspace.found().expect("every crate has a scope");
+    let of = |package: &str| {
+        let source = format!("crates/{package}/src/lib.rs:");
+        found
+            .iter()
+            .filter_map(|hit| hit.strip_prefix(&source))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of("permguard-decisions"),
+        ["7 permguard_fence"],
+        "the fences are the Control Plane's"
+    );
+    assert_eq!(
+        of("permguard-host"),
+        [
+            "1 fence ack",
+            "1 membership.…",
+            "1 tenants.…",
+            "2 \"membership\"",
+            "2 \"tenants\"",
+            "3 PERMGUARD_MEMBERSHIP",
+            "3 PERMGUARD_SECRETS_ZONE",
+            "4 membership section",
+            "4 tenants section",
+            "5 zone secrets",
+            "6 permguard_task_sessions",
+            "7 permguard_fence",
+        ]
+    );
+}
+
 /// A build script and a feature ship what they name as a source does.
 #[test]
 fn a_build_script_and_a_feature_of_a_shared_crate_are_read() {

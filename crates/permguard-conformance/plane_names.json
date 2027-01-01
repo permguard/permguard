@@ -1028,13 +1028,6 @@
       "reason": "a member of a policy's input"
     },
     {
-      "source": "crates/permguard-mirror/src/layout.rs",
-      "names": {
-        "\"tenants\"": 3
-      },
-      "reason": "the directory the tenants' trees are in"
-    },
-    {
       "source": "crates/permguard-mirror/src/state.rs",
       "within": ["decode"],
       "names": {
@@ -1083,13 +1076,6 @@
         "\"audit\"": 1
       },
       "reason": "the Host's own audit trail, and no Audit Plane"
-    },
-    {
-      "source": "crates/permguard-stream/src/engine/consumer/store.rs",
-      "names": {
-        "\"tenants\"": 4
-      },
-      "reason": "the directory the tenants' trees are in"
     },
     {
       "source": "crates/permguard-transport/src/drain.rs",
