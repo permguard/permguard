@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `permguard authority …` (`req1-iam-community.md` Authority Plane, CLI): the Authority Plane's
-//! Identity Sources and identities by tenant, the permission catalogue, its tokens and plans, at
-//! the address the Platform Plane publishes for it; offline, the bootstrap bundle on a stopped
-//! server's volume. Permguard keeps no secret of any identity: no command makes or prints one.
+//! Identity Sources and identities by tenant, the permission catalogue, its tokens, revocations and
+//! plans, at the address the Platform Plane publishes for it; offline, the bootstrap bundle on a
+//! stopped server's volume. Permguard keeps no secret of any identity: no command makes or prints one.
+
+mod revocations;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -455,6 +457,7 @@ pub fn authority_command(
         AuthorityAction::Identities { action } => identities(globals, action, trace),
         AuthorityAction::Permissions { action } => permissions(globals, action, trace),
         AuthorityAction::Tokens { action } => tokens(globals, action, trace),
+        AuthorityAction::Revocations { action } => revocations::run(globals, action, trace),
         AuthorityAction::Bootstrap {
             server_config,
             file,

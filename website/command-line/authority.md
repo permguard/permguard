@@ -1,7 +1,7 @@
 ---
 pageClass: pg-page-concepts
 title: Authority
-description: Identity Sources, identities and their permissions, the permission catalogue, the first administrator and tokens on the Authority Plane, with the permguard authority commands.
+description: Identity Sources, identities and their permissions, the permission catalogue, the first administrator, tokens and revocations on the Authority Plane, with the permguard authority commands.
 ---
 
 <!-- Copyright (c) 2022 Nitro Agility S.r.l. -->
@@ -10,7 +10,7 @@ description: Identity Sources, identities and their permissions, the permission 
 <div class="pgx-doc-hero pgx-cli-hero">
   <div class="pgx-kicker">Command Line</div>
   <h1>Identities, sources and tokens.</h1>
-  <p>The <code>authority</code> commands manage who may call Permguard and what each caller may do: the Identity Sources that prove callers, the identities and the permissions attached to them, the permission catalogue, the first administrator and the tokens.</p>
+  <p>The <code>authority</code> commands manage who may call Permguard and what each caller may do: the Identity Sources that prove callers, the identities and the permissions attached to them, the permission catalogue, the first administrator, the tokens and the revocations.</p>
 </div>
 
 The `authority` commands talk to the Authority Plane the Platform Plane names, at the address it publishes, port 8443 in the shipped configurations.
@@ -611,6 +611,40 @@ A Host or a Plane, no object of an identity pool, has no tenant claim: `tenant` 
 `tokens list` asks `tokens.read`, `tokens revoke` `tokens.revoke`; a caller may always revoke its own token with `token revoke`.
 `tokens list` prints a token a line, never the token itself: its `jti`, subject, destination, the Identity Source that proved it, its status and when it expires.
 `tokens revoke` and `token revoke` print `token <jti> revoked; revision …; tokens revoked: 1`, and `token --out` where it wrote the token and when it expires.
+
+## Revocations
+
+`revocations` lists the Hosts revoked and the keys denied, and revokes a Host that is compromised.
+
+```sh
+permguard authority revocations list [OPTIONS]
+permguard authority revocations revoke-host [OPTIONS] <IDENTIFIER>
+```
+
+```sh
+permguard authority revocations revoke-host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+permguard authority revocations list
+```
+
+**Nothing undoes `revoke-host`, and it asks no confirmation.**
+The Host never gets a token again, and every token it had is revoked; the Planes that hold its registrations refuse every key it registered and report them, and the Authority Plane denies those too.
+A Host that takes its place needs an identity and keys of its own.
+It prints one line, and a Host revoked already is refused `conflict`:
+
+```text
+host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf revoked; revision 46; tokens revoked: 3
+```
+
+`list` prints a line for each Host and each key, and `no revocations` when there are none:
+
+```text
+KIND  REVOKED                                                                                   CAUSE                               AT
+host  permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf  -                                   2026-12-23T10:00:00Z
+key   NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs                                               certificate 05 of platform/acme-ca  2026-12-23T10:05:00Z
+```
+
+A key's cause is the certificate that the CRL of an Identity Source revoked, with its serial, or the revoked Host that registered the key.
+`list` asks `tokens.read` and `revoke-host` `tokens.revoke`, both on `plane/authority`, which `authority-admin@plane/authority` gives.
 
 <nav class="pgx-pager" aria-label="Documentation pages">
   <a class="pgx-pager__previous" href="./decisions"><span>Previous</span><strong><b aria-hidden="true">←</b> Decisions &amp; Evidence</strong></a>

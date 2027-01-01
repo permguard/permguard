@@ -3079,7 +3079,7 @@ Examples:\n  permguard host backup prepare --token-out backup.token\n  permguard
 }
 
 /// `permguard authority …`: the Authority Plane's Identity Sources, identities and permissions,
-/// its tokens and plans.
+/// its tokens, revocations and plans.
 #[derive(Debug, Subcommand)]
 pub enum AuthorityAction {
     /// The Identity Sources of a tenant: list, get, create, update, disable, enable, retire,
@@ -3139,6 +3139,11 @@ Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard
     Tokens {
         #[command(subcommand)]
         action: TokensAction,
+    },
+    /// The Hosts revoked and the keys denied: list them, and revoke a compromised Host.
+    Revocations {
+        #[command(subcommand)]
+        action: RevocationsAction,
     },
     /// Apply the bootstrap bundle offline, every replica stopped, the first administrator among it.
     ///
@@ -3687,6 +3692,24 @@ pub enum TokensAction {
     Revoke {
         /// The token's `jti`.
         jti: String,
+    },
+}
+
+/// `permguard authority revocations …`.
+#[derive(Debug, Subcommand)]
+pub enum RevocationsAction {
+    /// The Hosts revoked and the keys denied, each with its cause and when.
+    #[command(
+        after_help = "A key is denied by the CRL of an Identity Source, or reported by a Plane that held the registrations of a Host revoked.\n\nExamples:\n  permguard authority revocations list\n  permguard authority revocations list -o json"
+    )]
+    List,
+    /// Revoke a compromised Host: its tokens revoked, and none for it again.
+    #[command(
+        after_help = "Nothing undoes it, and it asks no confirmation: a Host revoked never gets a token again. The Planes that hold its registrations refuse every key it registered and report them, and they are denied too. A Host revoked already is refused `conflict`.\n\nExamples:\n  permguard authority revocations revoke-host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf\n  permguard authority revocations revoke-host permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf -o json"
+    )]
+    RevokeHost {
+        /// The Host's identifier, `…/host/<host_id>`.
+        identifier: String,
     },
 }
 

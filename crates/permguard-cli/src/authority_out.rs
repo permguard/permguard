@@ -27,6 +27,7 @@ use permguard_authority_contract::management::{
     IdentitySourcesApplied, Jwks, ManagementAnswer, Permission, Plan, TenantIdentities,
     TenantIdentitySource, Token, TokenRevoked,
 };
+use permguard_authority_contract::revocations::{HostRevoked, RevocationView};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -1072,6 +1073,51 @@ impl Terminal for RevokedView {
     }
 }
 
+/// `revocations list`: a Host revoked or a key denied a line, `no revocations` when there are
+/// none. A key's cause is the certificate a CRL revoked, or the revoked Host that registered it.
+pub(crate) struct RevocationTable(pub(crate) Vec<RevocationView>);
+
+impl Terminal for RevocationTable {
+    fn terminal(&self, out: &mut dyn Write) -> io::Result<()> {
+        if self.0.is_empty() {
+            return writeln!(out, "no revocations");
+        }
+        let given = |text: &Option<String>| text.clone().unwrap_or_else(|| "-".to_owned());
+        let mut rows = vec![
+            ["KIND", "REVOKED", "CAUSE", "AT"]
+                .map(str::to_owned)
+                .to_vec(),
+        ];
+        for revocation in &self.0 {
+            let (revoked, cause) = match (&revocation.thumbprint, &revocation.identity_source) {
+                (None, _) => (given(&revocation.identifier), "-".to_owned()),
+                (Some(key), None) => (key.clone(), given(&revocation.identifier)),
+                (Some(key), Some(source)) => (
+                    key.clone(),
+                    format!("certificate {} of {source}", given(&revocation.serial)),
+                ),
+            };
+            rows.push(vec![
+                revocation.revoked.clone(),
+                revoked,
+                cause,
+                revocation.revoked_at.clone(),
+            ]);
+        }
+        table(out, &rows)
+    }
+}
+
+/// `revocations revoke-host`: `host <identifier> revoked; revision …; tokens revoked: …`.
+pub(crate) struct HostRevokedView(pub(crate) HostRevoked);
+
+impl Terminal for HostRevokedView {
+    fn terminal(&self, out: &mut dyn Write) -> io::Result<()> {
+        let host = self.0.revocation.identifier.as_deref().unwrap_or("-");
+        outcome(out, &format!("host {host} revoked"), &self.0.answer)
+    }
+}
+
 /// A line the terminal prints as it is: what a local command did.
 pub(crate) struct Said(pub(crate) String);
 
@@ -1795,6 +1841,51 @@ mod tests {
              description:  the billing\\u{1b}[2J service\n\
              assignments:  none\n\
              revision:     3\n"
+        );
+    }
+
+    /// What is revoked, each with its cause: a Host, a key a CRL denied with the certificate it
+    /// revoked, a key a Plane reported with the Host that registered it.
+    #[test]
+    fn a_revocation_names_its_cause() {
+        let host = format!("{ROOT}/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf");
+        let view =
+            |identifier: Option<&str>, key: Option<&str>, source: Option<&str>| RevocationView {
+                revoked: if key.is_some() { "key" } else { "host" }.to_owned(),
+                identifier: identifier.map(str::to_owned),
+                thumbprint: key.map(str::to_owned),
+                identity_source: source.map(str::to_owned),
+                serial: source.map(|_| "05".to_owned()),
+                revoked_at: "2026-12-23T10:00:00Z".to_owned(),
+            };
+        let printed = terminal_of(&RevocationTable(vec![
+            view(Some(&host), None, None),
+            view(None, Some("denied"), Some("platform/acme-ca")),
+            view(Some(&host), Some("reported"), None),
+        ]));
+        let lines: Vec<Vec<&str>> = printed
+            .lines()
+            .map(|line| {
+                line.split("  ")
+                    .map(str::trim)
+                    .filter(|cell| !cell.is_empty())
+                    .collect()
+            })
+            .collect();
+        let at = "2026-12-23T10:00:00Z";
+        assert_eq!(
+            lines,
+            [
+                vec!["KIND", "REVOKED", "CAUSE", "AT"],
+                vec!["host", host.as_str(), "-", at],
+                vec!["key", "denied", "certificate 05 of platform/acme-ca", at],
+                vec!["key", "reported", host.as_str(), at],
+            ],
+            "{printed}"
+        );
+        assert_eq!(
+            terminal_of(&RevocationTable(Vec::new())),
+            "no revocations\n"
         );
     }
 

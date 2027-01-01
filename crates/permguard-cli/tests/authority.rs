@@ -2505,6 +2505,28 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
     assert_eq!(revoked["token"]["jti"], next.as_str(), "{revoked}");
     assert_eq!(revoked["token"]["status"], "invalid", "{revoked}");
 
+    // revocations revoke-host: one line; revocations list: a Host or a key a line.
+    let host = format!("{AUTHORITY_PLANE_ROOT}/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf");
+    let revoked = terminal(&["authority", "revocations", "revoke-host", &host]);
+    assert!(
+        revoked.starts_with(&format!("host {host} revoked; revision "))
+            && revoked.ends_with("; tokens revoked: 0\n"),
+        "{revoked}"
+    );
+    let revocations = json(&["authority", "revocations", "list"]);
+    let listed = terminal(&["authority", "revocations", "list"]);
+    assert_eq!(row(&listed, "KIND"), ["KIND", "REVOKED", "CAUSE", "AT"]);
+    assert_eq!(
+        row(&listed, "host"),
+        [
+            "host",
+            host.as_str(),
+            "-",
+            revocations[0]["revoked_at"].as_str().expect("a time")
+        ],
+        "{listed}"
+    );
+
     // token forget: what it did to the kept token, in one line.
     terminal(&["authority", "whoami"]);
     let forgotten = terminal(&["authority", "token", "forget"]);
@@ -3784,6 +3806,8 @@ fn sec_056_a_management_command_toward_an_authority_plane_managed_elsewhere_send
         ],
         &["authority", "permissions", "list"],
         &["authority", "tokens", "list"],
+        &["authority", "revocations", "list"],
+        &["authority", "revocations", "revoke-host", AUTHORITY_PLANE],
         &[
             "authority",
             "plans",
