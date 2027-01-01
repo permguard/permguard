@@ -1143,30 +1143,26 @@
       }
     },
     {
-      "source": "crates/permguard-runtime/src/composition/memberships.rs",
+      "source": "crates/permguard-membership/src/run.rs",
       "until": "WP-05",
       "names": {
         "control planes": 1
       }
     },
     {
-      "source": "crates/permguard-runtime/src/composition/memberships/handed.rs",
+      "source": "crates/permguard-membership/src/run/handed.rs",
       "until": "WP-05",
       "names": {
         "control attest": 1,
-        "control plane": 1,
-        "mirror": 1,
-        "mirrors": 3,
-        "policy mirror": 1
+        "control plane": 1
       }
     },
     {
-      "source": "crates/permguard-runtime/src/composition/memberships/served.rs",
+      "source": "crates/permguard-membership/src/run/served.rs",
       "until": "WP-05",
       "names": {
         "control planes": 1,
-        "data plane": 1,
-        "zone secrets": 3
+        "data plane": 1
       }
     },
     {
@@ -1354,25 +1350,11 @@
       }
     },
     {
-      "source": "crates/permguard-runtime/src/imports.rs",
-      "until": "WP-05",
-      "names": {
-        "events.…": 1
-      }
-    },
-    {
-      "source": "crates/permguard-runtime/src/join.rs",
+      "source": "crates/permguard-membership/src/run/join.rs",
       "until": "WP-05",
       "names": {
         "control plane": 6,
         "data plane": 1
-      }
-    },
-    {
-      "source": "crates/permguard-runtime/src/shipping.rs",
-      "until": "WP-05",
-      "names": {
-        "permguard_stream": 4
       }
     },
     {

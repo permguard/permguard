@@ -78,6 +78,7 @@ const LAYERS: &[&[&str]] = &[
         "permguard-host",
         "permguard-host-postgres",
         "permguard-host-postgres-s3",
+        "permguard-membership",
         "permguard-offline",
         "permguard-outbound",
         "permguard-runtime",

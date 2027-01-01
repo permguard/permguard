@@ -1585,9 +1585,9 @@ fn an_embedded_data_plane_links_only_the_languages_it_selects() {
 #[test]
 fn a_client_links_only_the_transports_it_selects() {
     const SURFACES: &str = "catalog,notp,decisions,events,pdp,temporal,host,authority";
-    // The peer channel's initiator dials out too, for its Host: it links the shared TLS policy, and
+    // A member's half of a session dials out too, for its Host: it links the shared TLS policy, and
     // neither the listener side nor a server.
-    let peer = carried_with("permguard-outbound", "peer");
+    let peer = carried_with("permguard-membership", "dial");
     assert!(
         peer.contains("permguard-tls")
             && !peer.contains("permguard-transport")

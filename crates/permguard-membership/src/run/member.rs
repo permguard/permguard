@@ -9,7 +9,7 @@
 //! Shipping itself is continuous, woken by every append (iteration 04, `1-architecture/6`
 //! Reconciliation): the pass only makes sure a wake lost leaves nothing behind for longer than one
 //! pass. A key set's rotation needs no pass of its own: it is the space's next registration in the
-//! chain, made by the registering pass ([`crate::registering`]).
+//! chain, made by the registering pass (`permguard-runtime`'s `registering`).
 
 use std::sync::Arc;
 use std::time::Duration;

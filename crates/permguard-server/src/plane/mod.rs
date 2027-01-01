@@ -30,7 +30,7 @@ use permguard_core::{
     ServerContext, Service, TlsSettings, ready,
 };
 use permguard_host::composition::HostPart;
-use permguard_runtime::{MembershipsPart, StreamReadsPart};
+use permguard_runtime::StreamReadsPart;
 use permguard_std::audit::TracingAuditSink;
 use permguard_std::keys::KeyService;
 use permguard_std::metrics::Registry;
@@ -268,8 +268,8 @@ pub trait PlaneModule: Send + Sync + 'static {
     /// What this plane brings to the Host beside its own state, when the configuration runs it: the
     /// parts that answer the operations the Host alone does not, and run their work over it. A part
     /// several planes bring is the same instance of each, and the Host runs it once: two different
-    /// ones of a name refuse the start. Every Plane says its own, [`memberships_and_streams`] those
-    /// every server of Permguard has.
+    /// ones of a name refuse the start. Every Plane says its own, [`stream_reads`] the one every server
+    /// of Permguard has.
     ///
     /// A part is trusted as the Host is ([`HostPart`]): whoever composes the binary chooses it with
     /// the Plane, which reaches what the part it brings is handed.
@@ -1112,21 +1112,12 @@ impl PlaneServer {
     }
 }
 
-/// The memberships of a Host and the reads of its streams, as a server brings them: as a member, it
-/// reaches the Control Planes its spaces follow, each session with the token of the space it acts
-/// for, the server proved by its credential as the identifier the space's configuration names. The
-/// same two at every call, so the Planes of a Host that bring them bring one of each.
-pub fn memberships_and_streams() -> Vec<Arc<dyn HostPart>> {
-    static PARTS: LazyLock<[Arc<dyn HostPart>; 2]> = LazyLock::new(|| {
-        [
-            Arc::new(StreamReadsPart),
-            Arc::new(MembershipsPart::reaching(
-                permguard_outbound::peer::connector,
-            )),
-        ]
-    });
+/// The reads of the streams of a Host, as a server brings them: the same ones at every call, so the
+/// Planes of a Host that bring them bring one part.
+pub fn stream_reads() -> Arc<dyn HostPart> {
+    static PART: LazyLock<Arc<dyn HostPart>> = LazyLock::new(|| Arc::new(StreamReadsPart));
 
-    PARTS.to_vec()
+    Arc::clone(&PART)
 }
 
 /// A plane's background service, started only when the runtime selects its plane.
@@ -1448,17 +1439,11 @@ mod tests {
 
     /// Two Planes of one Host bring one part of each name, which a Host refuses two of.
     #[test]
-    fn the_parts_every_plane_brings_are_the_same_ones() {
-        let (one, other) = (memberships_and_streams(), memberships_and_streams());
-
-        assert_eq!(one.len(), 2);
-        for (one, other) in one.iter().zip(&other) {
-            assert!(
-                std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)),
-                "{}",
-                one.name()
-            );
-        }
+    fn the_part_every_plane_brings_is_the_same_one() {
+        assert!(std::ptr::addr_eq(
+            Arc::as_ptr(&stream_reads()),
+            Arc::as_ptr(&stream_reads())
+        ));
     }
 
     #[test]

@@ -120,11 +120,18 @@ done
 run "permguard-peer-client, over both transports" -p permguard-peer-client
 
 # What a server Host and an embedding application ask of other servers: each names its own transports.
-for selection in "" authority-refresh registration registration,svid shared-planes channel peer; do
+for selection in "" authority-refresh registration registration,svid shared-planes channel; do
     printf '==> permguard-outbound built with `%s`\n' "${selection}"
     cargo check --locked -p permguard-outbound --no-default-features --features "${selection}"
 done
 run "permguard-outbound, every call" -p permguard-outbound
+
+# The memberships of a Host, a part that reaches nobody, then with the member's half of a session.
+for selection in "" dial; do
+    printf '==> permguard-membership built with `%s`\n' "${selection}"
+    cargo check --locked -p permguard-membership --no-default-features --features "${selection}"
+done
+run "permguard-membership, both halves" -p permguard-membership
 
 # The evidence models: the normative record, chain and envelope with no feature, then each runtime
 # half alone: the registration with the Host's stream engine and, for the event history, what the

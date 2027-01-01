@@ -50,6 +50,8 @@ permguard-host-core.workspace = true
 # The `postgresql-s3` backend of the binary's Host, and this Plane's stores on it.
 permguard-audit-plane-postgres-s3 = { workspace = true, optional = true }
 permguard-host-postgres-s3 = { workspace = true, optional = true }
+# The memberships every server of Permguard answers for.
+permguard-membership = { workspace = true, features = ["dial"] }
 # The server kit: this Plane's module is registered with it. What the binary owns beside the kit
 # is the `bin` feature's.
 permguard-server.workspace = true

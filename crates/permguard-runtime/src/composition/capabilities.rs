@@ -151,8 +151,8 @@ mod tests {
     use permguard_host::audit::ship::{Acked, Shipped as Acknowledged, Shipper};
     use permguard_host::audit::{Class, HOST};
     use permguard_host::composition::Opened;
+    use permguard_membership::run::testing::Followed;
 
-    use super::super::memberships::testing::Followed;
     use super::super::testing::TestHost;
     use super::*;
 

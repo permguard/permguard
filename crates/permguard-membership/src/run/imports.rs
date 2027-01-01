@@ -20,7 +20,7 @@ use permguard_host::api::members::MembershipsApi;
 /// The shortest pass: each one opens an import session per ledger.
 pub const FLOOR: Duration = Duration::from_secs(2);
 /// The longest: the membership pass's.
-pub const CEILING: Duration = crate::memberships::PASS;
+pub const CEILING: Duration = super::member::PASS;
 
 /// The pass a bound of `max_staleness` is met by: half of it, within [`FLOOR`] and [`CEILING`].
 pub fn interval_for(max_staleness: Duration) -> Duration {

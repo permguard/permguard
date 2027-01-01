@@ -43,6 +43,8 @@ permguard-data-plane-server = { path = "../../crates/permguard-data-plane-server
 # The contracts a Plane is written against.
 permguard-core = { path = "../../crates/permguard-core" }
 permguard-host = { path = "../../crates/permguard-host" }
+# The memberships its own task is granted in, a part of the Host the Plane brings.
+permguard-membership = { path = "../../crates/permguard-membership", features = ["dial"] }
 # The durable files the Plane keeps its own state in.
 permguard-host-core = { path = "../../crates/permguard-host-core" }
 # The engine the Plane opens its own stream with.

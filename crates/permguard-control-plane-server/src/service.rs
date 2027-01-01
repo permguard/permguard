@@ -94,7 +94,10 @@ impl PlaneModule for ControlPlaneModule {
 
     /// It admits the Data Planes that follow it, which are its Host's members.
     fn host_parts(&self) -> Vec<std::sync::Arc<dyn permguard_host::composition::HostPart>> {
-        permguard_server::plane::memberships_and_streams()
+        vec![
+            permguard_server::plane::stream_reads(),
+            permguard_membership::part(),
+        ]
     }
 
     /// Another Control Plane, for another space of this Host: each keeps its catalog, ledgers and

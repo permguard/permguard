@@ -24,7 +24,7 @@ axum.workspace = true
 clap = { workspace = true, optional = true }
 # What this Host asks of other servers: its registrations, reports and trails, and the PeerChannel's
 # frames, which the Peer API and a member's sessions share.
-permguard-outbound = { workspace = true, features = ["peer"] }
+permguard-outbound = { workspace = true, features = ["channel", "shared-planes", "svid"] }
 # How this Host reaches a peer: the transports, their trust and the credentials it shows.
 # `authority` and `http`: the tokens a coordinator in this process asks for the Host and its spaces
 # at the Authority Plane (`plane::in_process`).
@@ -48,14 +48,12 @@ permguard-telemetry.workspace = true
 permguard-transport.workspace = true
 # The Operations API's gRPC half, `permguard.host.v1`, compiled by `build.rs` from `contracts/proto`.
 # The contracts this package speaks, generated once for the workspace.
-permguard-contracts = { workspace = true, features = ["host-client", "host-server", "health-client", "health-server"] }
+permguard-contracts = { workspace = true, features = ["host-server", "health-client", "health-server"] }
 prost.workspace = true
 tonic.workspace = true
 tonic-prost.workspace = true
 # The PeerChannel's frames, both ways, as streams (WP-2.3).
 futures-core.workspace = true
-# The initiator's one connection, handed to the gRPC client as it is (WP-2.3).
-hyper-util.workspace = true
 hyper.workspace = true
 ring.workspace = true
 rustls-native-certs.workspace = true
@@ -64,8 +62,7 @@ cryptoki = { workspace = true, optional = true }
 bytes.workspace = true
 http.workspace = true
 http-body-util.workspace = true
-# `service_fn`, the connector that hands that connection over once.
-tower = { workspace = true, features = ["util"] }
+tower.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 serde.workspace = true
@@ -127,7 +124,12 @@ tokio = { workspace = true, features = ["test-util"] }
 # The cross-transport vectors of the Operations API: the parity harness and the generated gRPC
 # client.
 permguard-conformance.workspace = true
+permguard-contracts = { workspace = true, features = ["host-client"] }
 http-body-util.workspace = true
+# A member's sessions with a coordinator this kit serves (`tests/peer_session.rs`).
+permguard-membership = { workspace = true, features = ["dial"] }
+# A service asked once, without a listener.
+tower = { workspace = true, features = ["util"] }
 # Two Hosts' listeners and their peers' client certificates, over loopback mutual TLS (WP-2.3).
 rcgen.workspace = true
 # The streams a member ships to a coordinator and the copies `streams verify` checks: a Plane's,

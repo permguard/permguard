@@ -35,7 +35,7 @@ authority-refresh = ["dep:permguard-outbound", "permguard-outbound/authority-ref
 # an invitation, and this Host reaches it over sessions it opens itself, each with the Data Plane's
 # credential and token, to mirror its policies and ship its decisions and events. It binds no
 # listener.
-membership = ["dep:permguard-outbound", "permguard-outbound/peer"]
+membership = ["dep:permguard-membership", "dep:permguard-outbound", "permguard-outbound/registration"]
 # The partition's Audit and Inventory Plane when the platform record names them in another
 # process: the Host enrolls and registers there, ships its trails (`audit.ship`) and sends its
 # report (`inventory.report`) on their Peer API, as a server Host does, each server proved under
@@ -65,6 +65,7 @@ permguard-runtime.workspace = true
 # The default storage and audit sink the composition is handed.
 # And the upkeep of the Host's rings: their first key, their rotation.
 permguard-std = { workspace = true, features = ["audit", "keys", "storage"] }
+permguard-membership = { workspace = true, features = ["dial"], optional = true }
 permguard-outbound = { workspace = true, optional = true }
 permguard-audit-plane = { workspace = true, optional = true }
 permguard-inventory-plane = { workspace = true, optional = true }

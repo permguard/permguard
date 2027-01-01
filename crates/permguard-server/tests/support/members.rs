@@ -38,12 +38,12 @@ use permguard_host::spaces::Space;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::volume::Volume;
+use permguard_membership::dial::PeerConnector;
 use permguard_peer_client::credentials::{Certificate, CertificateCredential};
 use permguard_peer_client::tls::{Secret, TlsOptions};
 use permguard_peer_client::token_source::{
     self, AuthorityPlane, Issued, Profile, Renewal, TokenSource,
 };
-use permguard_server::host_api::peer::PeerConnector;
 use permguard_transport::{Served, ServedCredential, ServedKey, Surface};
 
 /// The partition every test workload is named under.

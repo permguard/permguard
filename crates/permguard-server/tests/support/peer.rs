@@ -33,7 +33,7 @@ use permguard_host::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::operations::host::{Assurance, Effective};
 use permguard_host_core::storage::volume::Volume;
-use permguard_server::host_api::peer::PeerConnector;
+use permguard_membership::dial::PeerConnector;
 use permguard_transport::Surface;
 
 use members::{Trusted, WorkloadCredential};

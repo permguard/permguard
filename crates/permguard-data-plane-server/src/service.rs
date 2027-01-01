@@ -173,7 +173,10 @@ impl PlaneModule for DataPlaneModule {
 
     /// It follows its Control Plane as a member of that Host.
     fn host_parts(&self) -> Vec<std::sync::Arc<dyn permguard_host::composition::HostPart>> {
-        permguard_server::plane::memberships_and_streams()
+        vec![
+            permguard_server::plane::stream_reads(),
+            permguard_membership::part(),
+        ]
     }
 
     /// Another Data Plane, for another space of this Host: each decides from its own mirrors,

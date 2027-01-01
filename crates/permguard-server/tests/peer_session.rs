@@ -29,7 +29,7 @@ use permguard_host::session::record::Operation;
 use permguard_host::session::{Context, Frame};
 use permguard_host_core::operations::host::{Assurance, Effective};
 use permguard_host_core::storage::volume::Volume;
-use permguard_server::host_api::peer::Connection;
+use permguard_membership::dial::Connection;
 use permguard_transport::Surface;
 
 use peer::members::{self, Trusted};
@@ -70,7 +70,7 @@ async fn opening(
     member: &Side,
     coordinator: &Side,
     bearer: Option<&str>,
-) -> Result<Connection, permguard_server::host_api::peer::PeerError> {
+) -> Result<Connection, permguard_membership::dial::PeerError> {
     use permguard_host::authz::server::UnderPublished;
 
     let tls = rustls::ClientConfig::builder_with_provider(permguard_tls::provider())
@@ -711,7 +711,7 @@ async fn sec_008_a_session_whose_token_is_revoked_is_ended_at_its_next_frame() {
     // A new session with the revoked token is refused by the listener, before any space reads
     // its frames.
     match opening(&member, &coordinator, Some(&token)).await {
-        Err(permguard_server::host_api::peer::PeerError::Refused(refusal)) => {
+        Err(permguard_membership::dial::PeerError::Refused(refusal)) => {
             assert_eq!(
                 refusal.code,
                 codes::common::UNAUTHENTICATED,
@@ -2238,10 +2238,10 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
         .expect("the subscriptions are kept");
     let rounds = Arc::new(permguard_std::metrics::Registry::new());
     let _shipping = tokio::spawn(
-        permguard_server::shipping::drive_observed(
+        permguard_membership::run::shipping::drive_observed(
             Arc::clone(&member.api),
             Duration::from_millis(50),
-            Some(permguard_server::shipping::Observing {
+            Some(permguard_membership::run::shipping::Observing {
                 health: permguard_core::Health::new(),
                 metrics: permguard_core::Metrics::new(Arc::clone(&rounds) as _),
                 objective: None,
@@ -2254,7 +2254,7 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
         permguard_core::metrics::Recorder::snapshot(rounds.as_ref())
             .into_iter()
             .filter(|sample| {
-                sample.metric.name() == permguard_server::shipping::SHIP_ROUNDS.name()
+                sample.metric.name() == permguard_membership::run::shipping::SHIP_ROUNDS.name()
                     && sample.labels.iter().any(|(_, value)| value == outcome)
             })
             .map(|sample| match sample.reading {
@@ -2380,8 +2380,11 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
         .register_subscriptions()
         .expect("the subscriptions are kept");
     let _shipping = tokio::spawn(
-        permguard_server::shipping::drive(Arc::clone(&member.api), Duration::from_millis(50))
-            .expect("the member ships"),
+        permguard_membership::run::shipping::drive(
+            Arc::clone(&member.api),
+            Duration::from_millis(50),
+        )
+        .expect("the member ships"),
     );
     let append = |seq: u64| {
         producer
@@ -2560,7 +2563,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
 
     // A deadline already passed ships nothing and is never complete: no pass judged anything.
     // The stream behind is still marked, and the reason says the pass never ran (BUG-0222).
-    let spent = permguard_server::shipping::drain(&member.api, std::time::Instant::now())
+    let spent = permguard_membership::run::shipping::drain(&member.api, std::time::Instant::now())
         .await
         .expect("drained");
     let Drained::Incomplete(reason) = spent else {
@@ -2578,7 +2581,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
 
     // The coordinator answers: every record is shipped, and the drain is complete.
     assert_eq!(
-        permguard_server::shipping::drain(&member.api, budget())
+        permguard_membership::run::shipping::drain(&member.api, budget())
             .await
             .expect("drained"),
         Drained::Complete
@@ -2592,7 +2595,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
     // It does not: the drain is incomplete, the stream marked, nothing past 1 000 truncated.
     append(&producer, 1_001);
     coordinator.members.fence().expect("fenced");
-    let drained = permguard_server::shipping::drain(
+    let drained = permguard_membership::run::shipping::drain(
         &member.api,
         std::time::Instant::now() + Duration::from_secs(2),
     )
@@ -2628,7 +2631,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
         Some(&coordinator),
     )
     .await;
-    permguard_server::shipping::resume(&member.api, Duration::from_secs(2)).await;
+    permguard_membership::run::shipping::resume(&member.api, Duration::from_secs(2)).await;
     assert_eq!(
         member.api.host().settle_unshipped().expect("settled"),
         vec![marked]
@@ -2638,7 +2641,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
     // The coordinator back: the next pass ships every record, the mark goes, the Host is no
     // longer degraded, and the coordinator holds the member's report that the stream is shipped.
     coordinator.members.unfence();
-    permguard_server::shipping::resume(&member.api, Duration::from_secs(30)).await;
+    permguard_membership::run::shipping::resume(&member.api, Duration::from_secs(30)).await;
     let left = member.api.host().settle_unshipped().expect("settled");
     assert!(left.is_empty(), "still marked unshipped: {left:?}");
     assert!(!evidence_degraded(&member));
@@ -2731,7 +2734,7 @@ async fn records_past_one_frame_ship_in_batches_a_frame_carries() {
         .register_subscriptions()
         .expect("the subscriptions are kept");
 
-    let drained = permguard_server::shipping::drain(
+    let drained = permguard_membership::run::shipping::drain(
         &member.api,
         std::time::Instant::now() + Duration::from_secs(60),
     )
@@ -2769,7 +2772,7 @@ async fn a_host_shipping_no_stream_drains_complete() {
     )
     .await;
     assert_eq!(
-        permguard_server::shipping::drain(&alone.api, std::time::Instant::now())
+        permguard_membership::run::shipping::drain(&alone.api, std::time::Instant::now())
             .await
             .expect("drained"),
         permguard_core::Drained::Complete
@@ -3409,7 +3412,8 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
     use permguard_core::{BoxFuture, BuildSettings, ProductIdentity, ServerContext};
     use permguard_host::composition::Declaration;
     use permguard_host_core::manifest::Role;
-    use permguard_runtime::{Composition, MembershipsPart, StreamReadsPart};
+    use permguard_membership::MembershipsPart;
+    use permguard_runtime::{Composition, StreamReadsPart};
     use permguard_server::plane::factories::{key_manager_for, secret_store_for};
 
     /// A service of the application's own: it hands the test the Operations API the composition

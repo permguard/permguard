@@ -16,7 +16,7 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 permguard-core.workspace = true
-# The Host these services belong to: its API, its audit engine, its memberships, its time.
+# The Host these services belong to: its API, its audit engine, its time.
 permguard-host.workspace = true
 # The storage library its files are written through.
 permguard-host-core.workspace = true
@@ -33,6 +33,8 @@ tracing.workspace = true
 # The published Identity Sources a test's Host holds, as the Authority Plane writes them.
 permguard-authority-contract.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
+# A part of another crate, which the phases of a start are driven with.
+permguard-membership = { workspace = true, features = ["test-support"] }
 # The collaborators a build hands a composition, in memory.
 permguard-std = { workspace = true, features = ["audit", "keys", "metrics", "storage"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

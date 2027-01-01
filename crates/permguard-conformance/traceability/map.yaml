@@ -562,7 +562,7 @@ sections:
   "1-architecture/3-architecture-server-host-membership.md#dormancy-and-expiry":
     paths:
       - crates/permguard-host/src/membership/dormancy.rs
-      - crates/permguard-runtime/src/dormancy.rs
+      - crates/permguard-membership/src/run/dormancy.rs
       - crates/permguard-host/src/time.rs
     tests:
       - crates/permguard-host/src/membership/dormancy/tests.rs::a_silent_member_is_suspended_then_revoked_at_the_thresholds
@@ -613,7 +613,7 @@ sections:
     paths:
       - crates/permguard-embedded/src/lib.rs
       - crates/permguard-runtime/src/composition.rs
-      - crates/permguard-runtime/src/join.rs
+      - crates/permguard-membership/src/run/join.rs
     tests:
       - crates/permguard-server/tests/peer_session.rs::an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
       - crates/permguard-core/tests/refusals.rs::test_a_process_with_no_listener_is_refused_unless_a_composition_embeds_it
@@ -624,7 +624,7 @@ sections:
       - crates/permguard-host/src/membership/mod.rs
       - crates/permguard-host/src/membership/task.rs
       - crates/permguard-host/src/membership/import.rs
-      - crates/permguard-runtime/src/shipping.rs
+      - crates/permguard-membership/src/run/shipping.rs
     tests:
       - crates/permguard-server/tests/peer_session.rs::a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens
       - crates/permguard-stream/src/engine/tests.rs::a_run_ships_on_after_a_rotation_under_both_registered_keys
@@ -1055,7 +1055,7 @@ sections:
       - crates/permguard-stream/src/engine/tests.rs::a_silent_required_subscription_still_blocks_until_its_task_leaves_the_manifest
   "1-architecture/6-architecture-server-host-streams.md#shipping":
     paths:
-      - crates/permguard-runtime/src/shipping.rs
+      - crates/permguard-membership/src/run/shipping.rs
       - crates/permguard-host/src/membership/member.rs
       - crates/permguard-host/src/membership/shipping.rs
       - crates/permguard-host/src/membership/local.rs
@@ -1068,7 +1068,7 @@ sections:
       - crates/permguard-stream/src/engine/tests.rs::the_handler_reports_a_fork_and_defers_a_store_failure
   "1-architecture/6-architecture-server-host-streams.md#the-shipper":
     paths:
-      - crates/permguard-runtime/src/shipping.rs
+      - crates/permguard-membership/src/run/shipping.rs
       - crates/permguard-stream/src/engine/producer.rs
       - crates/permguard-host/src/composition.rs
       - crates/permguard-core/src/config.rs
@@ -1102,8 +1102,8 @@ sections:
       - crates/permguard-stream/src/engine/tests.rs::a_run_ships_on_after_a_rotation_under_both_registered_keys
   "1-architecture/6-architecture-server-host-streams.md#reconciliation":
     paths:
-      - crates/permguard-runtime/src/memberships.rs
-      - crates/permguard-runtime/src/shipping.rs
+      - crates/permguard-membership/src/run/member.rs
+      - crates/permguard-membership/src/run/shipping.rs
     tests:
       - crates/permguard-server/tests/peer_session.rs::a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume
       - crates/permguard-stream/src/engine/tests.rs::an_incomplete_drain_marks_the_streams_behind_and_shipping_settles_them
@@ -1111,20 +1111,20 @@ sections:
   "1-architecture/6-architecture-server-host-streams.md#the-local-task":
     paths:
       - crates/permguard-host/src/membership/local.rs
-      - crates/permguard-runtime/src/shipping.rs
+      - crates/permguard-membership/src/run/shipping.rs
     tests:
       - crates/permguard-stream/src/engine/tests.rs::a_host_ships_its_own_streams_to_itself_under_its_own_ring
   "1-architecture/6-architecture-server-host-streams.md#freshness":
     paths:
-      - crates/permguard-runtime/src/shipping.rs
+      - crates/permguard-membership/src/run/shipping.rs
       - crates/permguard-runtime/src/objectives.rs
       - crates/permguard-core/src/objectives.rs
       - lab/compose/permguard-lab.sh
       - scripts/compose-lab.sh
       - bench/slo.json
     tests:
-      - crates/permguard-runtime/src/shipping.rs::the_freshness_p99_is_the_last_five_minutes
-      - crates/permguard-runtime/src/shipping.rs::a_freshness_past_its_objective_degrades_the_host_and_clears_by_itself
+      - crates/permguard-membership/src/run/shipping.rs::the_freshness_p99_is_the_last_five_minutes
+      - crates/permguard-membership/src/run/shipping.rs::a_freshness_past_its_objective_degrades_the_host_and_clears_by_itself
       - crates/permguard-core/src/objectives.rs::evidence_freshness_is_optional_bounded_and_at_least_twice_the_linger
       - crates/permguard-runtime/src/objectives.rs::a_record_waiting_for_a_reconnection_is_not_a_stall
     gaps:
@@ -1545,8 +1545,8 @@ sections:
       - crates/permguard-host/src/jobs.rs
       - crates/permguard-host-postgres/src/jobs.rs
       - crates/permguard-postgres/src/database.rs
-      - crates/permguard-runtime/src/memberships.rs
-      - crates/permguard-runtime/src/dormancy.rs
+      - crates/permguard-membership/src/run/member.rs
+      - crates/permguard-membership/src/run/dormancy.rs
       - crates/permguard-runtime/src/checkpoints.rs
       - crates/permguard-runtime/src/stream_gc.rs
       - crates/permguard-std/src/keys/service.rs
@@ -1924,7 +1924,7 @@ sections:
       - crates/permguard-server/tests/host.rs::test_an_optional_plane_that_fails_to_start_is_listed_failed_and_does_not_gate
   "1-architecture/9-architecture-patterns.md#draining-and-scale-down":
     paths:
-      - crates/permguard-runtime/src/shipping.rs
+      - crates/permguard-membership/src/run/shipping.rs
       - crates/permguard-server/src/prestop.rs
       - crates/permguard-host/src/operations/drain.rs
       - crates/permguard-host/src/api/drain.rs
@@ -1971,7 +1971,7 @@ sections:
       - crates/permguard-host/src/blocking.rs::work_beyond_the_bound_is_refused_and_not_queued
       - crates/permguard-data-plane/src/authz/cache.rs::the_commit_is_part_of_the_key_so_a_sync_replaces_nothing
       - crates/permguard-transport/tests/limits.rs::test_a_request_past_the_bound_is_refused_typed_in_its_own_protocol
-      - crates/permguard-outbound/src/peer.rs::a_decision_never_resolves_or_dials_a_peer
+      - crates/permguard-membership/src/dial.rs::a_decision_never_resolves_or_dials_a_peer
       - crates/permguard-core/tests/config.rs::test_the_evaluation_pool_defaults_to_the_cores_and_is_configured_apart_from_storage
       - crates/permguard-conformance/src/bench/report.rs::test_capacity_is_the_last_step_every_workload_met_less_the_headroom
   "1-architecture/9-architecture-patterns.md#p6-zero-trust-defense":
@@ -5315,12 +5315,12 @@ sections:
       - crates/permguard-conformance/tests/api_layout.rs::endpoints_csv_is_what_the_contracts_say
   "1-architecture/11-architecture-deployment-conformance.md#join-from-an-invitation-file":
     paths:
-      - crates/permguard-runtime/src/join.rs
+      - crates/permguard-membership/src/run/join.rs
       - crates/permguard-host/src/api/members.rs
     tests:
       - crates/permguard-server/tests/peer_session.rs::a_data_plane_joins_its_control_plane_at_start_inside_a_grant
       - crates/permguard-core/tests/configuration_classes.rs::a_retired_listener_variable_fails_startup_naming_what_replaces_it
-      - crates/permguard-runtime/src/join.rs::a_trust_failure_names_the_side_and_the_setting
+      - crates/permguard-membership/src/run/join.rs::a_trust_failure_names_the_side_and_the_setting
   "1-architecture/11-architecture-deployment-conformance.md#the-host-identity-under-production":
     paths:
       - crates/permguard-server/src/app.rs
@@ -6189,7 +6189,7 @@ gate:
       - crates/permguard-data-plane/src/mirrors/mod.rs::sec_024_the_imported_history_is_kept_only_for_a_mirrored_ledger
       - crates/permguard-host/src/membership/member/import/tests.rs::sec_024_a_ledger_the_data_plane_does_not_hold_is_imported_nowhere
       - crates/permguard-host/src/membership/tests.rs::sec_024_a_run_dropped_on_ledger_not_held_is_recorded_in_the_hosts_trail
-      - crates/permguard-runtime/src/shipping.rs::sec_024_the_batches_dropped_on_ledger_not_held_are_counted
+      - crates/permguard-membership/src/run/shipping.rs::sec_024_the_batches_dropped_on_ledger_not_held_are_counted
       - crates/permguard-stream/src/engine/tests.rs::sec_024_a_batch_the_receiving_plane_does_not_hold_is_refused_and_kept_nowhere
   "SEC-025":
     tests:

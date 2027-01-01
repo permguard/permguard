@@ -62,10 +62,12 @@ use permguard_core::{BoxFuture, BuildSettings, Config, Metrics, ProductIdentity}
 use permguard_data_plane::embedded::Hosted;
 #[cfg(feature = "membership")]
 use permguard_host::membership::member::Connector;
+#[cfg(feature = "membership")]
+use permguard_membership::MembershipsPart;
 use permguard_offline::factories::{audit_sink_for, key_manager_for, secret_store_for};
 use permguard_runtime::host::DefaultServerHost;
 use permguard_runtime::planes::{DeclaredStreams, register_streams};
-use permguard_runtime::{Composition, MembershipsPart, StreamReadsPart};
+use permguard_runtime::{Composition, StreamReadsPart};
 use permguard_std::audit::TracingAuditSink;
 use permguard_std::storage::MemoryStorage;
 
@@ -201,6 +203,7 @@ impl Builder {
                     PlaneName::DATA,
                     PlaneSettingKeys::DATA,
                 )],
+                #[cfg(feature = "membership")]
                 memberships: MembershipsPart::default(),
             },
             started,
@@ -298,6 +301,7 @@ pub struct Embedded {
     /// Data Plane, and each shared Plane composed.
     planes: Vec<PlaneDescriptor>,
     /// The memberships of the Host, which reach no coordinator until `with_membership` says how.
+    #[cfg(feature = "membership")]
     memberships: MembershipsPart,
 }
 
@@ -437,10 +441,10 @@ impl Embedded {
     /// that membership, and what it still owes is shipped when it stops, or the stop is reported
     /// incomplete. No listener is bound, and nobody enrolls with this Host.
     ///
-    /// Without it a configured `host.join` refuses the start.
+    /// Without it a configured `dataPlane.control` refuses the start.
     #[cfg(feature = "membership")]
     pub fn with_membership(self) -> Self {
-        self.with_membership_reaching(permguard_outbound::peer::connector)
+        self.with_membership_reaching(permguard_membership::dial::connector)
     }
 
     /// [`Self::with_membership`], the Control Plane reached through what `connect` makes, as
@@ -503,16 +507,16 @@ impl Embedded {
         // second ask finds the signal already taken and stops at once.
         let signal: Arc<Mutex<Option<BoxFuture<'static, ()>>>> =
             Arc::new(Mutex::new(Some(Box::pin(shutdown))));
-        let composition = self
-            .composition
-            .with_host_part(Arc::new(self.memberships))
-            .with_shutdown_signal(move || {
-                signal
-                    .lock()
-                    .ok()
-                    .and_then(|mut held| held.take())
-                    .unwrap_or_else(|| Box::pin(std::future::ready(())))
-            });
+        let composition = self.composition;
+        #[cfg(feature = "membership")]
+        let composition = composition.with_host_part(Arc::new(self.memberships));
+        let composition = composition.with_shutdown_signal(move || {
+            signal
+                .lock()
+                .ok()
+                .and_then(|mut held| held.take())
+                .unwrap_or_else(|| Box::pin(std::future::ready(())))
+        });
         // The banner a terminal start announces itself with is a server's: nothing is printed.
         let mut out = std::io::sink();
         composition.serve(config, config_file, &mut out).await

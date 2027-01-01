@@ -3,14 +3,21 @@
 
 //! The memberships of a Host, one of its parts ([`HostPart`]):
 //!
-//! | File        | What it does                                                                    |
-//! | ----------- | ------------------------------------------------------------------------------- |
-//! | this one    | opens the side each space takes of them, and the secrets it keeps               |
-//! | `slots`     | keeps what each space's own Plane fills once it registers                       |
-//! | `retention` | says how long what the Host receives is kept                                    |
-//! | `served`    | serves the sessions of the members, and the API they are administered by        |
-//! | `passes`    | runs the passes that keep them: leases, zone keys, joins, shipping and imports  |
-//! | `handed`    | hands the Plane of each space its own side                                      |
+//! | File         | What it does                                                                |
+//! | ------------ | --------------------------------------------------------------------------- |
+//! | this one     | opens the side each space takes of them, and the secrets it keeps           |
+//! | `slots`      | keeps what each space's own Plane fills once it registers                   |
+//! | `task_slots` | keeps what each fills with the handlers of its own tasks                    |
+//! | `retention`  | says how long what the Host receives is kept                                |
+//! | `served`     | serves the sessions of the members, and the API they are administered by    |
+//! | `passes`     | runs the passes below, and ships what the Host owes as it stops             |
+//! | [`member`]   | syncs, as a member, what the coordinators decided, and imports the history  |
+//! | [`imports`]  | imports that history on a pass of its own, for a Plane that bounds its age  |
+//! | [`join`]     | joins, for each Data Plane, the Control Plane it follows, inside its grants |
+//! | [`shipping`] | ships the streams as they are written, and those an incomplete drain left   |
+//! | [`zone`]     | receives and confirms the zone keys of a member                             |
+//! | [`dormancy`] | suspends, then revokes, the members silent past their thresholds            |
+//! | `handed`     | hands the Plane of each space its own side                                  |
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -32,14 +39,21 @@ use permguard_host::tasks::watch::Hub;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::manifest::Role;
 
-use crate::task_slots::TaskSlots;
 use slots::PlaneSlots;
+use task_slots::TaskSlots;
 
+pub mod dormancy;
 mod handed;
+pub mod imports;
+pub mod join;
+pub mod member;
 mod passes;
 mod retention;
 mod served;
+pub mod shipping;
 mod slots;
+mod task_slots;
+pub mod zone;
 
 /// Builds how this Host, as a member, reaches the Control Planes its spaces follow, from its
 /// configuration and what its composition holds: its platform record, its spaces' credentials and
@@ -358,8 +372,8 @@ fn open(host: &HostState<'_>) -> Result<Memberships> {
 }
 
 /// The memberships as a test follows them.
-#[cfg(test)]
-pub(super) mod testing {
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
     #![allow(clippy::expect_used)]
 
     use std::sync::{Mutex, Weak};
@@ -369,7 +383,7 @@ pub(super) mod testing {
 
     /// The part a composition gives, and what it opened last.
     #[derive(Clone, Default)]
-    pub(in crate::composition) struct Followed(Arc<Mutex<Option<Opening>>>);
+    pub struct Followed(Arc<Mutex<Option<Opening>>>);
 
     struct Opening {
         memberships: Weak<Memberships>,
@@ -380,18 +394,14 @@ pub(super) mod testing {
     impl Followed {
         /// Whether the memberships opened last keep the secrets of `space`, and the slot its Plane
         /// fills with the batches it imports.
-        pub(in crate::composition) fn keep_what_is_of(&self, space: &PlaneId) -> bool {
+        pub fn keep_what_is_of(&self, space: &PlaneId) -> bool {
             let memberships = self.opened();
             memberships.secrets.contains_key(space)
                 && memberships.slots.import_receipts.contains_key(space)
         }
 
         /// Whether `space` is delivered zone keys as a member, over `backend`.
-        pub(in crate::composition) fn receive_zone_keys_of(
-            &self,
-            space: &PlaneId,
-            backend: Backend<'_>,
-        ) -> bool {
+        pub fn receive_zone_keys_of(&self, space: &PlaneId, backend: Backend<'_>) -> bool {
             DeliveredZoneKeys::of(&self.opened(), backend)
                 .expect("the delivered zone keys")
                 .received
@@ -399,14 +409,14 @@ pub(super) mod testing {
         }
 
         /// Whether nothing holds the memberships opened last, nor the hub of their watches.
-        pub(in crate::composition) fn are_gone(&self) -> bool {
+        pub fn are_gone(&self) -> bool {
             let opening = self.0.lock().expect("held");
             let opening = opening.as_ref().expect("opened");
             opening.memberships.strong_count() == 0 && opening.hub.strong_count() == 0
         }
 
         /// Whether nothing holds the store of any side opened last.
-        pub(in crate::composition) fn stores_are_gone(&self) -> bool {
+        pub fn stores_are_gone(&self) -> bool {
             let opening = self.0.lock().expect("held");
             let stores = &opening.as_ref().expect("opened").stores;
             assert!(!stores.is_empty(), "no side was opened");

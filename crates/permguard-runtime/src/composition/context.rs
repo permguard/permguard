@@ -389,9 +389,9 @@ mod tests {
     use permguard_host::api::members::MembershipsApi;
     use permguard_host::composition::{HostPart, HostState, OpenedPart, ServedPart};
     use permguard_host::time::CAPABILITY;
+    use permguard_membership::MembershipsPart;
+    use permguard_membership::run::testing::Followed;
 
-    use super::super::MembershipsPart;
-    use super::super::memberships::testing::Followed;
     use super::super::testing::TestHost;
     use super::*;
 

@@ -264,8 +264,8 @@ mod tests {
 
     use permguard_host::standing::files::testing::keep;
     use permguard_host::standing::testing::{ANOTHER, entry, joined};
+    use permguard_membership::MembershipsPart;
 
-    use super::super::MembershipsPart;
     use super::super::testing::TestHost;
     use super::*;
 

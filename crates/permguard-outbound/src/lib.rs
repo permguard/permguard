@@ -12,8 +12,7 @@
 //! | `authority_refresh` | the platform record; the key set, the Identity Sources and the lists      | the Platform and the Authority Plane |
 //! | `registration`      | the keys of the Host and of its spaces registered, each with its token    | the Control Plane a space follows    |
 //! | `shared_planes`     | the same, with the trails shipped and the report sent                     | the Audit and the Inventory Plane    |
-//! | `channel`           | the frames of a session and its limits, as its two halves speak them      | nobody: `peer` and a server use it   |
-//! | `peer`              | the exchanges of a membership and its tasks, each on a session of its own | the Control Plane a space follows    |
+//! | `channel`           | the frames of a session and its limits, as its two halves speak them      | nobody: a member and a server use it |
 //!
 //! | Rule             | Here                                                                                   |
 //! | ---------------- | -------------------------------------------------------------------------------------- |
@@ -21,9 +20,9 @@
 //! | never a decision | every call is a task's or a command's; one made on the decision path is refused (TS-4) |
 //! | what it holds    | nothing: what a call answers goes to the Host, which keeps or refuses it               |
 //!
-//! What must not enter: a listener, or the coordinator's half of a session, which are the server's; a
-//! verdict, or a state the Host keeps; a call a program makes for its user, which is
-//! `permguard-client`'s.
+//! What must not enter: a listener, or the coordinator's half of a session, which are the server's; the
+//! member's half, which is `permguard-membership`'s; a verdict, or a state the Host keeps; a call a
+//! program makes for its user, which is `permguard-client`'s.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::all)]
@@ -32,8 +31,6 @@
 pub mod authority_refresh;
 #[cfg(feature = "channel")]
 pub mod channel;
-#[cfg(feature = "peer")]
-pub mod peer;
 #[cfg(feature = "registration")]
 pub mod registration;
 #[cfg(feature = "shared-planes")]

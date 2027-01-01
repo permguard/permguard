@@ -15,6 +15,8 @@
 
 // Said here too: the checks of the sources read a file as test code by what loads it.
 #[cfg(test)]
+mod memberships;
+#[cfg(test)]
 mod shared;
 
 use std::path::PathBuf;
@@ -28,12 +30,13 @@ use permguard_core::{
 use permguard_host::composition::{Declaration, HostPart};
 use permguard_host::time::{Clock, ManualClock, ManualMonotonic, SystemClock, TimeGuard};
 use permguard_host_core::storage::volume::Volume;
+use permguard_membership::MembershipsPart;
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;
 
 use super::identity::Identified;
 use super::storage::OpenedStorage;
-use super::{Composition, MembershipsPart, StreamReadsPart};
+use super::{Composition, StreamReadsPart};
 
 #[cfg(target_os = "linux")]
 fn open_files() -> Vec<PathBuf> {

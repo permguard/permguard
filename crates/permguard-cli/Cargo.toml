@@ -116,6 +116,8 @@ pkcs11 = ["permguard-offline/pkcs11"]
 crash-points = ["permguard-host/crash-points"]
 
 [dev-dependencies]
+# How a member reaches the coordinator of a test's own (`tests/host_membership_lifecycle.rs`).
+permguard-membership = { workspace = true, features = ["dial"] }
 # The tests stand real listeners and a real Operations API to drive the command line against.
 permguard-server = { workspace = true, features = ["cli", "signals", "authority-refresh", "otel", "kms"] }
 permguard-transport.workspace = true

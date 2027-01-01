@@ -6,9 +6,8 @@
 //! frames the member sends go to a [`Responder`] and its answers go back, until the session is
 //! refused or the member closes.
 //!
-//! The member's half, how a member space reaches the Control Plane it follows, is the client
-//! library's: a Host that only dials out links it and no listener. It is named here for the
-//! server that composes both.
+//! The member's half, how a member space reaches the Control Plane it follows, is
+//! `permguard-membership`'s: a Host that only dials out links it and no listener.
 //!
 //! # The Peer API's store pool
 //!
@@ -32,7 +31,6 @@ use permguard_host::session::{Frame, Responder};
 
 pub use permguard_outbound::channel::{HANDSHAKE, IDLE, MAX_MESSAGE_BYTES, channel_path};
 use permguard_outbound::channel::{QUEUE, Receiving, frame_of, refused, wire_of};
-pub use permguard_outbound::peer::{Connection, PeerConnector, PeerError};
 
 use super::v1;
 

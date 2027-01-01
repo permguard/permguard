@@ -18,8 +18,8 @@ use super::served::Served;
 /// The zone keys this Host's Planes read, which the zone pass reloads.
 pub(super) struct DeliveredZoneKeys {
     /// Those delivered to each space as a member.
-    pub(super) received: crate::zone::SpaceKeys,
-    pub(super) keyrings: crate::zone::Keyrings,
+    pub(super) received: super::zone::SpaceKeys,
+    pub(super) keyrings: super::zone::Keyrings,
     /// What derives those of the one Control Plane's space of this Host, when it runs one.
     pub(super) own: Option<Coordinator>,
 }
@@ -66,7 +66,7 @@ impl DeliveredZoneKeys {
             [only] => Some((*only).clone()),
             _ => None,
         };
-        let keyrings = crate::zone::Keyrings::of(&memberships.sides);
+        let keyrings = super::zone::Keyrings::of(&memberships.sides);
         Ok(Self {
             received,
             keyrings,
@@ -91,7 +91,7 @@ impl DrivenPart for Served {
     fn drain(&self, deadline: Instant) -> BoxFuture<'_, Result<Drained>> {
         Box::pin(async move {
             match &self.api {
-                Some(api) => crate::shipping::drain(api, deadline).await,
+                Some(api) => super::shipping::drain(api, deadline).await,
                 // No membership side, so nothing is owed anybody.
                 None => Ok(Drained::Complete),
             }
@@ -118,7 +118,7 @@ async fn drive(
     if !served.coordinating.is_empty() {
         run(
             "the dormancy pass",
-            Box::pin(crate::dormancy::drive(
+            Box::pin(super::dormancy::drive(
                 served.coordinating.clone(),
                 host.jobs.clone(),
             )),
@@ -172,7 +172,7 @@ async fn drive(
     if let Some(api) = &served.api {
         run(
             "the zone keys' pass",
-            Box::pin(crate::zone::drive(
+            Box::pin(super::zone::drive(
                 Arc::clone(api),
                 sides.clone(),
                 keys.received.clone(),
@@ -185,23 +185,23 @@ async fn drive(
     // grants there (Memberships, step 2), once its space registered there (SEC-002), and only
     // after it dropped what it kept of a cluster it left (step 5, above).
     if let Some(api) = &served.api {
-        for joining in crate::join::drive(Arc::clone(api), server.health().clone(), registered)? {
+        for joining in super::join::drive(Arc::clone(api), server.health().clone(), registered)? {
             run("the join of a space", Box::pin(joining));
         }
     }
     // Streams an incomplete drain left are shipped again before the Host leaves Load
     // (WP-5.8, owner decision): one pass within the drain budget.
     if let Some(api) = served.api.as_ref() {
-        crate::shipping::resume(api, config.shutdown_drain_timeout()).await;
+        super::shipping::resume(api, config.shutdown_drain_timeout()).await;
     }
     // One shipper for the memberships' ship tasks and the local ones, woken by every durable
     // append (iteration 04, WP-31.3): what is decided reaches its Control Plane within the
     // linger, not at a pass.
     if let Some(shipping) = served.api.as_ref().and_then(|api| {
-        crate::shipping::drive_observed(
+        super::shipping::drive_observed(
             Arc::clone(api),
             config.ship_linger(),
-            Some(crate::shipping::Observing {
+            Some(super::shipping::Observing {
                 health: server.health().clone(),
                 metrics: server.metrics().clone(),
                 objective: evidence_freshness,
@@ -213,88 +213,18 @@ async fn drive(
     // A `shared-bounded` member imports on a pass its bound can meet, every half of it, and
     // the membership pass leaves the import to it (BUG-0130). Each space states its own, in
     // the configuration of its Plane.
-    let bound = crate::imports::bound_of(host.planes.iter().map(|placed| placed.config));
+    let bound = super::imports::bound_of(host.planes.iter().map(|placed| placed.config));
     if let Some(api) = &served.api {
         if let Some(bound) = bound {
             run(
                 "the history's import",
-                Box::pin(crate::imports::drive(Arc::clone(api), bound)),
+                Box::pin(super::imports::drive(Arc::clone(api), bound)),
             );
         }
         run(
             "the memberships' pass",
-            Box::pin(crate::memberships::drive(Arc::clone(api), bound.is_none())),
+            Box::pin(super::member::drive(Arc::clone(api), bound.is_none())),
         );
     }
     Ok(keys)
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used)]
-
-    use permguard_core::config::{SETTING_EVENTS_PULL_MAX_STALENESS, SETTING_EVENTS_PULL_MODE};
-    use permguard_host::composition::Declaration;
-
-    use super::super::super::testing::TestHost;
-
-    /// A Host whose Data Planes are a list imports their history on a pass of its own when an entry
-    /// asks for `shared-bounded`, whatever the Host's own configuration, which holds no entry's
-    /// settings; without one, the memberships' pass brings it.
-    #[tokio::test]
-    async fn the_history_of_a_shared_bounded_entry_of_a_list_has_a_pass_of_its_own() {
-        for (name, mode, a_pass) in [
-            ("import-bounded", "shared-bounded", true),
-            ("import-eventual", "shared-eventual", false),
-        ] {
-            let host = TestHost::new(name);
-            host.administered();
-            host.signing();
-            let composition = host
-                .with_data_plane(Declaration::receives_imports)
-                .with_keys_factory(permguard_offline::factories::key_manager_for)
-                .with_declared_settings([
-                    SETTING_EVENTS_PULL_MODE,
-                    SETTING_EVENTS_PULL_MAX_STALENESS,
-                ]);
-            let config = host.config(&composition, &[]).with_plane_instances(
-                "data",
-                vec![
-                    host.data_plane(&composition, "local", &[]),
-                    host.data_plane(
-                        &composition,
-                        "asking",
-                        &[
-                            (SETTING_EVENTS_PULL_MODE, mode),
-                            (SETTING_EVENTS_PULL_MAX_STALENESS, "20s"),
-                        ],
-                    ),
-                ],
-            );
-            let (storage, identified) = host.identified_with(&composition, &config);
-            let declared = [Declaration::new("data")];
-            let capabilities = composition
-                .open_capabilities(&declared, &storage, &identified)
-                .expect("the capabilities");
-
-            let prepared = composition
-                .prepare(
-                    &host.file(),
-                    &declared,
-                    &storage,
-                    &identified,
-                    &capabilities,
-                )
-                .await
-                .expect("prepared");
-
-            let passes = prepared.tasks.names();
-            assert!(passes.contains(&"the memberships' pass"), "{passes:?}");
-            assert_eq!(
-                passes.contains(&"the history's import"),
-                a_pass,
-                "{name}: {passes:?}"
-            );
-        }
-    }
 }

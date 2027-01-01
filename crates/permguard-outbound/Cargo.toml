@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-outbound"
-description = "What a Host asks of other servers: the platform record and what the Authority Plane publishes, read into the trust it verifies with; its registrations, its reports and its trails, sent; the sessions of the memberships it follows. A Host dials out with it and listens nowhere."
+description = "What a Host asks of other servers: the platform record and what the Authority Plane publishes, read into the trust it verifies with; its registrations, its reports and its trails, sent; the frames of a membership's session. A Host dials out with it and listens nowhere."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -46,23 +46,9 @@ svid = ["permguard-peer-client/grpc"]
 # their Peer API over REST, each with the caller's token from its credential.
 # Each delivery runs as blocking work on the caller's runtime, never on its workers (req5 P2).
 shared-planes = ["registration", "dep:anyhow", "dep:tokio"]
-# The frames of a membership session, which the member's half below and a server's speak alike.
+# The frames of a membership session and its limits, which both halves speak: the member's, which
+# dials, and a server's.
 channel = ["dep:permguard-contracts", "dep:futures-core", "dep:tokio"]
-# The membership session's member half: how a member space reaches the Control Plane it follows,
-# one TLS 1.3 connection and one session per exchange, each with the space's token from its
-# credential. A Host that only dials out links this and no listener.
-peer = [
-    # A server Host reaches its shared Planes beside its memberships.
-    "shared-planes",
-    "svid",
-    "channel",
-    "permguard-contracts/host-client",
-    "dep:permguard-tls",
-    "dep:tonic",
-    "dep:hyper-util",
-    "dep:tokio-rustls",
-    "dep:tower",
-]
 
 [dependencies]
 permguard-core.workspace = true
@@ -91,12 +77,10 @@ hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
-tonic = { workspace = true, features = ["tls-ring", "tls-native-roots"], optional = true }
-tower = { workspace = true, features = ["util"], optional = true }
 
 [dev-dependencies]
 # The tests drive every call.
-permguard-outbound = { path = ".", features = ["authority-refresh", "peer"] }
+permguard-outbound = { path = ".", features = ["authority-refresh", "channel", "shared-planes", "svid"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 # An address that drops every connection (`testing::Blackhole`).
 permguard-net = { workspace = true, features = ["test-support"] }

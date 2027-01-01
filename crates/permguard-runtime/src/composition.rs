@@ -57,7 +57,6 @@ mod admission;
 mod capabilities;
 mod context;
 mod identity;
-mod memberships;
 mod parts;
 mod planes;
 mod run;
@@ -67,7 +66,6 @@ mod stream_reads;
 mod testing;
 
 pub use context::record_build;
-pub use memberships::MembershipsPart;
 pub use stream_reads::StreamReadsPart;
 
 /// What a build does when it is asked to re-read what it can.

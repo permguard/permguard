@@ -19,7 +19,7 @@
 //! | a refusal         | answered with its code, so the Host tells one to send again from one for good |
 //!
 //! [`SpaceSources`] are the tokens of the Host's own credential and of each space's, what these
-//! calls and the member's membership sessions (`crate::peer`) carry.
+//! calls and the member's sessions (`permguard-membership`'s `dial`) carry.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};

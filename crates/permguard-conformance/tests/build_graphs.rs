@@ -67,7 +67,7 @@ const KIT: &[Held] = &[
     ("canonical", ""),
     (
         "contracts",
-        "authority authority-client health health-client health-server host host-client host-server",
+        "authority authority-client health health-client health-server host host-server",
     ),
     ("core", ""),
     ("host", ""),
@@ -75,7 +75,7 @@ const KIT: &[Held] = &[
     ("id", ""),
     ("objects", ""),
     ("offline", ""),
-    ("outbound", "channel peer registration shared-planes svid"),
+    ("outbound", "channel registration shared-planes svid"),
     ("owner-only", ""),
     ("peer-client", "authority grpc http resolve"),
     ("runtime", ""),
@@ -85,6 +85,10 @@ const KIT: &[Held] = &[
     ("tls", ""),
     ("transport", ""),
 ];
+
+/// The memberships of a Host and how a member reaches the Control Plane it follows, a part of every
+/// server's.
+const MEMBERSHIPS: &[Held] = &[("contracts", "host-client"), ("membership", "dial")];
 
 /// The stream engine, whose consumers the shared backend's adapter keeps.
 const STREAM_UNTIL_06: &[Held] = &[("stream", "")];
@@ -268,6 +272,7 @@ const BUILDS: &[Build] = &[
             TABLES,
             SHARED_BACKEND,
             AUDIT,
+            MEMBERSHIPS,
             &[
                 ("audit-plane-postgres-s3", ""),
                 ("audit-plane-server", "bin default"),
@@ -284,6 +289,7 @@ const BUILDS: &[Build] = &[
             TABLES,
             SHARED_BACKEND,
             AUTHORITY,
+            MEMBERSHIPS,
             &[
                 ("authority-plane-postgres-s3", ""),
                 ("authority-plane-server", "bin default"),
@@ -300,6 +306,7 @@ const BUILDS: &[Build] = &[
             TABLES,
             SHARED_BACKEND,
             CONTROL,
+            MEMBERSHIPS,
             &[
                 ("control-plane-postgres-s3", ""),
                 ("control-plane-server", "bin default"),
@@ -314,7 +321,13 @@ const BUILDS: &[Build] = &[
     Build {
         package: "permguard-data-plane-server",
         selected: Selected::Released,
-        holds: &[KIT, BINARY, DATA, &[("data-plane-server", "bin default")]],
+        holds: &[
+            KIT,
+            BINARY,
+            DATA,
+            MEMBERSHIPS,
+            &[("data-plane-server", "bin default")],
+        ],
         until: &[],
     },
     Build {
@@ -326,6 +339,7 @@ const BUILDS: &[Build] = &[
             TABLES,
             SHARED_BACKEND,
             INVENTORY,
+            MEMBERSHIPS,
             &[
                 ("inventory-plane-postgres-s3", ""),
                 ("inventory-plane-server", "bin default"),
@@ -340,6 +354,7 @@ const BUILDS: &[Build] = &[
             KIT,
             BINARY,
             PLATFORM,
+            MEMBERSHIPS,
             &[("platform-plane-server", "bin default")],
         ],
         until: &[],
@@ -357,6 +372,7 @@ const BUILDS: &[Build] = &[
             AUTHORITY,
             CONTROL,
             DATA,
+            MEMBERSHIPS,
             INVENTORY,
             PLATFORM,
             &[
@@ -451,37 +467,37 @@ const BUILDS: &[Build] = &[
     Build {
         package: "permguard-audit-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, TABLES, AUDIT],
+        holds: &[KIT, TABLES, AUDIT, MEMBERSHIPS],
         until: &[],
     },
     Build {
         package: "permguard-authority-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, TABLES, AUTHORITY],
+        holds: &[KIT, TABLES, AUTHORITY, MEMBERSHIPS],
         until: &[],
     },
     Build {
         package: "permguard-control-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, TABLES, CONTROL],
+        holds: &[KIT, TABLES, CONTROL, MEMBERSHIPS],
         until: &[],
     },
     Build {
         package: "permguard-data-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, DATA],
+        holds: &[KIT, DATA, MEMBERSHIPS],
         until: &[],
     },
     Build {
         package: "permguard-inventory-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, TABLES, INVENTORY],
+        holds: &[KIT, TABLES, INVENTORY, MEMBERSHIPS],
         until: &[],
     },
     Build {
         package: "permguard-platform-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, PLATFORM],
+        holds: &[KIT, PLATFORM, MEMBERSHIPS],
         until: &[],
     },
     // The client's library, under each of its features (ISO-008).
@@ -763,16 +779,27 @@ const BUILDS: &[Build] = &[
         ],
         until: &[],
     },
+    // The memberships of a Host, a part that reaches nobody, and with the member's half of a session.
     Build {
-        package: "permguard-outbound",
-        selected: Selected::Only("peer"),
+        package: "permguard-membership",
+        selected: Selected::Only(""),
+        holds: &[
+            HOST_CORE,
+            &[("canonical", ""), ("host", ""), ("membership", "")],
+        ],
+        until: &[],
+    },
+    Build {
+        package: "permguard-membership",
+        selected: Selected::Only("dial"),
         holds: &[
             HOST_CORE,
             PEER_CLIENT,
             OUTBOUND,
+            MEMBERSHIPS,
             &[
-                ("contracts", "authority authority-client host host-client"),
-                ("outbound", "channel peer registration shared-planes svid"),
+                ("contracts", "authority authority-client host"),
+                ("outbound", "channel registration svid"),
                 ("peer-client", "authority grpc http resolve"),
             ],
         ],
@@ -897,10 +924,11 @@ const BUILDS: &[Build] = &[
         selected: Selected::Only("membership"),
         holds: &[
             EMBEDDED,
+            MEMBERSHIPS,
             &[
-                ("contracts", "authority authority-client host host-client"),
+                ("contracts", "authority authority-client host"),
                 ("embedded", "membership"),
-                ("outbound", "channel peer registration shared-planes svid"),
+                ("outbound", "channel registration svid"),
                 ("peer-client", "authority grpc http resolve"),
                 ("tls", ""),
             ],
@@ -1049,6 +1077,7 @@ const WHOLE: &[(&str, &[&str])] = &[
     ("permguard-client", &[]),
     ("permguard-embedded", &[]),
     ("permguard-host-core", &["crash-points", "test-support"]),
+    ("permguard-membership", &["test-support"]),
     ("permguard-mirror", &[]),
     ("permguard-outbound", &[]),
     ("permguard-peer-client", &[]),

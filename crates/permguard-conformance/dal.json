@@ -16,6 +16,7 @@
     "permguard-host-postgres-s3",
     "permguard-inventory-plane",
     "permguard-inventory-plane-postgres-s3",
+    "permguard-membership",
     "permguard-offline",
     "permguard-postgres",
     "permguard-runtime",

@@ -25,7 +25,7 @@ COMPOSITION_ROOTS=(
     "crates/permguard-runtime/src/composition/identity.rs"
     "crates/permguard-runtime/src/composition/identity/host.rs"
     "crates/permguard-runtime/src/composition/identity/mapped.rs"
-    "crates/permguard-runtime/src/composition/memberships/passes.rs"
+    "crates/permguard-membership/src/run/passes.rs"
     "crates/permguard-runtime/src/composition/planes/composed.rs"
     "crates/permguard-runtime/src/composition/storage.rs"
     "crates/permguard-embedded/src/lib.rs"

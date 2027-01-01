@@ -17,17 +17,15 @@
 //! | [`checkpoints`] | the audit trails' sealing sweep                                               |
 //! | [`objectives`]  | readiness held while a measured lag or headroom is past its objective         |
 //! | [`stream_gc`]   | the streams' garbage collection                                               |
-//! | [`shipping`]    | the streams an incomplete drain left, and the local ship tasks                |
 //! | [`registering`] | the Host's registrations, its shipping and its reports, under one job         |
 //! | [`audit_ship`]  | the Host's trails shipped to its Audit Plane, then a heartbeat                |
 //! | [`reporting`]   | the Host's report to its Inventory Plane, else a heartbeat                    |
-//! | [`memberships`] | the member side's pass: sync, shipping and import                             |
-//! | [`dormancy`]    | members silent past their thresholds suspended, then revoked                  |
 //! | [`drain`]       | what a Host ships as it stops, and the receipt of a recovery drain            |
-//! | [`zone`]        | the zone keys a member receives and confirms                                  |
-//! | [`join`]        | each Data Plane joining its Control Plane at start, inside its grants         |
 //! | [`tasks`]       | the owner of what a start leaves running, ended on every way out             |
 //! | [`witness`]     | the external witness a silent key change is checked against                   |
+//!
+//! The memberships of a Host, and what ships over them, are a part of it a build brings:
+//! `permguard-membership`.
 //!
 //! Nothing here listens, connects or exports: each service takes the Host's handles it works on,
 //! and runs on the Tokio runtime of whoever calls it. What reaches the network, the peer sessions,
@@ -39,27 +37,19 @@ pub mod banner;
 pub mod checkpoints;
 pub mod composition;
 pub mod credential;
-pub mod dormancy;
 pub mod drain;
 pub mod host;
-pub mod imports;
-pub mod join;
-pub mod memberships;
 pub mod objectives;
 pub mod planes;
 pub mod registering;
 pub mod reporting;
-pub mod shipping;
 pub mod storage_quota;
 pub mod stream_gc;
 mod streams;
-mod task_slots;
 pub mod tasks;
 pub mod time;
 pub mod witness;
-pub mod zone;
 
 pub use composition::{
-    AuthorityObserving, AuthoritySource, Composition, MembershipsPart, ReloadHandler,
-    StreamReadsPart,
+    AuthorityObserving, AuthoritySource, Composition, ReloadHandler, StreamReadsPart,
 };

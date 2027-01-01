@@ -55,6 +55,8 @@ permguard-authority-contract.workspace = true
 permguard-client = { workspace = true, features = ["full"] }
 # How an embedded member's Host registers at a coordinator (`tests/embedded_member.rs`).
 permguard-outbound = { workspace = true, features = ["registration"] }
+# The actions the memberships declare, a part its Planes bring (`tests/registers.rs`).
+permguard-membership = { workspace = true, features = ["dial"] }
 # The credentials the members of a deployment show each other.
 permguard-peer-client = { workspace = true, features = ["http", "grpc", "authority"] }
 # A slow bucket behind the Control Plane (`tests/slow_object_store.rs`, req5 P1): the pull
