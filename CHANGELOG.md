@@ -303,6 +303,8 @@ is cut.
 - **A CRL denies the key of a certificate that got a token, though every token of it has ended.**
   Before, only a live token's key was denied, so a key revoked an hour after its last token got a new one with a new certificate.
   A CRL counts for the certificates of the CA that signed it, which is its public key: a CA of the same name is another, and one renewed with its key is the same, whichever source of the tenant holds either.
+  Every CRL a source of the tenant holds counts, for a new token as for the denial, those of a source disabled or retired included: an operator who moves a CA to another source and retires the old one keeps what its CRL revoked.
+  `DELETE` of a retired source removes its CRLs with it.
   A CA that revokes the old certificate at each renewal, and renews with the same key, now locks its workload out: renew with a new key.
 
 ### Fixed

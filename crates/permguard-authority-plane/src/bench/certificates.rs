@@ -585,6 +585,174 @@ fn sec_008_a_crl_of_an_intermediate_s_source_denies_what_its_root_s_source_prove
     );
 }
 
+/// How a source that holds a CRL stands when a certificate the CRL lists asks another source of its
+/// tenant for a token.
+#[derive(Debug, Clone, Copy)]
+enum Stands {
+    Disabled,
+    Retired,
+}
+
+/// Disables or retires the source `name` of `platform`, as its administrator does.
+fn stand(bench: &Bench, name: &str, stands: Stands) {
+    let action = || crate::authority::IdentitySourceAction {
+        expected_revision: None,
+        plan: None,
+        idempotency: permguard_core::idempotency::Idempotency::none(),
+    };
+    match stands {
+        Stands::Disabled => bench
+            .authority
+            .set_identity_source_state(&operator(), "platform", name, false, action())
+            .map(|_| ()),
+        Stands::Retired => bench
+            .authority
+            .retire_identity_source(&operator(), "platform", name, action())
+            .map(|_| ()),
+    }
+    .expect("its state is set");
+}
+
+/// `/token` and the denials keep one rule: a certificate listed by a CRL that a source of its
+/// tenant holds gets no token under another source that proves it and holds no CRL, whatever the
+/// state of the one that does; another tenant's CRL refuses nothing here.
+#[test]
+fn sec_008_a_crl_of_a_source_disabled_or_retired_refuses_what_another_source_proves() {
+    for stands in [Stands::Disabled, Stands::Retired] {
+        let bench = bench("crl-of-another-source");
+        bench.seed(identity(
+            DP,
+            &[(CP, &["data-plane-member@plane/control/*"])],
+        ));
+        let root = Ca::root("corporate root");
+        let issuing = root.intermediate("corporate issuing CA");
+        rewrite(&bench, "acme-ca", holding(&[&root], None));
+        // Neither got a token when the CRL that lists both is written: no key of them is denied.
+        let (certificate, _) = issuing.issue(DP);
+        let (elsewhere, _) = issuing.issue(DP);
+        let asking = |certificate: &[u8]| TokenRequest {
+            chain: vec![certificate.to_vec(), issuing.der()],
+            ..presenting(certificate)
+        };
+        let below = |tenant: Tenant| {
+            let mut source = x509_source(tenant, "issuing-ca", &issuing);
+            source.settings.insert(
+                "crl".to_owned(),
+                crls(&[&issuing], &[&certificate, &elsewhere]),
+            );
+            source
+        };
+        bench.trust(&below(crate::test_account()));
+        bench
+            .issue(&asking(&elsewhere))
+            .expect("another tenant's CRL");
+        bench
+            .authority
+            .identity_sources()
+            .change(
+                None,
+                IdentitySourcesChange {
+                    written: Vec::new(),
+                    removed: vec![below(crate::test_account()).reference()],
+                },
+                "bench",
+                now(),
+            )
+            .expect("removed");
+
+        bench.trust(&below(Tenant::Platform));
+        stand(&bench, "issuing-ca", stands);
+        assert!(
+            matches!(
+                bench.issue(&asking(&certificate)),
+                Err(TokenRefusal::InvalidClient)
+            ),
+            "{stands:?}"
+        );
+        bench
+            .issue(&asking(&issuing.issue(DP).0))
+            .expect("one no CRL lists");
+    }
+}
+
+/// The other order: the certificate got its token before the source that is disabled or retired
+/// held the CRL that lists it. Its token ends and its key is denied.
+#[test]
+fn sec_008_a_crl_of_a_source_disabled_or_retired_denies_what_another_source_proved() {
+    for stands in [Stands::Disabled, Stands::Retired] {
+        let bench = bench("crl-of-another-source-after");
+        bench.seed(identity(
+            DP,
+            &[(CP, &["data-plane-member@plane/control/*"])],
+        ));
+        let root = Ca::root("corporate root");
+        let issuing = root.intermediate("corporate issuing CA");
+        rewrite(&bench, "acme-ca", holding(&[&root], None));
+        bench.trust(&x509_source(Tenant::Platform, "issuing-ca", &issuing));
+        let (certificate, key) = issuing.issue(DP);
+        let asking = |certificate: &[u8]| TokenRequest {
+            chain: vec![certificate.to_vec(), issuing.der()],
+            ..presenting(certificate)
+        };
+        bench.issue(&asking(&certificate)).expect("a token");
+        stand(&bench, "issuing-ca", stands);
+        // A retired source is never written again through the API: an import writes it whole.
+        let mut source = x509_source(Tenant::Platform, "issuing-ca", &issuing);
+        source
+            .settings
+            .insert("crl".to_owned(), crls(&[&issuing], &[&certificate]));
+        source.state = match stands {
+            Stands::Disabled => SourceState::Disabled,
+            Stands::Retired => SourceState::Retired,
+        };
+        bench.trust(&source);
+        any_change(&bench);
+        assert_eq!(denied(&bench).len(), 1, "{stands:?}");
+        assert_eq!(valid_tokens(&bench, DP), 0, "{stands:?}");
+        assert!(
+            matches!(
+                bench.issue(&asking(&issuing.issue_key(DP, &key))),
+                Err(TokenRefusal::InvalidClient)
+            ),
+            "{stands:?}: a new certificate of the denied key"
+        );
+    }
+}
+
+/// A CRL counts for every certificate its CA signed, an intermediate CA's too: one revoked by a
+/// root whose CRL another source of the tenant holds gives no new token below it; the tokens given
+/// before end at their own time, since none of them is the intermediate's.
+#[test]
+fn sec_008_an_intermediate_revoked_by_another_source_s_crl_gets_no_new_token() {
+    let bench = bench("crl-intermediate");
+    bench.seed(identity(
+        DP,
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
+    let root = Ca::root("corporate root");
+    let issuing = root.intermediate("corporate issuing CA");
+    rewrite(&bench, "acme-ca", holding(&[&root], None));
+    let (certificate, _) = issuing.issue(DP);
+    let asked = TokenRequest {
+        chain: vec![certificate.clone(), issuing.der()],
+        ..presenting(&certificate)
+    };
+    bench.issue(&asked).expect("a token");
+    let mut before = x509_source(Tenant::Platform, "corporate-root", &root);
+    before
+        .settings
+        .insert("crl".to_owned(), crls(&[&root], &[&issuing.der()]));
+    before.state = SourceState::Retired;
+    bench.trust(&before);
+    any_change(&bench);
+    assert!(matches!(
+        bench.issue(&asked),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    assert!(denied(&bench).is_empty(), "no key of it got a token");
+    assert_eq!(valid_tokens(&bench, DP), 1, "until its own end");
+}
+
 /// A change of a source that changes no CRL: every change reads every CRL held. The source takes
 /// another CA each time, since a change that asks for what is held already writes nothing.
 fn any_change(bench: &Bench) {
@@ -979,6 +1147,32 @@ mod sec_042_on_postgresql {
         super::super::on_postgresql(
             "sec_008_a_crl_of_an_intermediate_s_source_denies_what_its_root_s_source_proved_on_postgresql",
             super::sec_008_a_crl_of_an_intermediate_s_source_denies_what_its_root_s_source_proved,
+        );
+    }
+
+    #[test]
+    fn sec_008_a_crl_of_a_source_disabled_or_retired_refuses_what_another_source_proves_on_postgresql()
+     {
+        super::super::on_postgresql(
+            "sec_008_a_crl_of_a_source_disabled_or_retired_refuses_what_another_source_proves_on_postgresql",
+            super::sec_008_a_crl_of_a_source_disabled_or_retired_refuses_what_another_source_proves,
+        );
+    }
+
+    #[test]
+    fn sec_008_a_crl_of_a_source_disabled_or_retired_denies_what_another_source_proved_on_postgresql()
+     {
+        super::super::on_postgresql(
+            "sec_008_a_crl_of_a_source_disabled_or_retired_denies_what_another_source_proved_on_postgresql",
+            super::sec_008_a_crl_of_a_source_disabled_or_retired_denies_what_another_source_proved,
+        );
+    }
+
+    #[test]
+    fn sec_008_an_intermediate_revoked_by_another_source_s_crl_gets_no_new_token_on_postgresql() {
+        super::super::on_postgresql(
+            "sec_008_an_intermediate_revoked_by_another_source_s_crl_gets_no_new_token_on_postgresql",
+            super::sec_008_an_intermediate_revoked_by_another_source_s_crl_gets_no_new_token,
         );
     }
 

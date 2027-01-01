@@ -14,7 +14,7 @@
 //! the Host's: [`Revoked::Reported`].
 //!
 //! A key is denied when a CRL revokes a certificate of it that got a token (Certificate revoked):
-//! the certificate is refused at `/token` by the CRL itself, its key by this table, so a new
+//! the certificate is refused at `/token` by the CRL itself ([`HeldCrls`]), its key by this table, so a new
 //! certificate for a denied key gets no token. A CRL names its CA and a serial number, never a key,
 //! so the key is the one the tokens' store kept with the certificate, whatever became of its
 //! tokens. A CA is its public key, not its name nor its certificate: a CRL counts for the
@@ -31,7 +31,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use permguard_core::identifier::PermguardId;
+use permguard_core::extension::IssuedCertificate;
+use permguard_core::identifier::{PermguardId, Tenant};
 use serde::{Deserialize, Serialize};
 
 use crate::identities::identifier_text;
@@ -104,7 +105,7 @@ impl Item for Revoked {
     }
 
     /// The space's own state.
-    fn tenant(&self) -> Option<permguard_core::identifier::Tenant> {
+    fn tenant(&self) -> Option<Tenant> {
         None
     }
 
@@ -250,14 +251,14 @@ fn listed_by(source: &IdentitySource) -> Listed {
 /// What the CRLs of some sources revoke, each source's apart. One rule says which certificates
 /// they count for: those of the CA that signed the CRL, which is its public key, whichever source
 /// of the same tenant proved them.
-struct HeldCrls(Vec<(SourceRef, Listed)>);
+pub struct HeldCrls(Vec<(SourceRef, Listed)>);
 
 impl HeldCrls {
     /// The CRLs `sources` hold.
-    fn of(sources: &[IdentitySource]) -> Self {
+    pub fn of<'a>(sources: impl IntoIterator<Item = &'a IdentitySource>) -> Self {
         Self(
             sources
-                .iter()
+                .into_iter()
                 .map(|source| (source.reference(), listed_by(source)))
                 .filter(|(_, listed)| !listed.is_empty())
                 .collect(),
@@ -281,6 +282,17 @@ impl HeldCrls {
                         .is_some_and(|serials| serials.contains(serial))
             })
             .map(|(source, _)| source)
+    }
+
+    /// Whether a CRL of a source of `tenant` revokes one of `path`, a chain's certificates: what
+    /// `/token` refuses, whichever source proves the chain.
+    pub fn revoke(&self, tenant: Tenant, path: &[IssuedCertificate]) -> bool {
+        let tenant = tenant.to_string();
+        path.iter().any(|issued| {
+            self.revoking(&tenant, &issued.issuer_key, &issued.serial)
+                .next()
+                .is_some()
+        })
     }
 
     /// Every certificate they list, for any tenant.

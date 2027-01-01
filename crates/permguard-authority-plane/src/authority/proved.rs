@@ -8,7 +8,7 @@
 //! | Step | Here                                                                                                  |
 //! | ---: | ----------------------------------------------------------------------------------------------------- |
 //! | 1    | the handshake proved the key of the chain presented, or the DPoP proof the caller's key: the transport's and the token endpoint's, before this step |
-//! | 2    | the one kind that reads the credential verifies it against each `active` source of that kind it names, its anchors, CRLs, bundle or JWKS in force; a JWT that names none, `issuer_unknown` |
+//! | 2    | the one kind that reads the credential verifies it against each `active` source of that kind it names, its anchors, CRLs, bundle or JWKS in force; a JWT that names none, `issuer_unknown`; no CRL that a source of its tenant holds, whatever that source's state, revokes a certificate of its chain ([`HeldCrls`]) |
 //! | 3    | a JWT's `jti` unspent for its issuer, whichever source admits it, the source that admits it not full ([`crate::tokens::TokenStore::spending`]) |
 //! | 4    | the source's rules map exactly one subject to a Permguard ID, in the Authority Plane's namespace and, for a tenant's source, inside its tenant |
 //! | 5    | `client_id`, when sent, is the Permguard ID the credential maps to, for a kind whose `client_id` is [`ClientId::PermguardId`] and whenever it names a Permguard ID; otherwise, for a kind whose `client_id` is [`ClientId::Verified`], the name its `verify` held the credential to, as an SVID's SPIFFE ID; naming no Permguard ID, the credential's sources map it to one Permguard ID alone, `platform`'s of type `administration` alone counting for an identifier outside every tenant, and beside it only the tenant's it maps one into |
@@ -24,6 +24,7 @@ use permguard_core::identifier::{Tenant, TenantType};
 
 use super::{ASSERTIONS_HELD, Authority, TokenRefusal};
 use crate::identity_sources::{ClientId, IdentitySource, Proved, SourceState, check};
+use crate::revocations::HeldCrls;
 use crate::subject::Subject;
 use crate::tokens::Spending;
 
@@ -72,17 +73,6 @@ impl Authority {
             .map_err(refusal)
     }
 
-    /// The sources a credential of `kind` may be proved by: each `active` one of that kind held.
-    fn sources_for(&self, kind: &str) -> Result<Vec<IdentitySource>, TokenRefusal> {
-        Ok(self
-            .identity_sources
-            .all()
-            .map_err(unavailable)?
-            .into_iter()
-            .filter(|source| source.kind == kind && source.state == SourceState::Active)
-            .collect())
-    }
-
     /// `/token`'s first step, in the token's transaction, under the sources and the tokens read
     /// there: every source the credential names that verifies it and maps its subject, as a
     /// [`Proved`] each, the sources of the tenant whose identifier it proves first. None, and the
@@ -94,10 +84,15 @@ impl Authority {
         now: u64,
     ) -> Result<Vec<Proved>, TokenRefusal> {
         let kind = self.kind_reading(credential)?;
-        let named: Vec<IdentitySource> = self
-            .sources_for(kind.kind())?
-            .into_iter()
-            .filter(|source| kind.names(source, credential))
+        let held = self.identity_sources.all().map_err(unavailable)?;
+        // The sources that may prove it: each `active` one of its kind it names.
+        let named: Vec<&IdentitySource> = held
+            .iter()
+            .filter(|source| {
+                source.kind == kind.kind()
+                    && source.state == SourceState::Active
+                    && kind.names(source, credential)
+            })
             .collect();
         // A JWT names its issuer: one no `active` source holds is `issuer_unknown`.
         if named.is_empty() && !credential.assertion.is_empty() {
@@ -119,7 +114,7 @@ impl Authority {
         let mut unverified: Option<TokenRefusal> = None;
         for source in named {
             let reference = source.reference();
-            let verified = match kind.verify(&source, credential, now) {
+            let verified = match kind.verify(source, credential, now) {
                 Ok(verified) => verified,
                 Err(Unproved::InvalidClient) => continue,
                 Err(Unproved::Refused { reason, read_again }) => {
@@ -131,6 +126,22 @@ impl Authority {
                 }
                 Err(other) => return Err(refusal(other)),
             };
+            // Each CRL of the source's tenant counts, whichever source of it holds it and whatever
+            // that one's state (Certificate revoked); the source's own are checked by its kind,
+            // fresh and one for each CA.
+            let path = verified
+                .certificate
+                .as_ref()
+                .map_or(&[][..], |certificate| &certificate.path);
+            if !path.is_empty() {
+                let of_tenant = held.iter().filter(|other| other.tenant == source.tenant);
+                if HeldCrls::of(of_tenant).revoke(source.tenant, path) {
+                    first.get_or_insert(refused(
+                        "a CRL held by a source of its tenant revokes a certificate of the chain",
+                    ));
+                    continue;
+                }
+            }
             // A JWT's `jti` is spent once its issuer's, whichever source admits it, and counted in
             // the bound of the source that admits it (step 8).
             if let Some(asserted) = &verified.asserted {
@@ -159,7 +170,7 @@ impl Authority {
                     }
                 }
             }
-            let Ok((subject, identifier)) = check::mapped(&source, &verified.subjects) else {
+            let Ok((subject, identifier)) = check::mapped(source, &verified.subjects) else {
                 first.get_or_insert(refused("no rule, or two, map its subject"));
                 continue;
             };
