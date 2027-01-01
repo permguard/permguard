@@ -264,9 +264,10 @@ impl Composition {
                 )),
                 config.revocation_max_staleness(),
             ));
-            if let Some(slot) = registration.registration_slot::<RegistrationSlot>()
-                && let Err(error) = slot.fill(served)
-            {
+            let Some(slot) = registration.registration_slot::<RegistrationSlot>() else {
+                return unserved(&"no part of this Host takes them: it has no `memberships`");
+            };
+            if let Err(error) = slot.fill(served) {
                 unserved(&error);
             }
         });

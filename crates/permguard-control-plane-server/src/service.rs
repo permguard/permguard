@@ -753,6 +753,28 @@ mod tests {
         );
     }
 
+    /// This Plane coordinates registrations, so it does not start on a Host none of whose parts
+    /// takes them: no Data Plane could register its keys, and nothing would say so.
+    #[tokio::test]
+    async fn a_host_that_takes_no_registrations_does_not_start_this_plane() {
+        use permguard_core::PlaneTask as _;
+
+        let config = receiving("registrations-untaken");
+        let storage = MemoryStorage::new();
+        let audit = RecordingAuditSink::new();
+        let server = registered(
+            permguard_core::ServerContext::new(identity(), &config, &storage, &audit),
+            &config,
+        );
+        let context = PlaneContext::new(&server, PLANE);
+
+        let refused = crate::revocations::Revocations::default()
+            .start(&context)
+            .await
+            .expect_err("no part takes its registrations");
+        assert!(refused.to_string().contains("`memberships`"), "{refused}");
+    }
+
     /// The decision log is composed once too: a tail on either surface waits on one list of
     /// arrivals.
     #[test]

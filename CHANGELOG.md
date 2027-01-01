@@ -61,6 +61,7 @@ is cut.
   A part is a `permguard_host::composition::HostPart`: it opens over what the Planes opened, answers the Host's facade, and runs beside the server.
   `Composition::with_host_part` takes the place of `with_peer_connector`: how a member reaches its Control Plane is the argument of `permguard_runtime::MembershipsPart::reaching`.
   A `PlaneModule` names the parts its Plane brings in `host_parts`; the default brings the memberships and the reads of the streams, as every server had them.
+  A Plane that coordinates registrations does not start on a Host no part of which takes them: the Control Plane needs the `memberships`.
   The calls of the memberships are `permguard_host::api::members::MembershipsApi`'s, and no longer `HostApi`'s.
   A service of the Host reads it with `ServerContext::host_handles`, where each `with_host_handles` adds one handle more; a Plane reads none of them.
   A part runs its own mutations through `permguard_host::api::PartApi`, which the composition makes for it alone.

@@ -27,6 +27,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use anyhow::Context as _;
 use permguard_core::authz::Principal;
 use permguard_core::identifier::{HostId, Kind, PermguardId};
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
@@ -50,12 +51,12 @@ pub fn host_ids(revoked: &[PermguardId]) -> BTreeSet<HostId> {
 }
 
 /// The Control Plane as it learns the revocations: its identifier, the coordinator of the
-/// memberships its space coordinates, and the registrations its space coordinates once it opened
-/// them.
+/// memberships its space coordinates, and where the registrations its space coordinates are once it
+/// opened them.
 struct Learns {
     identifier: PermguardId,
     coordinator: Arc<dyn RevokedHosts>,
-    registrations: Option<Arc<RegistrationSlot>>,
+    registrations: Arc<RegistrationSlot>,
 }
 
 impl Learning for Learns {
@@ -76,7 +77,7 @@ impl Learning for Learns {
             suspended.hosts, suspended.memberships
         );
         let mut changed = suspended.hosts + suspended.memberships;
-        if let Some(registrations) = self.registrations.as_ref().and_then(|slot| slot.get()) {
+        if let Some(registrations) = self.registrations.get() {
             let revoked = registrations
                 .learn(revoked, initiator)
                 .map_err(|refusal| refusal.reason)?;
@@ -101,8 +102,7 @@ impl Learning for Learns {
         self.coordinator.degraded()
             || self
                 .registrations
-                .as_ref()
-                .and_then(|slot| slot.get())
+                .get()
                 .is_some_and(|registrations| registrations.degraded())
     }
 }
@@ -123,13 +123,18 @@ impl PlaneTask for Revocations {
             let Some(registration) = permguard_control_plane::handles::registration(context) else {
                 return Ok(());
             };
+            // This Plane coordinates registrations: on a Host where nothing takes them no Data
+            // Plane could register its keys.
+            let registrations = registration.registration_slot().context(
+                "this plane coordinates registrations, and no part of this Host takes them: \
+                 compose its `memberships`",
+            )?;
             let Some(coordinator) = registration.revoked_hosts() else {
                 return Ok(());
             };
             let Some(identifier) = context.identifier().cloned() else {
                 return Ok(());
             };
-            let registrations = registration.registration_slot();
             let watching = watch(
                 Parts::of(context),
                 Arc::new(Learns {
