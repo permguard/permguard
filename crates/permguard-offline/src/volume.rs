@@ -18,7 +18,7 @@ use permguard_core::planes::settings::{
     PlaneSettingKeys, SETTING_RUNTIME_PLANES, plane_settings, platform_plane_settings,
     runtime_settings,
 };
-use permguard_core::{Config, ConfigFile, Layers};
+use permguard_core::{Config, ConfigFile, Layers, Value};
 use permguard_host::keys::custody::Custodian;
 use permguard_host_core::storage::volume::Volume;
 
@@ -27,64 +27,89 @@ use permguard_host_core::storage::volume::Volume;
 /// sections two things are read: each Plane's credential, the space's own credential an offline
 /// command reads, as the Authority Plane's namespace at `authority bootstrap`, a key the custody
 /// holds; and what says which Planes the server serves, `runtime.planes` and whether a Plane that
-/// is dormant without a listener has one. The rest is left unread. With no `file` it is the
-/// environment over the defaults, the `development` custody's plaintext files included.
+/// is dormant without a listener has one. The rest is left unread. A section given as a list is
+/// read entry by entry, as the server reads it, each in [`Config::plane_instances`]. With no
+/// `file` it is the environment over the defaults, the `development` custody's plaintext files
+/// included.
 pub fn config(version: &'static str, file: Option<&Path>) -> Result<Config> {
-    let settings = match file {
-        Some(path) => {
-            let file = ConfigFile::load(path)
-                .with_context(|| format!("reading the configuration file {}", path.display()))?;
-            let mut settings = file.settings();
-            settings.extend(
-                of_the_planes(&file).with_context(|| {
-                    format!("reading the configuration file {}", path.display())
-                })?,
-            );
-            settings
-        }
-        None => Vec::new(),
+    let Some(path) = file else {
+        return checked(layered(version, Vec::new())?);
     };
-    let config = Config::from_layers(
+    let reading = || format!("reading the configuration file {}", path.display());
+    let file = ConfigFile::load(path).with_context(reading)?;
+    let of = |file: &ConfigFile| {
+        let mut settings = file.settings();
+        settings.extend(of_the_planes(file).with_context(reading)?);
+        layered(version, settings)
+    };
+    let mut config = of(&file)?;
+    for (name, plane, ..) in PLANES.into_iter().filter(|(.., several)| *several) {
+        if let Some(each) = file.each_of_a_list(path, name, of)? {
+            config = config.with_plane_instances(plane.as_str(), each);
+        }
+    }
+    checked(config)
+}
+
+/// The configuration of `settings`, what a file says, and the environment over them.
+fn layered(version: &'static str, settings: Vec<(String, String)>) -> Result<Config> {
+    Ok(Config::from_layers(
         crate::factories::build_settings(version),
         plane_settings_read(),
         Layers::new()
             .with_file(settings)
             .with_environment(std::env::vars()),
-    )?;
-    config
-        .validate_offline()
-        .context("checking the configuration")?;
-    Ok(config.with_planes(
+    )?
+    .with_planes(
         PLANES
             .into_iter()
-            .map(|(_, plane, keys)| PlaneDescriptor::new(plane, keys.addresses())),
+            .map(|(_, plane, keys, _)| PlaneDescriptor::new(plane, keys.addresses())),
     ))
 }
 
-/// Each Plane's section in a configuration file, the Plane, and the keys of its settings.
-const PLANES: [(&str, PlaneName, PlaneSettingKeys); 6] = [
+/// `config`, once what an offline command needs of it holds.
+fn checked(config: Config) -> Result<Config> {
+    config
+        .validate_offline()
+        .context("checking the configuration")?;
+    Ok(config)
+}
+
+/// Each Plane's section in a configuration file, the Plane, the keys of its settings, and whether a
+/// Host runs several of it, the section then a list with one entry per space
+/// (`req1-iam-community.md` Host, several Planes of one kind).
+const PLANES: [(&str, PlaneName, PlaneSettingKeys, bool); 6] = [
     (
         "platformPlane",
         PlaneName::PLATFORM,
         PlaneSettingKeys::PLATFORM,
+        false,
     ),
     (
         "authorityPlane",
         PlaneName::AUTHORITY,
         PlaneSettingKeys::AUTHORITY,
+        false,
     ),
-    ("auditPlane", PlaneName::AUDIT, PlaneSettingKeys::AUDIT),
+    (
+        "auditPlane",
+        PlaneName::AUDIT,
+        PlaneSettingKeys::AUDIT,
+        false,
+    ),
     (
         "inventoryPlane",
         PlaneName::INVENTORY,
         PlaneSettingKeys::INVENTORY,
+        false,
     ),
     (
         "controlPlane",
         PlaneName::CONTROL,
         PlaneSettingKeys::CONTROL,
+        true,
     ),
-    ("dataPlane", PlaneName::DATA, PlaneSettingKeys::DATA),
+    ("dataPlane", PlaneName::DATA, PlaneSettingKeys::DATA, true),
 ];
 
 /// The Planes that are dormant without a listener of their own, though `runtime.planes` selects
@@ -106,14 +131,15 @@ fn plane_settings_read() -> Vec<&'static str> {
     });
     PLANES
         .into_iter()
-        .flat_map(|(_, _, plane)| plane.credential().settings())
+        .flat_map(|(_, _, plane, _)| plane.credential().settings())
         .chain(listeners)
         .chain([SETTING_RUNTIME_PLANES])
         .collect()
 }
 
 /// What the `runtime` section of `file` and each Plane's state of [`plane_settings_read`], read as
-/// the server reads the sections, and nothing else of them.
+/// the server reads the sections, and nothing else of them. A list of a Plane a Host runs several
+/// of states nothing here: each of its entries is a configuration of its own.
 fn of_the_planes(file: &ConfigFile) -> Result<Vec<(String, String)>> {
     let wanted = plane_settings_read();
     let mut settings = match file.section("runtime") {
@@ -121,10 +147,13 @@ fn of_the_planes(file: &ConfigFile) -> Result<Vec<(String, String)>> {
         None => Vec::new(),
     };
     settings.retain(|(key, _)| wanted.contains(&key.as_str()));
-    for (name, _, keys) in PLANES {
+    for (name, _, keys, several) in PLANES {
         let Some(section) = file.section(name) else {
             continue;
         };
+        if several && matches!(section, Value::Sequence(_)) {
+            continue;
+        }
         let read = if name == "platformPlane" {
             platform_plane_settings(section)
         } else {
@@ -447,6 +476,76 @@ mod tests {
         );
         assert_eq!(off.setting(SETTING_RUNTIME_PLANES), None);
         assert_eq!(plane_http_base(&off, PlaneName::AUTHORITY), None);
+    }
+
+    /// A Control Plane or a Data Plane given as a list is read as the server reads it: each entry
+    /// the configuration of its own Plane, what the process states of the kind nothing, and an
+    /// empty list, or a list of a Plane a Host runs one of, refused.
+    #[test]
+    fn an_offline_command_reads_a_list_entry_by_entry() {
+        let read = |case: &str, text: &str| {
+            let file = std::env::temp_dir()
+                .join(format!("pg-offline-list-{case}-{}.yml", std::process::id()));
+            std::fs::write(&file, text).expect("the file");
+            let config = super::config("test", Some(&file));
+            std::fs::remove_file(&file).ok();
+            config
+        };
+        let listed = read(
+            "listed",
+            "working_dir: /var/lib/permguard/volume\n\
+             runtime: { planes: [control, data] }\n\
+             controlPlane:\n  \
+               - credential: { cert: /a/one.crt, key: /a/one.key }\n    \
+                 public: { http: { addr: 127.0.0.1:6443 } }\n  \
+               - credential: { cert: /a/two.crt, key: /a/two.key }\n    \
+                 public: { http: { addr: 127.0.0.1:6444 } }\n\
+             dataPlane:\n  \
+               - credential: { cert: /a/three.crt, key: /a/three.key }\n",
+        )
+        .expect("the configuration");
+        let certs = |plane: PlaneName, keys: PlaneSettingKeys| {
+            listed
+                .plane_instances(plane.as_str())
+                .iter()
+                .map(|one| {
+                    assert_eq!(one.working_dir(), listed.working_dir());
+                    assert_eq!(one.setting(keys.http().addr), None, "a listener is unread");
+                    one.setting(keys.credential().cert)
+                })
+                .collect::<Vec<_>>()
+        };
+        let (control, data) = (PlaneSettingKeys::CONTROL, PlaneSettingKeys::DATA);
+        assert_eq!(
+            certs(PlaneName::CONTROL, control),
+            [Some("/a/one.crt"), Some("/a/two.crt")]
+        );
+        assert_eq!(certs(PlaneName::DATA, data), [Some("/a/three.crt")]);
+        for keys in [control, data] {
+            assert_eq!(listed.setting(keys.credential().cert), None);
+        }
+        assert_eq!(listed.setting(SETTING_RUNTIME_PLANES), Some("control,data"));
+
+        for (case, text, said) in [
+            (
+                "empty",
+                "controlPlane: []\n",
+                "`controlPlane` is an empty list, which runs no Plane",
+            ),
+            (
+                "entry",
+                "dataPlane: [{}, { credential: 1 }]\n",
+                "in entry 1 of `dataPlane`, the configuration of one space",
+            ),
+            (
+                "one",
+                "auditPlane: [{}]\n",
+                "reading the `auditPlane` section",
+            ),
+        ] {
+            let refused = read(case, text).expect_err(case);
+            assert!(format!("{refused:#}").contains(said), "{case}: {refused:#}");
+        }
     }
 
     use permguard_core::config::{

@@ -1690,6 +1690,100 @@ fn an_offline_command_on_a_backend_asks_which_planes_the_server_runs() {
     assert_eq!(tree(&snapshot.volume), before, "the volume is as it was");
 }
 
+/// A Host runs several Control Planes and several Data Planes, each kind's section then a list, one
+/// entry per space. Every offline command that reads the server's configuration reads that one as
+/// it reads the configuration of a Host that runs one of each, over a volume and over a shared
+/// backend: the same outcome, and never a configuration it cannot read.
+#[test]
+fn an_offline_command_reads_the_lists_of_several_planes() {
+    let outcomes = |name: &str, sections: &str| {
+        let snapshot = Snapshot::new(name, "");
+        let text = std::fs::read_to_string(&snapshot.config).expect("the configuration");
+        let volume = format!(
+            "{text}{sections}working_dir: {}\n",
+            snapshot.volume.display()
+        );
+        let shared = format!("{volume}{UNREACHABLE_BACKEND}");
+        let bundle = snapshot.dir.join("bundle.yaml");
+        std::fs::write(
+            &bundle,
+            "version: 1\ntenant: platform\nidentity_sources: []\nidentities: []\n",
+        )
+        .expect("the bundle");
+        let out = snapshot.dir.join("out");
+        let unread = snapshot.dir.join("unread");
+        std::fs::write(&unread, b"unread").expect("the file");
+        let [bundle, out, unread] =
+            [&bundle, &out, &unread].map(|path| path.to_str().expect("a path"));
+        let fingerprint = "ab".repeat(32);
+        let space = "0198f2aa-0000-7000-8000-000000000001";
+        let mut said = Vec::new();
+        for (backend, text) in [("volume", &volume), ("shared", &shared)] {
+            std::fs::write(&snapshot.config, text).expect("the configuration writes");
+            for args in [
+                &["host", "identity", "provision", "--if-missing"][..],
+                &["host", "grants", "bootstrap", "--fingerprint", &fingerprint][..],
+                &["host", "audit", "copy", "--out", out][..],
+                &["host", "spaces", "remove", "--space", space][..],
+                &["authority", "bootstrap", "--file", bundle][..],
+                &["database", "status"][..],
+                &["evidence", "rotate-cursor-root", "--store", "decisions"][..],
+                &["migrate", "import"][..],
+                &[
+                    "backup",
+                    "verify",
+                    "--manifest",
+                    unread,
+                    "--bundle",
+                    unread,
+                    "--pin",
+                    "sha256:ab",
+                ][..],
+                &[
+                    "restore", "plan", "--mode", "dr", "--reason", "a drill", "--out", out,
+                ][..],
+                &["restore", "run", "--mode", "dr", "--confirm-file", unread][..],
+                &["restore", "reconcile"][..],
+            ] {
+                let ran = snapshot.run(args);
+                let error = stderr(&ran);
+                said.push((backend, args.join(" "), ran.status.code(), error));
+            }
+        }
+        // What names the test's own directory is no part of the outcome.
+        let own = snapshot.dir.to_str().expect("a path").to_owned();
+        said.into_iter()
+            .map(|(backend, args, code, error)| {
+                (
+                    backend,
+                    args.replace(&own, ""),
+                    code,
+                    error.replace(&own, ""),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let one = outcomes(
+        "one-of-each",
+        "runtime:\n  planes: [authority, control, data]\n\
+         authorityPlane:\n  public: { http: { addr: 127.0.0.1:8443 } }\n\
+         controlPlane:\n  public: { http: { addr: 127.0.0.1:6443 } }\n\
+         dataPlane:\n  public: { http: { addr: 127.0.0.1:7443 } }\n",
+    );
+    let several = outcomes(
+        "several-of-each",
+        "runtime:\n  planes: [authority, control, data]\n\
+         authorityPlane:\n  public: { http: { addr: 127.0.0.1:8443 } }\n\
+         controlPlane:\n  - public: { http: { addr: 127.0.0.1:6443 } }\n  \
+           - public: { http: { addr: 127.0.0.1:6444 } }\n\
+         dataPlane:\n  - public: { http: { addr: 127.0.0.1:7443 } }\n  \
+           - public: { http: { addr: 127.0.0.1:7444 } }\n",
+    );
+    for (several, one) in several.iter().zip(&one) {
+        assert_eq!(several, one);
+    }
+}
+
 /// Restore and clone on `postgresql-s3`: with the configuration of a server that keeps its state in
 /// its database and its bucket, a restore restores them, never the volume it is also given; the
 /// database does not answer here, so nothing is planned and the volume is as it was.

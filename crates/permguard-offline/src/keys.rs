@@ -287,21 +287,31 @@ pub fn custodian_for(
 
 /// The custodies the credential keys of the Host and of its spaces are held by
 /// (`req1-iam-community.md` The key is the identity): `pkcs11` or `kms`, for each credential whose
-/// `key` names one. A credential that does not read is the start's to refuse, by its setting.
+/// `key` names one, each Plane of a kind given as a list with the credential of its entry. A
+/// credential that does not read is the start's to refuse, by its setting.
 fn held_credential_keys(config: &Config) -> Vec<permguard_core::config::KeyCustody> {
     use permguard_core::config::KeyCustody;
     use permguard_core::credential::{Credential, CredentialKey, KeyCustodian};
+    use permguard_core::planes::discovery::PlaneName;
     use permguard_core::planes::settings::{
         AUTHORITY_CREDENTIAL, CONTROL_CREDENTIAL, DATA_CREDENTIAL,
     };
 
-    let planes = [AUTHORITY_CREDENTIAL, CONTROL_CREDENTIAL, DATA_CREDENTIAL]
-        .into_iter()
-        .filter_map(|keys| {
-            Credential::stated(keys, |key| config.setting(key))
-                .ok()
-                .flatten()
-        });
+    let planes = [
+        (PlaneName::AUTHORITY, AUTHORITY_CREDENTIAL),
+        (PlaneName::CONTROL, CONTROL_CREDENTIAL),
+        (PlaneName::DATA, DATA_CREDENTIAL),
+    ]
+    .into_iter()
+    .flat_map(|(plane, keys)| {
+        std::iter::once(config)
+            .chain(config.plane_instances(plane.as_str()))
+            .filter_map(move |one| {
+                Credential::stated(keys, |key| one.setting(key))
+                    .ok()
+                    .flatten()
+            })
+    });
     config
         .credential()
         .cloned()
@@ -467,6 +477,43 @@ pub fn rings(
         }
     }
     Ok(opened)
+}
+
+/// What the credential keys the custody holds make a command reach.
+#[cfg(test)]
+mod credentials {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::config::KeyCustody;
+
+    /// A Plane's credential key the custody holds is found wherever the configuration states it:
+    /// in the one Plane's section, or in an entry of a list.
+    #[test]
+    fn a_held_credential_key_is_found_in_an_entry_of_a_list() {
+        for (case, text, held) in [
+            (
+                "one",
+                "controlPlane: { credential: { cert: a.pem, key: \"kms:pg-credential-a\" } }\n",
+                vec![KeyCustody::Kms],
+            ),
+            (
+                "several",
+                "controlPlane:\n  \
+                   - credential: { cert: a.pem, key: a.key }\n  \
+                   - credential: { cert: b.pem, key: \"pkcs11:credential:b\" }\n\
+                 dataPlane:\n  \
+                   - credential: { cert: c.pem, key: \"kms:pg-credential-c\" }\n",
+                vec![KeyCustody::Pkcs11, KeyCustody::Kms],
+            ),
+        ] {
+            let file = std::env::temp_dir()
+                .join(format!("pg-offline-held-{case}-{}.yml", std::process::id()));
+            std::fs::write(&file, text).expect("the file");
+            let config = crate::volume::config("test", Some(&file)).expect("the configuration");
+            std::fs::remove_file(&file).ok();
+            assert_eq!(super::held_credential_keys(&config), held, "{case}");
+        }
+    }
 }
 
 /// A build without the `kms` feature carries no client to a KMS: a configuration that names that

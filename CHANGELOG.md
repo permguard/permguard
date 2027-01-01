@@ -168,6 +168,10 @@ is cut.
   `dataPlane.events.pull.mode: shared-bounded` with its `max_staleness`: an entry's history was imported once a minute, so a bound below that refused decisions `history_stale`; now the Host imports for all of them every half of the tightest bound.
   `operations.streams.acknowledged_retention`, how long an acknowledged batch is kept, is one for the Host: it applied to every entry and still does.
   A Host whose section is a mapping is not affected.
+- **An offline command reads a `controlPlane` or a `dataPlane` given as a list.**
+  Before, every `permguard` command that takes `--server-config` refused such a configuration, with status `64` and ``reading the `controlPlane` section``, though its server starts with it.
+  Now each entry is read as the server reads it, and an empty list, or a list of a Plane a Host runs one of, is still refused.
+  A credential key of an entry held by a PKCS#11 token or a KMS is found too, by these commands and by the start of a server, when nothing else in the configuration names that custody.
 - **The objectives of a Data Plane given in a list are judged by its own entry.**
   Before, `objectives.mirror_staleness`, `evidence_shipping_lag` and `spool_headroom` were judged against `dataPlane.mirrors.stale_after` and `dataPlane.decisions.log.spool` of the Host's own configuration, which holds none of an entry's.
   Now the start judges them against the entry that alarms last, so `operations.objectives.validation` in discovery can change, and from `production` a start whose entries do not fit their objectives is refused `objectives_inconsistent`.

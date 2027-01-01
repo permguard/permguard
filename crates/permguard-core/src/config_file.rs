@@ -1779,6 +1779,41 @@ impl ConfigFile {
         file
     }
 
+    /// The configuration of each Plane the section `name` runs when it is a list, in its order: one
+    /// per entry, each what `resolve` answers of this file, read at `path`, with the section that
+    /// entry alone. `None` when the section is a mapping or absent, the Plane's configuration then
+    /// being the process's own.
+    ///
+    /// Whoever reads a list reads it here, the start of a server and an offline command of the
+    /// same configuration alike.
+    pub fn each_of_a_list<T>(
+        &self,
+        path: &Path,
+        name: &str,
+        resolve: impl Fn(&Self) -> Result<T>,
+    ) -> Result<Option<Vec<T>>> {
+        let Some(Value::Sequence(entries)) = self.section(name) else {
+            return Ok(None);
+        };
+        if entries.is_empty() {
+            bail!(
+                "in the configuration file {}: `{name}` is an empty list, which runs no Plane: give \
+                 one entry per space, or leave the section out",
+                path.display()
+            );
+        }
+        entries
+            .iter()
+            .enumerate()
+            .map(|(at, entry)| {
+                resolve(&self.with_section(name, entry.clone())).with_context(|| {
+                    format!("in entry {at} of `{name}`, the configuration of one space")
+                })
+            })
+            .collect::<Result<_>>()
+            .map(Some)
+    }
+
     /// Returns the `storage` section, validated: every qualified tuple names all four parts and its
     /// evidence, no tuple is listed twice, and the floors read as sizes and counts.
     /// The `host.authz.public[]` grants, typed and checked: a public grant names registered

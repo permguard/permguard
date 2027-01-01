@@ -40,7 +40,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use permguard_core::identifier::HostId;
 use permguard_core::{
     AuditRecorder, AuditSink, BoxFuture, BuildSettings, Config, ConfigFile, ConfigSection,
@@ -1002,23 +1002,11 @@ impl Composition {
         let mut instances: Vec<Config> = Vec::new();
         if let Some((path, parsed)) = &file {
             for (name, plane) in &self.instanced_sections {
-                let Some(Value::Sequence(entries)) = parsed.section(name) else {
+                let Some(each) =
+                    parsed.each_of_a_list(path, name, |one| layered(Some((path, one))))?
+                else {
                     continue;
                 };
-                if entries.is_empty() {
-                    bail!(
-                        "in the configuration file {}: `{name}` is an empty list, which runs no \
-                         Plane: give one entry per space, or leave the section out",
-                        path.display()
-                    );
-                }
-                let mut each = Vec::new();
-                for (at, entry) in entries.iter().enumerate() {
-                    let one = parsed.with_section(name, entry.clone());
-                    each.push(layered(Some((path, &one))).with_context(|| {
-                        format!("in entry {at} of `{name}`, the configuration of one space")
-                    })?);
-                }
                 instances.extend(each.iter().cloned());
                 config = config.with_plane_instances(plane, each);
             }
