@@ -71,6 +71,7 @@ is cut.
   A part runs its own mutations through `permguard_host::api::PartApi`, which the composition makes for it alone.
   A Control Plane finds where it hands its registrations with `Registration::registration_slot`.
   `EvidenceDrain` and `print_receipt` are in `permguard_runtime::drain`.
+  A Host that writes streams and runs no part that reads them signs no drain receipt: it could not say what its volume still holds.
 - **For Rust callers, a Plane declares the key sets it keeps.**
   `Declaration::keeps_ring` names a ring, `<plane>.<purpose>`, and the custody rule it is opened under; a ring a Plane only signs under is no longer opened.
   A Plane written outside this repository that signs under a ring of its own adds that line, or `Declaration::turns_ring_off` when its configuration turns the ring off, and its signer is then `None`.

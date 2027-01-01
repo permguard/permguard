@@ -3668,6 +3668,12 @@ impl std::fmt::Debug for ArrivalsRelayed {
 /// What shipping a stream's batches to a coordinator needs of the engine (WP-5.4, owner
 /// decision): the shippers drive the task sessions, the engine keeps the subscriptions.
 pub trait StreamShipping: Send + Sync {
+    /// Whether it writes a stream at all: one that only keeps what others ship does not, and owes
+    /// nobody a record.
+    fn writes(&self) -> bool {
+        true
+    }
+
     /// Registers `wake`, called once every append is durable, so a shipper ships what an append
     /// made due without waiting for a pass (iteration 04, `1-architecture/6` Shipping). An engine
     /// that produces nothing calls it never.

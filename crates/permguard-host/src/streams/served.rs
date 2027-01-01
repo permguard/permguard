@@ -191,6 +191,10 @@ impl StreamEngine for Served {
 }
 
 impl StreamShipping for Served {
+    fn writes(&self) -> bool {
+        !self.producers.is_empty()
+    }
+
     fn on_append(&self, wake: Wake) {
         for (_, producer) in &self.producers {
             producer.on_append(Arc::clone(&wake));

@@ -7,7 +7,8 @@
 //! subscription through its last sequence: the signed receipt (`operations::drain`) and the Host's
 //! verification bundle, for the drain controller to check against the identity pin the coordinator
 //! holds. A run still behind, or holding records no required subscription acknowledges, is refused
-//! here, so a receipt is never issued while the volume holds the only copy of a record.
+//! here, so a receipt is never issued while the volume holds the only copy of a record. So is a Host
+//! that writes streams and has nothing that reads them: it would name none, as if it kept none.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
@@ -61,8 +62,15 @@ impl HostApi {
             )
         })?;
         let streams = match self.reads() {
-            None => Vec::new(),
             Some(reads) => drained_streams(reads)?,
+            None if self.shipping().is_some_and(|streams| streams.writes()) => {
+                return Err(
+                    "this Host writes streams and none of its parts reads them: what the volume \
+                     still holds cannot be told, and no receipt is issued"
+                        .to_owned(),
+                );
+            }
+            None => Vec::new(),
         };
         let receipt = DrainReceipt {
             host_id: identity.host_id(),

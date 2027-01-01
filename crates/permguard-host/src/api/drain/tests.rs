@@ -14,6 +14,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use super::*;
 use crate::api::streams::StreamReads;
 use crate::api::testing::{reopen_with, scratch};
+use crate::composition::{RefusedShipping, Shipment, StreamShipping, Subscribed};
 use crate::operations::drain;
 use permguard_host_core::operations::streams::{
     AnchorView, Frontier, GapEntry, ProducerRun, RecordPage, ResourceState, RunSigners, StreamView,
@@ -237,6 +238,74 @@ fn a_directory_named_by_no_producer_issues_no_receipt() {
         .drain_receipt_at(1_800_000_000)
         .expect_err("what it holds cannot be told");
     assert!(refused.contains("`c0ffee/a-host`"), "{refused}");
+}
+
+/// A Host that writes streams, none of them due.
+struct Writing;
+
+impl StreamShipping for Writing {
+    fn due(&self, _: &Subscribed<'_>) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn next(
+        &self,
+        _: &Subscribed<'_>,
+        _: &str,
+        _: u64,
+        _: u64,
+    ) -> Result<Option<Shipment>, String> {
+        Ok(None)
+    }
+    fn answered(
+        &self,
+        _: &Subscribed<'_>,
+        _: &str,
+        _: &Shipment,
+        _: &[u8],
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn deferred(&self, _: &Subscribed<'_>, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn retain(&self, _: &[u8; 16], _: &[String]) -> Result<(), String> {
+        Ok(())
+    }
+    fn refused(&self) -> Result<Vec<RefusedShipping>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// D-045: a Host that writes streams and has nothing that reads them cannot say what its volume
+/// still holds, and signs no receipt. One that writes none, whether it keeps streams others ship or
+/// keeps none at all, signs the receipt that names none.
+#[test]
+fn streams_written_and_read_by_nobody_issue_no_receipt() {
+    let unread = |tag: &str, shipping: Option<Arc<dyn StreamShipping>>| {
+        let (mut api, _, volume) = reopen_with(
+            &scratch(tag),
+            vec![HOST_OPERATIONS],
+            Arc::new(crate::api::testing::Recording::default()),
+        );
+        std::mem::forget(volume);
+        if let Some(shipping) = shipping {
+            api = api.with_shipping(shipping);
+        }
+        let api = api.with_volume(VOLUME, 3);
+        (pin(&api), api.drain_receipt_at(1_800_000_000))
+    };
+
+    let (_, answered) = unread("drain-unread", Some(Arc::new(Writing)));
+    let refused = answered.expect_err("nothing reads them");
+    assert!(refused.contains("no receipt is issued"), "{refused}");
+
+    let keeps_others = Some(Arc::new(crate::streams::Served::default()) as Arc<dyn StreamShipping>);
+    for (tag, shipping) in [("drain-keeps", keeps_others), ("drain-none", None)] {
+        let (pin, answered) = unread(tag, shipping);
+        let (receipt, manifest, items) = bytes(&answered.expect("nothing is owed"));
+        let verified = drain::verify(&receipt, &manifest, &items, &pin).expect("verifies");
+        assert!(verified.streams.is_empty(), "{tag}");
+    }
 }
 
 #[test]
