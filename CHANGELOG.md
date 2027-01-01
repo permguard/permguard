@@ -199,6 +199,7 @@ is cut.
   A deployment whose database serves no TLS ran in the clear under that setting, and no longer starts until the database serves it.
 - **An embedded Data Plane reports no address of its own.**
   Before, an address its file named, over TLS, was reported to the Inventory Plane as where the Plane is reached, though an embedded Host binds no listener.
+  A `public_url` stated in the Plane's section, where the application itself serves it, is reported as before, and now without an address beside it too; the Host's own `peer` follows the same rule.
 - **The objectives of a Data Plane given in a list are judged by its own entry.**
   Before, `objectives.mirror_staleness`, `evidence_shipping_lag` and `spool_headroom` were judged against `dataPlane.mirrors.stale_after` and `dataPlane.decisions.log.spool` of the Host's own configuration, which holds none of an entry's.
   Now the start judges them against the entry that alarms last, so `operations.objectives.validation` in discovery can change, and from `production` a start whose entries do not fit their objectives is refused `objectives_inconsistent`.

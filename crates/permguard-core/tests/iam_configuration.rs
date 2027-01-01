@@ -330,6 +330,19 @@ fn the_peer_api_binds_a_host_and_port_and_is_reached_over_https() {
         Some("https://0.0.0.0:5445"),
         "the listener's address unless stated"
     );
+    // An embedded Host binds no listener: what it states is published, the application serving the
+    // Peer API there, and an address is not.
+    assert_eq!(config.embedded().peer_public_url(), None);
+    for stated in ["", "  addr: 0.0.0.0:5445\n"] {
+        let config = read(&format!(
+            "peer:\n{stated}  public_url: https://h.acme.internal:5445/\n"
+        ));
+        assert_eq!(
+            config.embedded().peer_public_url().as_deref(),
+            Some("https://h.acme.internal:5445"),
+            "{stated}"
+        );
+    }
     let said = refused("peer:\n  addr: \"5445\"\n", &[]);
     assert!(said.contains("PERMGUARD_PEER_ADDR"), "{said}");
     let said = refused(

@@ -3736,15 +3736,18 @@ impl Config {
     }
 
     /// Where the Peer API is reached from outside: the public URL, else `https://` and the
-    /// bound address; `None` without a Peer API.
+    /// bound address; `None` without a Peer API. An embedded Host binds none: what it states is
+    /// where the application serves it, and its address is not.
     pub fn peer_public_url(&self) -> Option<String> {
+        let stated = self
+            .peer_public_url
+            .as_deref()
+            .map(|url| url.trim_end_matches('/').to_owned());
+        if self.is_embedded() {
+            return stated;
+        }
         let addr = self.peer_addr()?;
-        Some(
-            self.peer_public_url
-                .as_deref()
-                .map(|url| url.trim_end_matches('/').to_owned())
-                .unwrap_or_else(|| format!("https://{addr}")),
-        )
+        Some(stated.unwrap_or_else(|| format!("https://{addr}")))
     }
 
     /// How often a Plane reads the status lists and the keys. Never zero.

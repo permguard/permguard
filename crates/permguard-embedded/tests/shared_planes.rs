@@ -197,21 +197,30 @@ async fn test_an_embedded_host_with_their_sections_composes_and_serves_the_audit
 }
 
 /// The configuration an embedding reads holds the Planes it composes, each with the settings its
-/// credential is stated under, so a key a token or a KMS holds is found whichever Plane it is of;
-/// and it publishes none of them, whatever address a section names: no listener is bound.
+/// credential is stated under, so a key a token or a KMS holds is found whichever Plane it is of.
+/// No listener is bound, so an address publishes nothing; a `public_url` does, the application
+/// that serves the Plane there having said so, and the Host's own follows the same rule.
 #[test]
-fn test_an_embedded_configuration_holds_the_planes_composed_and_publishes_none() {
+fn test_an_embedded_configuration_holds_the_planes_composed_and_publishes_what_is_stated() {
     use permguard_core::planes::discovery::{discovered_planes, grpc_planes};
     use permguard_core::planes::settings::PlaneSettingKeys;
 
     let (file, _volume) = fixture("registered");
     let text = std::fs::read_to_string(&file).expect("the configuration");
-    let listening = text.replace(
-        "auditPlane:\n",
-        "auditPlane:\n  public:\n    http:\n      addr: 127.0.0.1:1\n    grpc:\n      addr: 127.0.0.1:1\n",
-    );
-    assert_ne!(listening, text, "the section names an address");
-    std::fs::write(&file, listening).expect("the configuration rewritten");
+    let listening = text
+        .replace(
+            "auditPlane:\n",
+            "auditPlane:\n  public:\n    http:\n      addr: 127.0.0.1:1\n    grpc:\n      \
+             addr: 127.0.0.1:1\n",
+        )
+        .replace(
+            "inventoryPlane:\n",
+            "inventoryPlane:\n  public:\n    http:\n      public_url: \
+             https://inventory.acme.com/\n    grpc:\n      public_url: \
+             https://inventory.acme.com:10444\n",
+        );
+    std::fs::write(&file, format!("{listening}peer:\n  addr: 127.0.0.1:1\n"))
+        .expect("the configuration rewritten");
     let (embedded, _started) = Embedded::builder(
         ProductIdentity::new("an-application", "An Application", "", "", ""),
         BuildSettings::new("9.9.9", "2026", "Test Holder"),
@@ -235,8 +244,22 @@ fn test_an_embedded_configuration_holds_the_planes_composed_and_publishes_none()
             ("inventory", Some(PlaneSettingKeys::INVENTORY.credential())),
         ]
     );
-    assert!(discovered_planes(&config).is_empty());
-    assert!(grpc_planes(&config).is_empty());
+    let published: Vec<_> = discovered_planes(&config)
+        .into_iter()
+        .map(|plane| (plane.id, plane.http_base))
+        .collect();
+    assert_eq!(
+        published,
+        [("inventory-plane", "https://inventory.acme.com".to_owned())]
+    );
+    assert_eq!(
+        grpc_planes(&config),
+        [(
+            "inventory-plane",
+            "https://inventory.acme.com:10444".to_owned()
+        )]
+    );
+    assert_eq!(config.peer_public_url(), None);
 }
 
 /// D-889 (Audit Plane: "Every Host ships"; Key registration): an embedded Host whose platform

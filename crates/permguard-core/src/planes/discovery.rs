@@ -162,12 +162,14 @@ pub fn discovered_planes(config: &Config) -> Vec<DiscoveredPlane> {
         .collect()
 }
 
-/// Where the HTTP listener of `plane`, configured by `config`, is reached: what it was told to
-/// advertise, else its scheme and the address it binds; `None` without an HTTP listener, which an
-/// embedded process has none of, whatever address its file names.
+/// Where the HTTP surface of `plane`, configured by `config`, is reached: what it was told to
+/// advertise, else its scheme and the address it binds; `None` without an HTTP listener. An
+/// embedded process binds none, whatever address its file names: what it was told to advertise is
+/// where the application serves the plane, and nothing else of it is published.
 pub fn advertised(config: &Config, plane: &PlaneDescriptor) -> Option<String> {
+    let stated = public_url(config, plane);
     if config.is_embedded() {
-        return None;
+        return stated;
     }
     let addresses = plane.addresses();
     let Ok(Some(addr)) = addresses.http().resolve(config) else {
@@ -177,7 +179,7 @@ pub fn advertised(config: &Config, plane: &PlaneDescriptor) -> Option<String> {
         Ok(Some(_)) => "https",
         _ => "http",
     };
-    Some(public_url(config, plane).unwrap_or_else(|| format!("{scheme}://{addr}")))
+    Some(stated.unwrap_or_else(|| format!("{scheme}://{addr}")))
 }
 
 /// The planes this process serves over gRPC, with or without HTTP beside it: enabled, a gRPC
@@ -185,14 +187,17 @@ pub fn advertised(config: &Config, plane: &PlaneDescriptor) -> Option<String> {
 /// as a client that speaks HTTP alone finds every plane's document).
 ///
 /// The endpoint's scheme follows its own TLS settings, like every published address here. An
-/// embedded process binds no listener, so it has none.
+/// embedded process binds no listener: what its gRPC was told to advertise is published, and no
+/// address.
 pub fn grpc_planes(config: &Config) -> Vec<(&'static str, String)> {
     let mut planes = Vec::new();
-    if config.is_embedded() {
-        return planes;
-    }
     for (plane, config) in served(config) {
         let addresses = plane.addresses();
+        let stated = stated(config, addresses.grpc_public_url_setting());
+        if config.is_embedded() {
+            planes.extend(stated.map(|url| (plane.id().public_name(), url)));
+            continue;
+        }
         let Ok(Some(addr)) = addresses.grpc().resolve(config) else {
             continue;
         };
@@ -204,13 +209,7 @@ pub fn grpc_planes(config: &Config) -> Vec<(&'static str, String)> {
         // it was told to advertise; else, sharing the HTTP listener's address, what that listener
         // advertises, the same port behind the same name; else where it binds.
         let shared = matches!(addresses.http().resolve(config), Ok(Some(http)) if http == addr);
-        let advertised = addresses
-            .grpc_public_url_setting()
-            .and_then(|setting| config.setting(setting))
-            .map(str::trim)
-            .filter(|url| !url.is_empty())
-            .map(|url| url.trim_end_matches('/').to_owned())
-            .or_else(|| shared.then(|| public_url(config, plane)).flatten());
+        let advertised = stated.or_else(|| shared.then(|| public_url(config, plane)).flatten());
 
         planes.push((
             plane.id().public_name(),
@@ -241,9 +240,12 @@ fn served(config: &Config) -> Vec<(&PlaneDescriptor, &Config)> {
 /// A trailing slash is trimmed: every caller of this appends a path, and `…//catalog/v1/zones` is not the
 /// address anybody meant.
 pub fn public_url(config: &Config, plane: &PlaneDescriptor) -> Option<String> {
-    plane
-        .addresses()
-        .http_public_url_setting()
+    stated(config, plane.addresses().http_public_url_setting())
+}
+
+/// The address `setting` states, its trailing slash trimmed; `None` when it states none.
+fn stated(config: &Config, setting: Option<&'static str>) -> Option<String> {
+    setting
         .and_then(|setting| config.setting(setting))
         .map(str::trim)
         .filter(|url| !url.is_empty())

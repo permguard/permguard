@@ -1334,10 +1334,10 @@ mod registered_planes_tests {
         assert!(names.contains(&"edge-grpc"), "{names:?}");
     }
 
-    /// An embedded process binds no listener, whatever address its file names: nothing of it is
-    /// published or reported as reached there.
+    /// An embedded process binds no listener, whatever address its file names: no address of it is
+    /// published or reported as reached there, and what it states it is reached at is.
     #[test]
-    fn an_embedded_process_publishes_no_plane() {
+    fn an_embedded_process_publishes_what_it_states_and_no_address() {
         let config = document_tests::config_with(&[(SETTING_DATA_HTTP_ADDR, "127.0.0.1:7443")])
             .with_planes([edge(), data()])
             .embedded();
@@ -1348,6 +1348,34 @@ mod registered_planes_tests {
             assert_eq!(
                 permguard_core::planes::discovery::advertised(&config, plane),
                 None
+            );
+        }
+
+        // Without an address too: the application's own is not the Plane's to know.
+        for address in [None, Some((SETTING_DATA_HTTP_ADDR, "127.0.0.1:7443"))] {
+            let stated = [
+                (
+                    PlaneSettingKeys::DATA.http().public_url.expect("a key"),
+                    "https://data.acme.com/",
+                ),
+                (
+                    PlaneSettingKeys::DATA.grpc().public_url.expect("a key"),
+                    "https://data.acme.com:7444",
+                ),
+            ];
+            let settings: Vec<_> = stated.into_iter().chain(address).collect();
+            let config = document_tests::config_with(&settings)
+                .with_planes([edge(), data()])
+                .embedded();
+            assert_eq!(
+                plane_http_base(&config, PlaneName::DATA).as_deref(),
+                Some("https://data.acme.com"),
+                "{address:?}"
+            );
+            assert_eq!(
+                grpc_planes(&config),
+                [("data-plane", "https://data.acme.com:7444".to_owned())],
+                "{address:?}"
             );
         }
     }
