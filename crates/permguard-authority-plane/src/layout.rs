@@ -34,8 +34,11 @@
 //! | anything without the manifest            | refused, [`REFUSED`]                       |
 //! | on PostgreSQL, `0001` of another release | refused by `permguard-database`, `Changed` |
 //!
-//! The refusal says to recreate the store and names nothing it found there: nothing converts such
-//! a store, and nothing reads it as a fallback. Version 3 records, among the lists, each
+//! The refusal names what it found in no word, and says what to do: nothing converts such a store,
+//! and nothing reads it as a fallback. On a volume, which may hold the ledgers of a Control Plane
+//! beside it, the Authority Plane's space alone is removed, `permguard host spaces remove`, and the
+//! next start lays its store out; on `postgresql-s3`, whose layout is one for the whole database,
+//! the start is on a new one. Version 3 records, among the lists, each
 //! certificate given a token until it ends, which a CRL read later denies the key of. A store of
 //! version 2 holds none, so served it would deny nothing of what it gave before, in silence; one
 //! of version 1 is under the tenants `administration` and `application`. Both are of another
@@ -73,11 +76,14 @@ pub mod tables {
     pub const TOKENS: &str = "permguard_authority_tokens";
 }
 
-/// What the start answers a store another release laid out (SEC-055): it says to recreate the
-/// store, and names no directory or table of it.
+/// What the start answers a store another release laid out (SEC-055): it says what to do, never to
+/// empty what the Host's other Planes hold, and names no directory or table of the store.
 pub const REFUSED: &str = "the Authority Plane's store was laid out by another release, and this \
-                           build never reads or converts it: recreate the store, empty, and start \
-                           again";
+                           build never reads or converts it: on a volume, with the server stopped, \
+                           remove the Authority Plane's space alone, `permguard host spaces remove \
+                           --space <plane_id>`, and start again, and never empty the volume, which \
+                           holds what the Host's other Planes keep; on `postgresql-s3`, start on a \
+                           new store";
 
 /// Why the Authority Plane does not serve its store.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,7 +188,8 @@ mod tests {
     }
 
     /// SEC-055: a store of v0.4.0, its state below the space's `data/` and no manifest, is refused
-    /// and left as it was; the refusal says to recreate it and names nothing it found.
+    /// and left as it was; the refusal names the removal of the Authority Plane's space alone, for
+    /// the volume may hold ledgers, and nothing it found.
     #[test]
     fn sec_055_a_volume_of_another_release_is_refused() {
         let (root, volume) = volume("before");
@@ -195,7 +202,9 @@ mod tests {
         assert_eq!(refused, Unserved::Refused);
         let said = refused.to_string();
         assert_eq!(said, REFUSED);
-        assert!(said.contains("recreate the store"), "{said}");
+        assert!(said.contains("permguard host spaces remove"), "{said}");
+        assert!(said.contains("never empty the volume"), "{said}");
+        assert!(!said.contains("recreate"), "{said}");
         for found in ["rights", "accounts", "tenants", "journal", "data"] {
             assert!(!said.contains(found), "{found}: {said}");
         }

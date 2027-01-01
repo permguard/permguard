@@ -250,7 +250,7 @@ fn start(dir: &std::path::Path) -> (Child, String) {
 
 /// SEC-055: the first start lays the store out at version 3, the manifest first; a volume of
 /// another release, its Authority Plane's state there and no manifest, is refused at start with
-/// the refusal that says to recreate the store, and nothing of it is read or changed.
+/// the refusal that says what to do, and nothing of it is read or changed.
 #[test]
 fn sec_055_a_volume_of_another_release_is_refused_at_start() {
     let dir =
@@ -267,7 +267,7 @@ fn sec_055_a_volume_of_another_release_is_refused_at_start() {
     assert!(seen.contains("server.started"), "{seen}");
     let manifest = dir.join("host/layout/authority/MANIFEST");
     assert!(manifest.is_file(), "the first start lays the store out");
-    // A store at version 1 is served again, its manifest a layout the build reads.
+    // A store at version 3 is served again, its manifest a layout the build reads.
     let (_, child, again) = booted(&dir, || {
         let (port, host_port) = (free_port(), free_port());
         configure(&dir, port, host_port);

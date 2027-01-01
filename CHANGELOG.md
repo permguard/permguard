@@ -300,7 +300,10 @@ is cut.
   A source records at most 100 000 certificates not ended; past that, a certificate not recorded yet is refused `rate_limited`, `429`, until records end, and the log says `authority.certificates_saturated` with the source.
 - **The Authority Plane's store is laid out at version 3, and one of version 2 is refused at start.**
   A store of version 2 records no certificate, so it would deny none of their keys, in silence.
-  The refusal says to recreate the store; recreate it empty, its first start lays it out.
+  On a volume, keep the volume: with the server stopped, remove the Authority Plane's space alone with this release's `permguard host spaces remove --space <plane_id>`, and start again.
+  The Host's identity, the ledgers, the memberships and the evidence stay; the first start lays the Authority Plane's store out, empty.
+  Before the upgrade, export the Identity Sources and the identities from 0.4.4 and keep what its `GET /authority/v1/revocations` lists; after it, apply the first two and revoke those Hosts again.
+  On `postgresql-s3`, start on a new database and a new bucket prefix.
 - **A CRL denies the key of a certificate that got a token, though every token of it has ended.**
   Before, only a live token's key was denied, so a key revoked an hour after its last token got a new one with a new certificate.
   A CRL counts for the certificates of the CA that signed it, which is its public key: a CA of the same name is another, and one renewed with its key is the same, whichever source of the tenant holds either.

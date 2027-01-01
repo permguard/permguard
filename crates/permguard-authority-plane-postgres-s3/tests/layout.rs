@@ -6,8 +6,8 @@
 //! database whose `0001` another release set up is refused when the backend opens, by the checksum
 //! `permguard-database` keeps (`Changed`); the bucket's manifest is read before anything of the
 //! store, written first into a store that holds nothing, and a store holding anything without it,
-//! or at another version, is refused. Every refusal says to recreate the store and names nothing it
-//! found there.
+//! or at another version, is refused. Every refusal says what to do and names nothing it found
+//! there.
 //!
 //! The tests need both servers, as `permguard_host_postgres::testing` and `permguard_s3::testing`
 //! say, and are skipped without them.
@@ -72,10 +72,13 @@ fn state_of_before(connected: &Connected) {
     .expect("a change of before");
 }
 
-/// The refusal says to recreate the store and names no table, prefix or object it found.
-fn says_to_recreate(said: &str) {
+/// The refusal says what is done on each backend and names no table, prefix or object it found.
+fn says_the_way_out(said: &str) {
     assert_eq!(said, REFUSED);
-    assert!(said.contains("recreate the store"), "{said}");
+    assert!(
+        said.contains("on `postgresql-s3`, start on a new store"),
+        "{said}"
+    );
     for found in [
         "permguard_",
         "MANIFEST",
@@ -184,14 +187,14 @@ fn sec_055_a_bucket_of_another_layout_is_refused_and_s3() {
     state_of_before(&connected);
     let refused = serve_layout(&connected, SPACE, NOW).expect_err("refused");
     assert_eq!(refused, Unserved::Refused);
-    says_to_recreate(&refused.to_string());
+    says_the_way_out(&refused.to_string());
     let stores = backend
         .handle::<AuthorityStores>()
         .expect("the Authority Plane's stores");
     let Err(refused) = (stores.space)(SPACE) else {
         panic!("a store of another layout is opened");
     };
-    says_to_recreate(&refused.to_string());
+    says_the_way_out(&refused.to_string());
     assert_eq!(manifest(&connected), None, "no manifest is written over it");
 
     for version in [2, layout::VERSION + 1] {
