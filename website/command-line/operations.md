@@ -303,7 +303,8 @@ A connection in the clear is accepted only under `development_mode`, and only to
 | `storage.s3.ca`                   | `PERMGUARD_STORAGE_S3_CA`                   | the roots the object store's certificate is verified against                         |
 | `storage.s3.encryption`           | `PERMGUARD_STORAGE_S3_ENCRYPTION`           | `managed`, with the bucket's keys; `kms:<key>`; `none` only under `development_mode` |
 
-A start checks the tables of the Host and of the Planes the server can serve.
+A start checks the tables of the Host and of the Planes the server runs, and of no other its binary carries.
+Those are the Planes `runtime.planes` names, every one the binary carries when it is left out; an Authority, Audit or Inventory Plane given no listener is dormant, and has no tables.
 Under the `development` profile it creates and upgrades them, one instance at a time; under any other it refuses tables behind the build, and an operator brings them up to date with `permguard database migrate`.
 A database whose tables are newer than the server refuses the start and is not changed.
 

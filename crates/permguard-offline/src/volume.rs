@@ -27,8 +27,8 @@ use permguard_host_core::storage::volume::Volume;
 /// sections two things are read: each Plane's credential, the space's own credential an offline
 /// command reads, as the Authority Plane's namespace at `authority bootstrap`, a key the custody
 /// holds; and what says which Planes the server serves, `runtime.planes` and whether a Plane that
-/// is dormant without a listener has one. The rest is left unread. With no `file` it is the environment over the defaults, the
-/// `development` custody's plaintext files included.
+/// is dormant without a listener has one. The rest is left unread. With no `file` it is the
+/// environment over the defaults, the `development` custody's plaintext files included.
 pub fn config(version: &'static str, file: Option<&Path>) -> Result<Config> {
     let settings = match file {
         Some(path) => {

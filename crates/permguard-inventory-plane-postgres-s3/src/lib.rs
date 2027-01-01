@@ -19,6 +19,8 @@ use permguard_inventory_plane::plane::InventoryStores;
 pub const PLANE: Owner = Owner {
     of: OwnerOf::Plane {
         kind: Some(Kind::InventoryPlane),
+        dormant: permguard_inventory_plane::plane::dormant,
+        needs: &[],
     },
     schema: permguard_inventory_plane::database::SCHEMA,
     stores,

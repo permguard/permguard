@@ -53,8 +53,6 @@ pub fn module() -> Box<dyn PlaneModule> {
     Box::new(AuditPlaneModule::default())
 }
 
-/// Whether the Audit Plane has a listener of its own: without one it is dormant, as every Plane
-/// given no address is.
 /// The Audit Plane's store pool, one per process whichever transport asks
 /// ([`permguard_host::blocking::store`]).
 fn store_pool(context: &PlaneContext<'_>) -> permguard_host::blocking::Blocking {
@@ -63,13 +61,6 @@ fn store_pool(context: &PlaneContext<'_>) -> permguard_host::blocking::Blocking 
         context.config(),
         context.metrics(),
     )
-}
-
-fn listening(config: &permguard_core::Config) -> bool {
-    plane_http_base(config, PlaneName::AUDIT).is_some()
-        || config
-            .setting(PlaneSettingKeys::AUDIT.grpc().addr)
-            .is_some_and(|address| !address.trim().is_empty())
 }
 
 /// What the discovery document says after `plane` and `state`: the identifier the Plane's
@@ -177,7 +168,7 @@ impl PlaneModule for AuditPlaneModule {
     }
 
     fn dormant(&self, config: &permguard_core::Config) -> bool {
-        !listening(config)
+        permguard_audit_plane::plane::dormant(config)
     }
 
     /// Its documents, over both transports, and its gRPC health, which answer nobody in
@@ -216,7 +207,7 @@ impl PlaneModule for AuditPlaneModule {
     }
 
     fn startup_check(&self, config: &permguard_core::Config) -> anyhow::Result<()> {
-        if !listening(config) {
+        if permguard_audit_plane::plane::dormant(config) {
             return Ok(());
         }
         if config.platform().is_none() {

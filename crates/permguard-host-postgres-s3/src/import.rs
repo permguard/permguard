@@ -118,7 +118,10 @@ pub fn volume(import: &Import<'_>, planes: &[Owner]) -> Result<Imported> {
 fn left(volume: &Volume, plane: &Owner) -> Result<Vec<PlaneId>> {
     use permguard_host::spaces::SpaceStore as _;
 
-    let OwnerOf::Plane { kind: Some(kind) } = plane.of else {
+    let OwnerOf::Plane { kind, .. } = plane.of else {
+        return Ok(Vec::new());
+    };
+    let Some(kind) = kind else {
         let kept = permguard_host::composition::spaceless_data(volume.root(), plane.schema.scope);
         return Ok(kept.exists().then_some(PlaneId::HOST).into_iter().collect());
     };
@@ -685,7 +688,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
         let plane = |scope| Owner {
-            of: OwnerOf::Plane { kind: None },
+            of: OwnerOf::Plane {
+                kind: None,
+                dormant: crate::never_dormant,
+                needs: &[],
+            },
             schema: permguard_database::Schema {
                 scope,
                 name: "",

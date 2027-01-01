@@ -6,9 +6,11 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
+use permguard_core::Config;
 use permguard_core::identifier::Kind;
+use permguard_core::planes::discovery::plane_enabled;
 use permguard_database::schema::Schema;
 use permguard_host::backend::Outage;
 
@@ -36,14 +38,26 @@ pub struct Owner {
     pub unpaused: Unpaused,
 }
 
-/// Whose an owner's tables are.
+/// Whose an owner's tables are, which says when a configuration serves them ([`served`]).
 #[derive(Debug, Clone, Copy)]
 pub enum OwnerOf {
     /// A Plane's. Its scope is the Plane's id.
     Plane {
         /// The kind of the spaces it keeps; `None` for a Plane that runs in no space.
         kind: Option<Kind>,
+        /// Whether the Plane, though selected, has nothing to serve under a configuration: what its
+        /// module answers at the start, so the two never disagree.
+        dormant: fn(&Config) -> bool,
+        /// The scopes of the capabilities it is served with.
+        needs: &'static [&'static str],
     },
+    /// A capability's, which the Planes that need it share.
+    Capability,
+}
+
+/// The `dormant` of a Plane that serves whenever it is selected.
+pub fn never_dormant(_: &Config) -> bool {
+    false
 }
 
 /// The tables a writer writes while a backup's barrier holds every mutation: what a snapshot
@@ -65,10 +79,197 @@ impl Unpaused {
     };
 }
 
+/// The owners of what `config` serves, of the `owners` a build links, in their order: a Plane's
+/// when `runtime.planes` selects it and it is not dormant, a capability's when a Plane served needs
+/// it. No other's tables are made, read or migrated.
+///
+/// Refused when a Plane served needs a capability the build does not link: its stores would be
+/// missing, and nothing would say so.
+pub fn served(config: &Config, owners: &[Owner]) -> Result<Vec<Owner>> {
+    let mut needed: Vec<&str> = Vec::new();
+    for owner in owners {
+        let OwnerOf::Plane { needs, .. } = owner.of else {
+            continue;
+        };
+        if !owner.plane_served(config) {
+            continue;
+        }
+        for need in needs {
+            let linked = owners.iter().any(|owner| {
+                matches!(owner.of, OwnerOf::Capability) && owner.schema.scope == *need
+            });
+            if !linked {
+                bail!(
+                    "the Plane `{}` keeps its state with `{need}`, and this build links no store \
+                     of it",
+                    owner.schema.scope
+                );
+            }
+            needed.push(need);
+        }
+    }
+
+    Ok(owners
+        .iter()
+        .filter(|owner| match owner.of {
+            OwnerOf::Plane { .. } => owner.plane_served(config),
+            OwnerOf::Capability => needed.contains(&owner.schema.scope),
+        })
+        .copied()
+        .collect())
+}
+
+impl Owner {
+    /// Whether it is a Plane's that `config` serves.
+    fn plane_served(&self, config: &Config) -> bool {
+        match self.of {
+            OwnerOf::Plane { dormant, .. } => {
+                plane_enabled(config, self.schema.scope) && !dormant(config)
+            }
+            OwnerOf::Capability => false,
+        }
+    }
+}
+
 /// The schemas of the Host and of `owners`, the Host first and each owner in its order (`1-architecture/8` The schema, by owner): what a start checks, and what
 /// `permguard database` reports and brings to this build's.
 pub fn schemas(owners: &[Owner]) -> Vec<Schema> {
     std::iter::once(permguard_host_postgres::SCHEMA)
         .chain(owners.iter().map(|owner| owner.schema))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::config::{BuildSettings, Layers, SETTING_RUNTIME_PLANES};
+
+    use super::*;
+
+    const ADDRESS: &str = "PERMGUARD_TEST_ADDR";
+
+    fn owner(scope: &'static str, of: OwnerOf) -> Owner {
+        Owner {
+            of,
+            schema: Schema {
+                scope,
+                name: "",
+                migrations: &[],
+            },
+            stores: |_, _| Vec::new(),
+            import: None,
+            unpaused: Unpaused::NONE,
+        }
+    }
+
+    fn plane(scope: &'static str, needs: &'static [&'static str]) -> Owner {
+        owner(
+            scope,
+            OwnerOf::Plane {
+                kind: None,
+                dormant: never_dormant,
+                needs,
+            },
+        )
+    }
+
+    /// `control` needs both capabilities, `audit` one, `authority` none and sleeps without an
+    /// address.
+    fn linked() -> Vec<Owner> {
+        vec![
+            owner("memberships", OwnerOf::Capability),
+            owner("streams", OwnerOf::Capability),
+            owner(
+                "authority",
+                OwnerOf::Plane {
+                    kind: None,
+                    dormant: |config| config.setting(ADDRESS).is_none(),
+                    needs: &[],
+                },
+            ),
+            plane("control", &["memberships", "streams"]),
+            plane("audit", &["streams"]),
+        ]
+    }
+
+    fn config(settings: &[(&str, &str)]) -> Config {
+        Config::from_layers(
+            BuildSettings::new("9.9.9", "2026", "Test"),
+            [SETTING_RUNTIME_PLANES, ADDRESS],
+            Layers::new().with_file(
+                settings
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                    .collect::<Vec<_>>(),
+            ),
+        )
+        .expect("the settings read")
+    }
+
+    fn scopes(settings: &[(&str, &str)]) -> Vec<&'static str> {
+        served(&config(settings), &linked())
+            .expect("served")
+            .iter()
+            .map(|owner| owner.schema.scope)
+            .collect()
+    }
+
+    /// The tables are those of the Planes selected and of the capabilities they need, in the order
+    /// the build links them, a capability two Planes need once.
+    #[test]
+    fn what_is_served_is_the_planes_selected_and_what_they_need() {
+        let planes = |names| (SETTING_RUNTIME_PLANES, names);
+        assert_eq!(scopes(&[planes("audit")]), ["streams", "audit"]);
+        assert_eq!(
+            scopes(&[planes("audit, control")]),
+            ["memberships", "streams", "control", "audit"]
+        );
+        assert_eq!(scopes(&[planes("data")]), [] as [&str; 0]);
+        assert_eq!(
+            scopes(&[]),
+            ["memberships", "streams", "control", "audit"],
+            "every Plane of the binary that is not dormant"
+        );
+    }
+
+    /// A Plane selected and given nothing to serve has no table: its module would not open.
+    #[test]
+    fn a_dormant_plane_is_not_served() {
+        let authority = (SETTING_RUNTIME_PLANES, "authority");
+        assert_eq!(scopes(&[authority]), [] as [&str; 0]);
+        assert_eq!(
+            scopes(&[authority, (ADDRESS, "127.0.0.1:8443")]),
+            ["authority"]
+        );
+    }
+
+    /// A Plane whose capability is not linked stops the start, which names both; one that is not
+    /// served asks for nothing.
+    #[test]
+    fn a_capability_a_plane_needs_is_linked_or_the_start_is_refused() {
+        let linked = [
+            owner("memberships", OwnerOf::Capability),
+            plane("control", &["memberships", "streams"]),
+            plane("inventory", &[]),
+        ];
+        let refused = served(&config(&[(SETTING_RUNTIME_PLANES, "control")]), &linked)
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(
+            refused.contains("`control`") && refused.contains("`streams`"),
+            "{refused}"
+        );
+        // A Plane of that name is not the capability.
+        let named_alike = [plane("control", &["streams"]), plane("streams", &[])];
+        assert!(
+            served(
+                &config(&[(SETTING_RUNTIME_PLANES, "control")]),
+                &named_alike
+            )
+            .is_err()
+        );
+        served(&config(&[(SETTING_RUNTIME_PLANES, "inventory")]), &linked).expect("served");
+    }
 }

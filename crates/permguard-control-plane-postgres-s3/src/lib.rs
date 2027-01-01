@@ -25,7 +25,7 @@ use permguard_control_plane::plane::{SharedEvidence, SharedZoneStores, ZoneStore
 use permguard_core::identifier::{Kind, Tenant, ZoneId};
 use permguard_host::backend::Outage;
 use permguard_host_core::ids::PlaneId;
-use permguard_host_postgres_s3::{Connected, Handle, Owner, OwnerOf, Unpaused};
+use permguard_host_postgres_s3::{Connected, Handle, Owner, OwnerOf, Unpaused, never_dormant};
 
 pub use archives::PostgresArchives;
 pub use fences::PostgresFences;
@@ -35,6 +35,8 @@ pub use ledgers::PostgresLedgers;
 pub const PLANE: Owner = Owner {
     of: OwnerOf::Plane {
         kind: Some(Kind::ControlPlane),
+        dormant: never_dormant,
+        needs: &[],
     },
     schema: permguard_control_plane::database::SCHEMA,
     stores,

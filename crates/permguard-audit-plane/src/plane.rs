@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use permguard_core::authz::{Actor, Principal, Resource};
 use permguard_core::codes;
 use permguard_core::identifier::{HostId, Kind, PermguardId};
+use permguard_core::planes::discovery::{PlaneName, plane_http_base};
+use permguard_core::planes::settings::PlaneSettingKeys;
 use permguard_core::{AccessDenial, Config, ErrorClass, PlaneContext, Refusal};
 use permguard_host::audit::ship::{Ack, Batch, Heartbeat, HeartbeatAck};
 use permguard_host::authz::Authorization;
@@ -982,6 +984,20 @@ impl Composition {
     pub fn plane(&self, context: &PlaneContext<'_>) -> Option<Arc<AuditPlane>> {
         self.plane.get_or_init(|| compose(context)).clone()
     }
+}
+
+/// Whether the Audit Plane has a listener of its own: without one it is dormant, as every Plane
+/// given no address is.
+fn listening(config: &Config) -> bool {
+    plane_http_base(config, PlaneName::AUDIT).is_some()
+        || config
+            .setting(PlaneSettingKeys::AUDIT.grpc().addr)
+            .is_some_and(|address| !address.trim().is_empty())
+}
+
+/// Whether the Audit Plane, though selected, has nothing to serve under `config`.
+pub fn dormant(config: &Config) -> bool {
+    !listening(config)
 }
 
 /// What the Audit Plane declares to the Host, wherever it is composed: the Host's holds, which

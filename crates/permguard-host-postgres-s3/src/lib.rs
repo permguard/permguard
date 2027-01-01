@@ -49,7 +49,7 @@ use permguard_host::backend::Shared;
 pub use connection::{Connected, connect, database, mode};
 /// The checks of the tables' versions, which refuse a database an earlier release set up.
 pub use permguard_host_postgres::database as tables;
-pub use plane::{Handle, Owner, OwnerOf, Unpaused, schemas};
+pub use plane::{Handle, Owner, OwnerOf, Unpaused, never_dormant, schemas, served};
 pub use prefix::{DEPLOYMENT_MARKER, claim_home, claim_prefix};
 pub use stores::{audit, shared, trails};
 
@@ -60,11 +60,15 @@ pub fn open(config: &Config, secrets: Option<&dyn SecretStore>) -> Result<Shared
 }
 
 /// What a binary linking `owners` registers as its shared backend: the backend `config` names,
-/// opened, with every store of the Host over it and those each of `owners` adds.
+/// opened, with every store of the Host over it and those each of `owners` the configuration serves
+/// adds ([`served`]).
 pub fn open_with(
     owners: &'static [Owner],
 ) -> impl Fn(&Config, Option<&dyn SecretStore>) -> Result<Shared> + Send + Sync + 'static {
-    move |config, secrets| shared(&connect(config, secrets, owners)?, owners)
+    move |config, secrets| {
+        let served = served(config, owners)?;
+        shared(&connect(config, secrets, &served)?, &served)
+    }
 }
 
 /// 16 bytes of the system's random source, as text: a name no other process draws.

@@ -121,6 +121,10 @@ impl Deployment {
         let text = |recovery: &str| {
             format!(
                 "development_mode: true\nassurance:\n  profile: development\npublic:\n  http: 0.0.0.0:5556\n\
+                 runtime:\n  planes: [authority, control, audit, inventory]\n\
+                 authorityPlane:\n  public:\n    http:\n      addr: 127.0.0.1:8443\n\
+                 auditPlane:\n  public:\n    http:\n      addr: 127.0.0.1:9443\n\
+                 inventoryPlane:\n  public:\n    http:\n      addr: 127.0.0.1:10443\n\
                  storage:\n  backend: postgresql-s3\n  postgresql:\n    host: {host}\n    \
                  port: {port}\n    database: {name}\n    user: {user}\n    \
                  password_ref: postgres-password\n    schema: {schema}\n    tls: disabled\n  \

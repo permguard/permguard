@@ -23,6 +23,8 @@ use permguard_s3::Put;
 pub const PLANE: Owner = Owner {
     of: OwnerOf::Plane {
         kind: Some(Kind::AuthorityPlane),
+        dormant: permguard_authority_plane::plane::dormant,
+        needs: &[],
     },
     schema: permguard_authority_plane::database::SCHEMA,
     stores,

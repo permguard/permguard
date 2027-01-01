@@ -19,6 +19,8 @@ use permguard_host_postgres_s3::{Connected, Handle, Owner, OwnerOf, Unpaused};
 pub const PLANE: Owner = Owner {
     of: OwnerOf::Plane {
         kind: Some(Kind::AuditPlane),
+        dormant: permguard_audit_plane::plane::dormant,
+        needs: &[],
     },
     schema: permguard_audit_plane::database::SCHEMA,
     stores,

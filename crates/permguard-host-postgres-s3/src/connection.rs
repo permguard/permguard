@@ -137,8 +137,8 @@ pub fn database(config: &Config, secrets: Option<&dyn SecretStore>) -> Result<Da
 /// Refused, before anything is written, when either is unreachable, misconfigured, or a store that
 /// would overwrite in silence.
 ///
-/// The tables of an owner not among `owners` are not read here, so they are not checked: no store
-/// of this process reads one.
+/// `owners` are those the configuration serves ([`crate::served`]): the tables of any other are not
+/// read, so they are not checked, and under `auto` they are not made.
 pub fn connect(
     config: &Config,
     secrets: Option<&dyn SecretStore>,

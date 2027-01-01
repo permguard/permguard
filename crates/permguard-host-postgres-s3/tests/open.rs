@@ -1,18 +1,23 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The backend opened for a Host whose Planes keep nothing on it, as a binary with no Plane of
-//! Permguard's registers it.
+//! The backend opened at a start: for a Host whose Planes keep nothing on it, as a binary with no
+//! Plane of Permguard's registers it, and for a binary that links more Planes than it serves.
 //!
 //! The tests need both servers, as `permguard_host_postgres::testing` and `permguard_s3::testing`
 //! say, and are skipped without them.
 
 #![allow(clippy::expect_used)]
 
+use std::sync::Arc;
+
 use permguard_core::SecretError;
 use permguard_core::config::{self, BuildSettings, Config, Layers};
 use permguard_core::secrets::{Secret, SecretRef, SecretStore};
+use permguard_database::{Migration, Schema};
 use permguard_host_postgres::testing::server;
+use permguard_host_postgres_s3::{Handle, Owner, OwnerOf, Unpaused, never_dormant};
+use permguard_postgres::testing::Scratch;
 
 /// The database's password and the bucket's key, by name.
 struct Named(Vec<(&'static str, Vec<u8>)>);
@@ -33,16 +38,53 @@ impl SecretStore for Named {
     }
 }
 
-/// A Host alone opens the backend with its own tables and no other's: a start creates them, a
-/// second one finds them, and the process is ready.
-#[test]
-fn a_host_alone_opens_the_backend_on_its_own_tables_on_postgresql_and_s3() {
-    let test = "a_host_alone_opens_the_backend_on_its_own_tables_on_postgresql_and_s3";
+/// A Host's configuration over a schema and a prefix of its own on the two servers, and the secrets
+/// it names.
+struct Deployment {
+    scratch: Scratch,
+    config: Config,
+    secrets: Named,
+}
+
+impl Deployment {
+    /// The owners whose tables the database records, in their order by name.
+    fn recorded(&self) -> Vec<String> {
+        self.scratch
+            .database
+            .write(|unit| {
+                Ok(unit
+                    .query(
+                        "SELECT DISTINCT scope FROM schema_migrations ORDER BY scope",
+                        &[],
+                    )?
+                    .iter()
+                    .map(|row| row.get(0))
+                    .collect())
+            })
+            .expect("read")
+    }
+
+    /// Whether the deployment's schema holds `table`.
+    fn holds(&self, table: &str) -> bool {
+        self.scratch
+            .database
+            .write(|unit| {
+                Ok(unit
+                    .query("SELECT to_regclass($1)::text", &[&table])?
+                    .iter()
+                    .any(|row| row.get::<_, Option<String>>(0).is_some()))
+            })
+            .expect("read")
+    }
+}
+
+/// The deployment of `test`, serving the Planes `planes` names; `None` without the servers.
+fn deployment(test: &str, planes: Option<&str>) -> Option<Deployment> {
     let (Some(server), Some(bucket)) = (
         server(test),
         permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled),
     ) else {
-        return;
+        return None;
     };
     let scratch = permguard_postgres::testing::scratch_with(&server, 2);
     let database =
@@ -102,9 +144,10 @@ fn a_host_alone_opens_the_backend_on_its_own_tables_on_postgresql_and_s3() {
         (config::SETTING_STORAGE_S3_ENCRYPTION, "none".to_owned()),
     ];
     settings.extend(ca.map(|ca| (config::SETTING_STORAGE_S3_CA, ca)));
+    settings.extend(planes.map(|planes| (config::SETTING_RUNTIME_PLANES, planes.to_owned())));
     let config = Config::from_layers(
         BuildSettings::new("9.9.9", "2026", "Test"),
-        Vec::<String>::new(),
+        [config::SETTING_RUNTIME_PLANES],
         Layers::new().with_file(
             settings
                 .into_iter()
@@ -121,20 +164,125 @@ fn a_host_alone_opens_the_backend_on_its_own_tables_on_postgresql_and_s3() {
         ("s3-secret", bucket.secret.as_bytes().to_vec()),
     ]);
 
-    let first = permguard_host_postgres_s3::open(&config, Some(&secrets)).expect("opened");
-    let again = permguard_host_postgres_s3::open(&config, Some(&secrets)).expect("opened again");
+    Some(Deployment {
+        scratch,
+        config,
+        secrets,
+    })
+}
+
+/// A Host alone opens the backend with its own tables and no other's: a start creates them, a
+/// second one finds them, and the process is ready.
+#[test]
+fn a_host_alone_opens_the_backend_on_its_own_tables_on_postgresql_and_s3() {
+    let Some(deployment) = deployment(
+        "a_host_alone_opens_the_backend_on_its_own_tables_on_postgresql_and_s3",
+        None,
+    ) else {
+        return;
+    };
+    let open = || permguard_host_postgres_s3::open(&deployment.config, Some(&deployment.secrets));
+
+    let first = open().expect("opened");
+    let again = open().expect("opened again");
     assert_eq!(first.home, again.home, "one deployment");
     (again.ready)().expect("the database and the bucket answer");
 
-    let owners: Vec<String> = scratch
-        .database
-        .write(|unit| {
-            Ok(unit
-                .query("SELECT DISTINCT scope FROM schema_migrations", &[])?
-                .iter()
-                .map(|row| row.get(0))
-                .collect())
-        })
-        .expect("read");
-    assert_eq!(owners, [permguard_host_postgres::SCHEMA.scope]);
+    assert_eq!(
+        deployment.recorded(),
+        [permguard_host_postgres::SCHEMA.scope]
+    );
+}
+
+/// The store an owner of these tests brings, by the owner's name.
+struct Brought(&'static str);
+
+/// The owner named `$scope`: one table, `<scope>_kept`, and one store.
+macro_rules! owner {
+    ($scope:literal, $of:expr) => {
+        Owner {
+            of: $of,
+            schema: Schema {
+                scope: $scope,
+                name: "",
+                migrations: &[Migration {
+                    version: 1,
+                    name: "the first",
+                    statements: concat!("CREATE TABLE ", $scope, "_kept (id bigint PRIMARY KEY);"),
+                }],
+            },
+            stores: |_, _| vec![Arc::new(Brought($scope)) as Handle],
+            import: None,
+            unpaused: Unpaused::NONE,
+        }
+    };
+}
+
+/// A binary's owners: a Plane that needs a capability, one that is dormant, one that needs another
+/// capability, and the two capabilities.
+static LINKED: [Owner; 5] = [
+    owner!("shared", OwnerOf::Capability),
+    owner!("unshared", OwnerOf::Capability),
+    owner!(
+        "awake",
+        OwnerOf::Plane {
+            kind: None,
+            dormant: never_dormant,
+            needs: &["shared"],
+        }
+    ),
+    owner!(
+        "asleep",
+        OwnerOf::Plane {
+            kind: None,
+            dormant: |_| true,
+            needs: &["unshared"],
+        }
+    ),
+    owner!(
+        "elsewhere",
+        OwnerOf::Plane {
+            kind: None,
+            dormant: never_dormant,
+            needs: &["unshared"],
+        }
+    ),
+];
+
+/// A start makes, records and opens the tables of the Host, of the Planes it serves and of the
+/// capabilities they need: none of a Plane the binary links and the configuration does not select,
+/// and none of one selected and dormant.
+#[test]
+fn a_start_keeps_the_tables_of_what_it_serves_alone_on_postgresql_and_s3() {
+    let Some(deployment) = deployment(
+        "a_start_keeps_the_tables_of_what_it_serves_alone_on_postgresql_and_s3",
+        Some("awake, asleep"),
+    ) else {
+        return;
+    };
+    let shared = permguard_host_postgres_s3::open_with(&LINKED)(
+        &deployment.config,
+        Some(&deployment.secrets),
+    )
+    .expect("opened");
+
+    let mut expected = ["awake", permguard_host_postgres::SCHEMA.scope, "shared"];
+    expected.sort_unstable();
+    assert_eq!(deployment.recorded(), expected);
+    for (table, held) in [
+        ("shared_kept", true),
+        ("awake_kept", true),
+        ("unshared_kept", false),
+        ("asleep_kept", false),
+        ("elsewhere_kept", false),
+    ] {
+        assert_eq!(deployment.holds(table), held, "{table}");
+    }
+    let brought: Vec<&str> = shared
+        .handles
+        .iter()
+        .filter_map(|handle| handle.downcast_ref::<Brought>())
+        .map(|brought| brought.0)
+        .collect();
+    assert_eq!(brought, ["shared", "awake"]);
 }
