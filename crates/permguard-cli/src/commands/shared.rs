@@ -866,9 +866,19 @@ pub(crate) fn remove_space(
         .get(plane_id)
         .ok_or_else(|| Failure::usage(format!("the Host's registry holds no space {plane_id}")))?;
     super::host::confirmed_space(space, confirm)?;
+    // The Host's lease is an instance's for the moment it writes the registry, so a replica may be
+    // giving tokens still: an Authority Plane's space goes in the turn of a change among them.
+    let ordered = match space.kind() {
+        permguard_core::identifier::Kind::AuthorityPlane => Some(
+            host.mutations
+                .in_turn(permguard_authority_plane::issuing::TABLE)
+                .map_err(Failure::internal)?,
+        ),
+        _ => None,
+    };
     let removed = permguard_host_postgres_s3::restore::remove_space(
         &host.connected,
-        host.mutations.as_ref(),
+        ordered.as_deref().unwrap_or(host.mutations.as_ref()),
         plane_id,
         super::host::INITIATOR,
         &format!("cli-spaces-remove-{}", std::process::id()),

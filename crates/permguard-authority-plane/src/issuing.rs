@@ -22,6 +22,35 @@
 //!
 //! [`TABLE`] holds no row and nothing else locks it. It is the database's, so the Authority
 //! Planes of two spaces in one database take their turns together.
+//!
+//! An issue on PostgreSQL is one transaction at `READ COMMITTED`: each of its statements reads what
+//! was committed when it began, so what it reads stays one state only if nothing else writes it
+//! meanwhile. Hence one rule for every table it reads ([`READ`]): **a row an issue reads is written
+//! by a change, in a turn alone, or by an issue, under a lock taken before the statement that
+//! judges it**.
+//!
+//! | Table of `permguard_authority_…` | What an issue reads of it         | Written by an issue, and under which lock   |
+//! | -------------------------------- | --------------------------------- | ------------------------------------------- |
+//! | `identity_sources`               | every source                      | never                                       |
+//! | `identities`                     | the identities covering a name    | never                                       |
+//! | `state`, `state_terms`           | the revocations and successions   | never                                       |
+//! | `revisions`                      | the tokens' revision              | never                                       |
+//! | `certificates`                   | a source's certificates           | a certificate's first token, the source's   |
+//! | `assertions`                     | a source's and an issuer's `jti`s | a JWT's token, the issuer's and the source's |
+//! | `lists`                          | the open lists                    | a token, the list's row; one opened, its own |
+//!
+//! The stores keep the rule themselves: what they write they write in the turn [`CHANGE`], the one
+//! their caller's transaction holds or one of their own, and refuse a transaction that holds none.
+//! Two writers of these tables take no turn, and neither can change what an issue reads: the rows a
+//! start makes of a space that has none ([`crate::state::postgres::open_space`]), and the
+//! publication, which writes the sources' signed document, a row of `state` no issue reads, in the
+//! order [`Issuing::alone`] gives it. The removal of a whole space is the Host's, of the tables of
+//! every Plane, so the command that asks for it has its operation take the turn when the space is an
+//! Authority Plane's: no issue is under way while its tables are emptied.
+//!
+//! What a build's own port answers an issue ([`crate::ports`]) is under the same rule when it reads
+//! rows: its changes are made inside the operations of the Authority Plane, which hold the turn, or
+//! take [`CHANGE`] themselves.
 
 use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
 
@@ -32,6 +61,25 @@ use permguard_postgres::{Database, Failure};
 
 /// The table every issue and every change take their turn at, on a shared database.
 pub const TABLE: &str = "permguard_authority_issuing";
+
+/// The turn of an issue: beside every other, never beside a change.
+pub const ISSUE: Turn = Turn::side_by_side(TABLE);
+
+/// The turn of a change of what an issue reads: beside nothing.
+pub const CHANGE: Turn = Turn::alone(TABLE);
+
+/// Every table an issue reads on a shared database, in the order of their names: whatever writes
+/// one is ordered as the table of this module says.
+pub const READ: [&str; 8] = [
+    "permguard_authority_assertions",
+    "permguard_authority_certificates",
+    "permguard_authority_identities",
+    "permguard_authority_identity_sources",
+    "permguard_authority_lists",
+    "permguard_authority_revisions",
+    "permguard_authority_state",
+    "permguard_authority_state_terms",
+];
 
 /// Where every issue and every change of what `/token` issues meet.
 pub enum Issuing {
@@ -64,8 +112,9 @@ impl Issuing {
     }
 
     /// Runs `issue` in a turn beside every other issue, never beside a change. On a database
-    /// `issue` runs in one serializable transaction, its stores' reads and writes in it, and runs
-    /// again when the database could not serialize it; its refusal keeps nothing. `Err` when the
+    /// `issue` runs in one transaction at `READ COMMITTED`, its stores' reads and writes in it: no
+    /// change is made while it runs, and what two issues must agree on the tokens' store judges
+    /// under a lock, so an issue loses to no other. Its refusal keeps nothing. `Err` when the
     /// database did not answer, or did not give the turn in time.
     pub fn share<T, E>(&self, issue: impl Fn() -> Result<T, E>) -> Result<Result<T, E>, String> {
         match self {
@@ -74,9 +123,7 @@ impl Issuing {
                 Ok(issue())
             }
             Self::Database(database, _) => database
-                .transaction_in_turn(Turn::side_by_side(TABLE), |_| {
-                    issue().map_err(Failure::Refused)
-                })
+                .transaction_in_turn(ISSUE, |_| issue().map_err(Failure::Refused))
                 .map_err(|error| error.to_string()),
         }
     }

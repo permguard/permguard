@@ -36,6 +36,8 @@ use crate::tokens::{TokenDraft, TokenStore, status};
 #[cfg(test)]
 mod certificates;
 #[cfg(test)]
+mod issues;
+#[cfg(test)]
 mod turns;
 
 /// An issue under way, as another replica's: its turn beside the others, held until it is dropped.
@@ -43,9 +45,7 @@ pub(crate) fn issue_under_way(
     database: &permguard_postgres::Database,
 ) -> Arc<permguard_postgres::Unit> {
     database
-        .begin_in_turn(permguard_postgres::database::Turn::side_by_side(
-            crate::issuing::TABLE,
-        ))
+        .begin_in_turn(crate::issuing::ISSUE)
         .expect("the turn of an issue")
 }
 
@@ -667,7 +667,7 @@ fn two_replicas_serve_one_identity_sources_document_on_postgresql() {
 }
 
 /// The identities' write path on PostgreSQL (Manage identities and permissions, One check;
-/// SEC-028): the one check runs at commit under the revision row, so two writers attaching to one
+/// SEC-028): the one check runs at commit in the turn of the change, so two writers attaching to one
 /// Data Plane two Control Planes at once leave it one, the other refused `cluster_conflict`; its
 /// detaching records the move in the shared state, and the next attach meets the barrier.
 #[test]

@@ -24,7 +24,7 @@ mod names;
 #[cfg(test)]
 mod oidc;
 #[cfg(test)]
-mod revocations;
+pub(crate) mod revocations;
 #[cfg(test)]
 mod spiffe;
 #[cfg(test)]

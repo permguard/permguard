@@ -10,7 +10,7 @@
 //! | Rule of the contract                              | Kept by                                        |
 //! | ------------------------------------------------- | ---------------------------------------------- |
 //! | an entry is never drawn again in its list         | the list's counter, and the unique key of its entries |
-//! | up to [`OPEN_LISTS`] lists are open               | the count read before a list is opened         |
+//! | up to [`OPEN_LISTS`] lists are open               | the count read again under the lock one is opened under |
 //! | `INVALID` is terminal                             | the statement that changes a status            |
 //! | a list's tokens are forgotten with it             | the tokens' foreign key                        |
 //! | the revision rises with every change              | one row, raised in the transaction of a change |
@@ -18,11 +18,27 @@
 //! | a certificate that a CRL may revoke is kept once a source, [`MAX_CERTIFICATES_PER_SOURCE`] a source at most | a row each, the space's own, written in the transaction of its first token under a lock of its source's; the next tokens read it and write none |
 //!
 //! A list is not kept as its bits: it is the status of the tokens that drew its entries, read
-//! when the list is asked for. Every change of a status raises the tokens' revision row, so those
-//! changes are applied one after another: a list's `changed_at` is never behind a change another
-//! transaction committed first. An issue raises nothing: it draws from a list's counter, so issues
-//! on different lists never meet, and run side by side in the turn each caller takes beside the
-//! others (`req1-iam-community.md` Identities and permissions, [`crate::issuing`]).
+//! when the list is asked for. Every change of a status raises the tokens' revision row, in the
+//! turn of a change, so a list's `changed_at` is never behind a change another transaction
+//! committed first.
+//!
+//! An issue runs in the turn of the issues, beside the others and at `READ COMMITTED`, and every
+//! other write here in the turn of a change, alone ([`crate::issuing`]): what an issue meets is
+//! another issue, and nothing else. What two issues must agree on, each judges by a statement that
+//! follows a lock, and so reads what the one before it committed. Every issue takes its locks in
+//! this order and holds them to its end, so none waits for one that waits for it:
+//!
+//! | Order | Lock                                         | Taken by an issue                                    | What it then judges                   |
+//! | ----- | -------------------------------------------- | ---------------------------------------------------- | ------------------------------------- |
+//! | 1     | [`crate::issuing::TABLE`], `ROW SHARE`       | every one, its first statement                       | nothing a change writes moves         |
+//! | 2     | the source of a certificate                  | one on a certificate its source does not hold        | the certificate, its source's bound   |
+//! | 3     | the issuer of a JWT                          | one on a JWT                                         | the `jti`, whichever source admits it |
+//! | 4     | the source of a JWT                          | one on a JWT                                         | its source's bound                    |
+//! | 5     | the opening of a list                        | one that finds fewer than [`OPEN_LISTS`] open        | how many are open                     |
+//! | 6     | the row of a list                            | every one                                            | the list's next entry                 |
+//!
+//! The opening of a list is waited for only when no list is open, and a list's row only when every
+//! open one is held.
 //!
 //! Nothing is kept in memory. A token is issued inside the unit of work its caller holds, and a
 //! status is changed inside the operation's transaction.
@@ -45,6 +61,7 @@ use super::{
     SeenCertificate, Spending, Spent, TokenDraft, TokenError, TokenStore, status,
 };
 use crate::identity_sources::Subject;
+use crate::issuing;
 
 /// The tokens of the Authority Plane's space `plane` of one database.
 #[derive(Debug, Clone)]
@@ -259,27 +276,28 @@ fn spending_in(
     })
 }
 
-/// Takes the lock of `what`, rows of `table` in the space `plane`, held until the unit ends. A
-/// `SERIALIZABLE` unit, as an issue's is, has chosen what it reads before it waits here: the lock
-/// has it wait for the unit that does the same work, and serializability alone keeps the rule the
-/// rows do not state.
+/// The name of the lock of `what`, rows of `table` in the space `plane`.
+fn lock_of(table: &str, plane: &[u8], what: &str) -> String {
+    format!("{table} {} {what}", permguard_core::encoding::hex(plane))
+}
+
+/// Takes the lock of `what`, rows of `table` in the space `plane`, held until the unit ends: the
+/// next statement of an issue, which is `READ COMMITTED`, reads what the unit it waited for
+/// committed.
 fn lock(unit: &Unit, table: &str, plane: &[u8], what: &str) -> Result<(), Failure<TokenError>> {
     unit.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        &[&format!(
-            "{table} {} {what}",
-            permguard_core::encoding::hex(plane),
-        )],
+        &[&lock_of(table, plane, what)],
     )?;
     Ok(())
 }
 
 /// Spends `spent` at `now` in `unit`, under a lock of its issuer's, then one of its source's:
 /// refused when it is spent and unexpired or its source full. Two replicas never admit one `jti`,
-/// whichever source admits it, nor take a source past its bound: of two units that read and write
-/// the same of them, one commits and the other runs again ([`Database::transaction`]). An
-/// expired row of the same `jti` takes its new end and source; the others are forgotten with the
-/// lists that expire ([`TokenStore::retire_expired`]).
+/// whichever source admits it, nor take a source past its bound: of two that would, the second
+/// waits for the first and reads what it wrote. An expired row of the same `jti` takes its new end
+/// and source; the others are forgotten with the lists that expire
+/// ([`TokenStore::retire_expired`]).
 fn spend(unit: &Unit, plane: &[u8], spent: &Spent, now: u64) -> Result<(), Failure<TokenError>> {
     let table = "permguard_authority_assertions";
     lock(unit, table, plane, &format!("issuer {}", spent.issuer))?;
@@ -306,21 +324,24 @@ fn spend(unit: &Unit, plane: &[u8], spent: &Spent, now: u64) -> Result<(), Failu
 }
 
 /// Records `seen` at `now` in `unit`, unless its source holds it, which one read by its key says
-/// and writes nothing. Two replicas never take a source past its bound: of two units that count
-/// its certificates and add one, one commits and the other runs again, and counts what the first
-/// added ([`Database::transaction`]). The lock of the source has the second wait for the first.
+/// and writes nothing. Two replicas never take a source past its bound: of two that add one, the
+/// second waits for the first at the lock of the source, and reads what it added, the same
+/// certificate among them.
 fn record(
     unit: &Unit,
     plane: &[u8],
     seen: &SeenCertificate,
     now: u64,
 ) -> Result<(), Failure<TokenError>> {
-    let held = unit.query_opt(
-        "SELECT 1 FROM permguard_authority_certificates
-         WHERE plane_id = $1 AND source = $2 AND certificate = $3",
-        &[&plane, &seen.source, &seen.certificate],
-    )?;
-    if held.is_some() {
+    let held = || {
+        unit.query_opt(
+            "SELECT 1 FROM permguard_authority_certificates
+             WHERE plane_id = $1 AND source = $2 AND certificate = $3",
+            &[&plane, &seen.source, &seen.certificate],
+        )
+        .map(|row| row.is_some())
+    };
+    if held()? {
         return Ok(());
     }
     lock(
@@ -329,6 +350,9 @@ fn record(
         plane,
         &format!("source {}", seen.source),
     )?;
+    if held()? {
+        return Ok(());
+    }
     let others: i64 = unit
         .query_one(
             "SELECT count(*) FROM permguard_authority_certificates
@@ -342,7 +366,7 @@ fn record(
     insert_certificate(unit, plane, seen)
 }
 
-/// Writes the row of `seen`, unless another transaction wrote it first.
+/// Writes the row of `seen`, unless it is held.
 fn insert_certificate(
     unit: &Unit,
     plane: &[u8],
@@ -377,14 +401,141 @@ impl PostgresTokens {
         self.plane.as_bytes()
     }
 
-    /// Runs `work` in the unit of work this thread is inside, and in a transaction of its own
-    /// otherwise.
+    /// Runs `work`, which only reads, in the unit of work this thread is inside, and in a
+    /// transaction of its own otherwise.
     fn within<T>(
         &self,
         work: impl Fn(&Unit) -> Result<T, Failure<TokenError>>,
     ) -> Result<T, TokenError> {
         self.database.transaction(work)?
     }
+
+    /// Runs `work`, which writes, in the turn of a change: the one the unit of work this thread is
+    /// inside holds, and one of its own otherwise. A unit that holds none is refused.
+    fn change<T>(
+        &self,
+        work: impl Fn(&Unit) -> Result<T, Failure<TokenError>>,
+    ) -> Result<T, TokenError> {
+        self.database.transaction_in_turn(issuing::CHANGE, work)?
+    }
+}
+
+/// How often an issue chooses a list again, the one it waited for filled meanwhile, before it says
+/// that none gives an entry. Each time another issue drew the last entry of a list, one in
+/// [`ENTRIES`], so a second is already rare.
+const CHOICES: usize = 16;
+
+/// Draws the next entry of an open list of the space `plane` in `unit`, for a token that expires at
+/// `expires_at`, opening a list first when fewer than [`OPEN_LISTS`] are. Answers the list and the
+/// entry.
+fn draw(
+    unit: &Unit,
+    plane: &[u8],
+    expires_at: u64,
+    now: u64,
+) -> Result<([u8; 16], u64), Failure<TokenError>> {
+    for _ in 0..CHOICES {
+        open_one(unit, plane, now)?;
+        // One nobody holds, and one another issue holds, waited for, only when all are.
+        for wait in ["SKIP LOCKED", ""] {
+            if let Some(drawn) = draw_from(unit, plane, expires_at, wait)? {
+                return Ok(drawn);
+            }
+        }
+    }
+    Err(Failure::Refused(TokenError::Unavailable(format!(
+        "no open status list gave an entry in {CHOICES} choices"
+    ))))
+}
+
+/// Opens a list of the space `plane` when fewer than [`OPEN_LISTS`] are, counted again under the
+/// lock one is opened under. While another issue opens one, this one goes on with the lists there
+/// are, and waits for it only when there is none.
+fn open_one(unit: &Unit, plane: &[u8], now: u64) -> Result<(), Failure<TokenError>> {
+    let table = "permguard_authority_lists";
+    let count = || -> Result<usize, Failure<TokenError>> {
+        let open: i64 = unit
+            .query_one(
+                "SELECT count(*) FROM permguard_authority_lists WHERE plane_id = $1 AND open",
+                &[&plane],
+            )?
+            .get(0);
+        Ok(usize::try_from(open).unwrap_or(usize::MAX))
+    };
+    let open = count()?;
+    if open >= OPEN_LISTS {
+        return Ok(());
+    }
+    if open == 0 {
+        lock(unit, table, plane, OPENING)?;
+    } else {
+        let taken: bool = unit
+            .query_one(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+                &[&lock_of(table, plane, OPENING)],
+            )?
+            .get(0);
+        if !taken {
+            return Ok(());
+        }
+    }
+    if count()? >= OPEN_LISTS {
+        return Ok(());
+    }
+    let list_id = *Uuid::v7(
+        now.saturating_mul(1000),
+        random().map_err(Failure::Refused)?,
+    )
+    .as_bytes();
+    let revision: i64 = unit
+        .query_one(
+            "SELECT revision FROM permguard_authority_revisions
+             WHERE plane_id = $1 AND store = 'tokens'",
+            &[&plane],
+        )?
+        .get(0);
+    unit.execute(
+        "INSERT INTO permguard_authority_lists
+             (list_id, open, drawn, latest_expiry, changed_at, plane_id)
+         VALUES ($1, true, 0, 0, $2, $3)",
+        &[&list_id.as_slice(), &revision, &plane],
+    )?;
+    Ok(())
+}
+
+/// What the lock a list is opened under is of.
+const OPENING: &str = "opening";
+
+/// Chooses an open list of the space `plane` at random and draws its next entry, in one statement:
+/// `None` when no open list is left to choose. `wait` says what is done of a list another issue
+/// holds: passed over, or waited for, and then read as that issue left it.
+fn draw_from(
+    unit: &Unit,
+    plane: &[u8],
+    expires_at: u64,
+    wait: &str,
+) -> Result<Option<([u8; 16], u64)>, Failure<TokenError>> {
+    let drawn = unit.query_opt(
+        &format!(
+            "UPDATE permguard_authority_lists
+             SET drawn = drawn + 1, open = drawn + 1 < $2,
+                 latest_expiry = GREATEST(latest_expiry, $3)
+             WHERE plane_id = $1 AND list_id = (
+                 SELECT list_id FROM permguard_authority_lists
+                 WHERE plane_id = $1 AND open
+                 ORDER BY random() LIMIT 1 FOR UPDATE {wait})
+             RETURNING list_id, drawn - 1"
+        ),
+        &[&plane, &(ENTRIES as i32), &kept(expires_at)?],
+    )?;
+    drawn
+        .map(|row| {
+            Ok((
+                id(row.get(0), "a list's id")?,
+                u64::try_from(row.get::<_, i32>(1)).map_err(|_| held_wrong("an entry"))?,
+            ))
+        })
+        .transpose()
 }
 
 impl PostgresTokens {
@@ -394,7 +545,7 @@ impl PostgresTokens {
     /// held refuses.
     pub fn import(&self, exported: &super::Exported) -> Result<(), TokenError> {
         let plane = self.plane();
-        self.within(|unit| {
+        self.change(|unit| {
             for list in &exported.lists {
                 let drawn = i32::try_from(list.drawn)
                     .map_err(|_| Failure::Refused(TokenError::Invalid("a list's count".into())))?;
@@ -486,77 +637,23 @@ impl TokenStore for PostgresTokens {
             return Err(TokenError::Invalid("a token carries an element".to_owned()));
         }
         let plane = self.plane();
-        self.within(|unit| {
+        self.database.transaction_in_turn(issuing::ISSUE, |unit| {
             if let Some(seen) = &draft.seen {
                 record(unit, plane, seen, now)?;
             }
             if let Some(spent) = &draft.spent {
                 spend(unit, plane, spent, now)?;
             }
-            let open = unit
-                .query(
-                    "SELECT list_id FROM permguard_authority_lists
-                     WHERE plane_id = $1 AND open ORDER BY list_id",
-                    &[&plane],
-                )?
-                .into_iter()
-                .map(|row| id(row.get(0), "a list's id"))
-                .collect::<Result<Vec<_>, _>>()?;
-            let list_id = if open.len() < OPEN_LISTS {
-                let list_id = *Uuid::v7(
-                    now.saturating_mul(1000),
-                    random().map_err(Failure::Refused)?,
-                )
-                .as_bytes();
-                let revision: i64 = unit
-                    .query_one(
-                        "SELECT revision FROM permguard_authority_revisions
-                         WHERE plane_id = $1 AND store = 'tokens'",
-                        &[&plane],
-                    )?
-                    .get(0);
-                unit.execute(
-                    "INSERT INTO permguard_authority_lists
-                         (list_id, open, drawn, latest_expiry, changed_at, plane_id)
-                     VALUES ($1, true, 0, 0, $2, $3)",
-                    &[&list_id.as_slice(), &revision, &plane],
-                )?;
-                list_id
-            } else {
-                let pick = u32::from_le_bytes(random().map_err(Failure::Refused)?) as usize;
-                open[pick % open.len()]
-            };
-            // The next of the list's counter: the list's row is the only one two issues on one
-            // list both write.
-            let index: i32 = unit
-                .query_one(
-                    "UPDATE permguard_authority_lists
-                     SET drawn = drawn + 1, open = drawn + 1 < $2,
-                         latest_expiry = GREATEST(latest_expiry, $3)
-                     WHERE plane_id = $4 AND list_id = $1 RETURNING drawn - 1",
-                    &[
-                        &list_id.as_slice(),
-                        &(ENTRIES as i32),
-                        &kept(draft.expires_at)?,
-                        &plane,
-                    ],
-                )?
-                .get(0);
+            let (list_id, index) = draw(unit, plane, draft.expires_at, now)?;
             let jti = *Uuid::v7(
                 now.saturating_mul(1000),
                 random().map_err(Failure::Refused)?,
             )
             .as_bytes();
-            let token = IssuedToken::of(
-                draft.clone(),
-                jti,
-                list_id,
-                u64::try_from(index).map_err(|_| held_wrong("an entry"))?,
-                now,
-            );
+            let token = IssuedToken::of(draft.clone(), jti, list_id, index, now);
             insert(unit, plane, &token)?;
             Ok(token)
-        })
+        })?
     }
 
     fn spending(
@@ -581,7 +678,7 @@ impl TokenStore for PostgresTokens {
         let thumbprints = column(|seen| &seen.certificate);
         let issuers = column(|seen| &seen.issuer_key);
         let serials = column(|seen| &seen.serial);
-        self.within(|unit| {
+        self.change(|unit| {
             unit.execute(
                 "INSERT INTO permguard_authority_certificates
                      (plane_id, source, certificate, issuer_key, serial, key, until)
@@ -656,7 +753,7 @@ impl TokenStore for PostgresTokens {
     ) -> Result<usize, TokenError> {
         let invalid = i16::from(status::INVALID);
         let plane = self.plane();
-        self.within(|unit| {
+        self.change(|unit| {
             // The revision row first, raised or not: what this change reads of the tokens is
             // what the change before it left.
             unit.execute(
@@ -718,7 +815,7 @@ impl TokenStore for PostgresTokens {
 
     fn retire_expired(&self, _by: &str, now: u64) -> Result<usize, TokenError> {
         let plane = self.plane();
-        self.within(|unit| {
+        self.change(|unit| {
             let expired = unit.query(
                 "SELECT list_id FROM permguard_authority_lists
                  WHERE plane_id = $3 AND NOT open AND latest_expiry + $1 < $2 ORDER BY list_id",
@@ -747,7 +844,7 @@ impl TokenStore for PostgresTokens {
 
     fn retire_every_list(&self, _by: &str, _now: u64) -> Result<usize, TokenError> {
         let plane = self.plane();
-        self.within(|unit| {
+        self.change(|unit| {
             // A list's tokens go with it: their rows reference it.
             let retired = unit.execute(
                 "DELETE FROM permguard_authority_lists WHERE plane_id = $1",
@@ -769,7 +866,7 @@ impl TokenStore for PostgresTokens {
         let tenant_text = tenant.to_string();
         // Their elements go with them, by their foreign key; a list entry is read from its row,
         // so a row goes only once its token has expired.
-        self.within(|unit| {
+        self.change(|unit| {
             let row = unit.query_one(
                 "SELECT count(*) FILTER (WHERE status <> $3 AND expires_at > $4),
                         count(*) FILTER (WHERE expires_at > $4)
@@ -971,7 +1068,7 @@ mod tests {
         let Some(server) = server("the_tokens_keep_their_contract_on_postgresql") else {
             return;
         };
-        let cases = Cases::with(server, &[crate::database::SCHEMA]);
+        let cases = Cases::with(server, &[crate::database::SCHEMA]).in_turn(issuing::TABLE);
         let fresh = || {
             let database = cases.next();
             let plane = crate::state::postgres::space(&database);
@@ -982,8 +1079,8 @@ mod tests {
 
     /// SEC-008 between replicas: two first tokens given at once on one certificate record it once,
     /// and of two new certificates at once, a source with room for one records one and refuses the
-    /// other. Both issues wait for the source's lock with what they read chosen already, as the two
-    /// of a race do: what they find is not what they see.
+    /// other. Both issues wait for the source's lock, past their first look at the certificate, so
+    /// what each then judges is what the other wrote.
     #[test]
     fn sec_008_two_replicas_never_take_a_source_past_its_bound_on_postgresql() {
         use permguard_host_postgres::testing::{config, scratch_for};
@@ -1027,8 +1124,8 @@ mod tests {
         let count = || stores[1].certificates_recorded(NOW).expect("read")[SOURCE] as usize;
         assert_eq!(count(), most - 2, "room for two");
 
-        // Issues `first` on one replica and `second` on the other, both past the moment that
-        // chooses what they read before either goes on.
+        // Issues `first` on one replica and `second` on the other, both at the source's lock before
+        // either goes on.
         let race = |first: usize, second: usize| -> Vec<Result<IssuedToken, TokenError>> {
             let held = stores[0].database.begin().expect("a unit of work");
             lock(

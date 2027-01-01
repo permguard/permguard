@@ -182,7 +182,7 @@ impl Fixture<'_> {
 
     /// The Hosts revoked at the restored Authority Plane, and the identities it holds.
     fn state(&self) -> (Vec<String>, usize) {
-        let Stores::Authority(state) = (self.host.stores)(Some(&self.space))
+        let Stores::Authority(state, _) = (self.host.stores)(Some(&self.space))
             .ok()
             .expect("its stores")
         else {

@@ -636,6 +636,13 @@ impl Drop for Pool {
 /// What a unit of work waits for before it reads anything: its turn at a table that holds no row
 /// and is locked for this alone. Units side by side run together; a unit alone runs when they
 /// ended, and they after it.
+///
+/// A unit alone is `SERIALIZABLE`, as every unit that takes no turn is. Units side by side are
+/// `READ COMMITTED`: what only a unit alone writes stays as it is while they run, whatever
+/// statement reads it, and a rule between two of them is kept by a lock each takes before the
+/// statement that reads what the rule judges, which then reads what the other committed.
+/// Serializability would keep no rule more, and would run again every two that overlap on a table
+/// small enough to be read whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Turn {
     table: &'static str,
@@ -654,6 +661,14 @@ impl Turn {
     /// A turn at `table` beside no other.
     pub const fn alone(table: &'static str) -> Self {
         Self { table, alone: true }
+    }
+
+    fn isolation(self) -> Isolation {
+        if self.alone {
+            Isolation::Serializable
+        } else {
+            Isolation::ReadCommitted
+        }
     }
 
     /// The lock that is this turn: `ROW SHARE` conflicts with `EXCLUSIVE` and not with itself.
@@ -688,6 +703,8 @@ enum First<'a> {
 /// inside the token the write takes (`Applying::unit`, iteration 03 decision E23).
 pub struct Unit {
     held: Mutex<Held>,
+    /// The turn the transaction took, held to its end.
+    turn: std::sync::OnceLock<Turn>,
     /// Whether the transaction was ended, by a commit or a rollback.
     ended: std::sync::atomic::AtomicBool,
     /// What the first statement that failed was answered. The database then keeps nothing of
@@ -713,6 +730,7 @@ impl Unit {
         })?;
         Ok(Self {
             held: Mutex::new(held),
+            turn: std::sync::OnceLock::new(),
             ended: std::sync::atomic::AtomicBool::new(false),
             failed: Mutex::new(None),
         })
@@ -734,6 +752,7 @@ impl Unit {
             }
             taken => taken?,
         }
+        self.turn.get_or_init(|| turn);
         Ok(self.set("SET LOCAL lock_timeout = 0")?)
     }
 
@@ -1316,7 +1335,7 @@ impl Database {
 
     /// [`Database::begin`], the unit first waiting for `turn`.
     pub fn begin_in_turn(&self, turn: Turn) -> Result<Arc<Unit>, DbError> {
-        let unit = Arc::new(Unit::begin(self.take()?, Isolation::Serializable)?);
+        let unit = Arc::new(Unit::begin(self.take()?, turn.isolation())?);
         unit.take_turn(turn, self.turn_wait())?;
         bound_statements(&unit)?;
         self.fence(&unit)?;
@@ -1559,13 +1578,16 @@ impl Database {
         self.run(Isolation::Serializable, First::Reads, &work)
     }
 
-    /// [`Database::transaction`], each attempt first waiting for `turn`.
+    /// [`Database::transaction`] in `turn`, which each attempt waits for first and whose isolation
+    /// the unit has ([`Turn`]). Inside a unit of work of this thread that holds `turn`, `work` is
+    /// part of that unit; inside one that does not, nothing is run: the unit has read already, and
+    /// would do beside the others what is done in its turn.
     pub fn transaction_in_turn<T, E>(
         &self,
         turn: Turn,
         work: impl Fn(&Unit) -> Result<T, Failure<E>>,
     ) -> Result<Result<T, E>, DbError> {
-        self.run(Isolation::Serializable, First::Takes(turn), &work)
+        self.run(turn.isolation(), First::Takes(turn), &work)
     }
 
     /// Runs `work` in one unit of work that holds `scope` from its first statement to its end:
@@ -1603,7 +1625,12 @@ impl Database {
         // here and not run again. What it refuses keeps nothing, as when it runs alone: the
         // unit goes back to where the work began, and goes on from there.
         if let Some(unit) = self.entered() {
-            if first != First::Reads {
+            let joins = match first {
+                First::Reads => true,
+                First::Holds(_) => false,
+                First::Takes(turn) => unit.turn.get() == Some(&turn),
+            };
+            if !joins {
                 return Err(DbError::Unavailable(
                     "a scope or a turn is not taken inside a unit of work".to_owned(),
                 ));

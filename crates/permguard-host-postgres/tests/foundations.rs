@@ -1353,7 +1353,7 @@ fn a_turn_is_given_back_when_its_unit_ends_however_it_ends() {
 /// D-047: a turn is waited for as a scope is, and for half of a request's bound at most, so the
 /// refusal is the turn's and comes before the request ends; the work is not run, and is not tried
 /// again. Once it is given, the work's own statements wait as any statement does, within the
-/// request's bound. Inside a unit no turn is taken.
+/// request's bound.
 #[test]
 fn a_turn_not_given_in_time_is_refused_and_bounds_nothing_after_it() {
     let Some(server) = server("a_turn_not_given_in_time_is_refused_and_bounds_nothing_after_it")
@@ -1408,17 +1408,116 @@ fn a_turn_not_given_in_time_is_refused_and_bounds_nothing_after_it() {
         given.expect("the database answered"),
         Ok(("30s".to_owned(), "0".to_owned()))
     );
+}
 
-    let inside = waiting
-        .transaction::<_, ()>(|_| {
-            Ok(waiting
-                .transaction_in_turn::<(), ()>(ALONE, |_| Ok(()))
-                .map_err(|error| error.to_string()))
-        })
-        .expect("the database answered")
-        .expect("read");
-    assert!(
-        inside.is_err_and(|why| why.contains("not taken inside a unit")),
-        "a turn is the first thing of its own unit"
-    );
+/// D-048: work in a turn is part of the unit it is called inside when that unit holds the same
+/// turn, and ends with it; inside a unit that holds another turn, or none, it is refused and not
+/// run: that unit has read already, and would do beside the others what is done in its turn.
+#[test]
+fn work_in_a_turn_joins_the_unit_that_holds_it_and_no_other() {
+    let Some(server) = server("work_in_a_turn_joins_the_unit_that_holds_it_and_no_other") else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = &scratch.database;
+    turns(database);
+    let marks = || -> i64 {
+        database
+            .write(|unit| Ok(unit.query_one("SELECT count(*) FROM marks", &[])?.get(0)))
+            .expect("counted")
+    };
+    let mark = |turn: Turn| {
+        database
+            .transaction_in_turn::<(), ()>(turn, |unit| {
+                unit.execute("INSERT INTO marks VALUES (1)", &[])?;
+                Ok(())
+            })
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    };
+    for turn in [BESIDE, ALONE] {
+        let other = if turn == ALONE { BESIDE } else { ALONE };
+        let inside = |turn: Turn, within: Option<Turn>, kept: bool| {
+            let answer = std::sync::Mutex::new(Ok(()));
+            let work = |_: &permguard_postgres::Unit| {
+                *answer.lock().expect("lock") = mark(turn);
+                if kept {
+                    Ok(())
+                } else {
+                    Err(Failure::Refused("the unit keeps nothing"))
+                }
+            };
+            let ended = match within {
+                Some(held) => database.transaction_in_turn(held, work),
+                None => database.transaction(work),
+            };
+            assert_eq!(ended.expect("the database answered").is_ok(), kept);
+            answer.into_inner().expect("lock")
+        };
+        let before = marks();
+        inside(turn, Some(turn), false).expect("part of the unit");
+        assert_eq!(marks(), before, "it ends with the unit: {turn:?}");
+        inside(turn, Some(turn), true).expect("part of the unit");
+        assert_eq!(marks(), before + 1, "{turn:?}");
+        for within in [Some(other), None] {
+            let refused = inside(turn, within, true).expect_err("another unit's");
+            assert!(
+                refused.contains("not taken inside a unit"),
+                "{turn:?} in {within:?}: {refused}"
+            );
+        }
+        assert_eq!(marks(), before + 1, "nothing was run: {turn:?}");
+    }
+}
+
+/// D-048: units side by side are `READ COMMITTED`: the one that waited for a lock reads, in its
+/// next statement, what the unit it waited for committed, and neither is run again though each
+/// wrote what the other read. A unit alone is `SERIALIZABLE`.
+#[test]
+fn units_side_by_side_read_what_a_lock_waited_for_and_are_not_run_again() {
+    let Some(server) =
+        server("units_side_by_side_read_what_a_lock_waited_for_and_are_not_run_again")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let database = &scratch.database;
+    turns(database);
+    for (turn, isolation) in [(BESIDE, "read committed"), (ALONE, "serializable")] {
+        let said = database
+            .transaction_in_turn::<_, ()>(turn, |unit| shown(unit, "transaction_isolation"))
+            .expect("the database answered");
+        assert_eq!(said, Ok(isolation.to_owned()), "{turn:?}");
+    }
+
+    let (units, runs) = (8, AtomicUsize::new(0));
+    let start = Barrier::new(units);
+    let mut read: Vec<i64> = std::thread::scope(|scope| {
+        let units: Vec<_> = (0..units)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    database
+                        .transaction_in_turn::<i64, ()>(BESIDE, |unit| {
+                            runs.fetch_add(1, Ordering::SeqCst);
+                            unit.query_one("SELECT count(*) FROM marks", &[])?;
+                            unit.execute("SELECT pg_advisory_xact_lock(48)", &[])?;
+                            let read: i64 =
+                                unit.query_one("SELECT count(*) FROM marks", &[])?.get(0);
+                            unit.execute("INSERT INTO marks VALUES ($1)", &[&(read as i32)])?;
+                            Ok(read)
+                        })
+                        .expect("the database answered")
+                        .expect("counted")
+                })
+            })
+            .collect();
+        units
+            .into_iter()
+            .map(|unit| unit.join().expect("ended"))
+            .collect()
+    });
+    read.sort_unstable();
+    assert_eq!(read, (0..units as i64).collect::<Vec<_>>(), "one by one");
+    assert_eq!(runs.into_inner(), units, "none was run again");
 }

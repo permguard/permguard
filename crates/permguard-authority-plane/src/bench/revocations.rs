@@ -30,7 +30,7 @@ const OTHER_HOST: &str =
     "permguard://acme.com/global/eu-west-1/platform/host/7d14c0e2-0000-7000-8000-0000000041b8";
 
 /// A key that signs DPoP proofs: a P-256 key, as a workload's credential key is.
-pub(super) struct Prover(EcdsaKeyPair);
+pub(crate) struct Prover(EcdsaKeyPair);
 
 impl Prover {
     /// The prover of `key`, the private key of a credential.
@@ -46,7 +46,7 @@ impl Prover {
     }
 
     /// A key of its own, no certificate's.
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::of(&rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key"))
     }
 
@@ -88,7 +88,12 @@ impl Prover {
 
     /// `request` with a proof of this key carrying the token endpoint's nonce.
     pub(super) fn proving(&self, bench: &Bench, request: &TokenRequest) -> TokenRequest {
-        let nonce = bench.authority.dpop_nonce().expect("a nonce");
+        self.proving_to(&bench.authority, request)
+    }
+
+    /// [`Self::proving`], to the token endpoint of `authority`.
+    pub(crate) fn proving_to(&self, authority: &Authority, request: &TokenRequest) -> TokenRequest {
+        let nonce = authority.dpop_nonce().expect("a nonce");
         TokenRequest {
             dpop: Some(DpopProof {
                 proof: self.proof(TOKEN_URL, Some(&nonce)),

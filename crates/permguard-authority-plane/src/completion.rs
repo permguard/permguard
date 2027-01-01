@@ -53,6 +53,29 @@ impl Completed {
     }
 }
 
+/// Runs `complete`, what a start completes, in one transaction in the turn of a change when the
+/// state is on `database`: the other replicas give tokens meanwhile ([`crate::issuing`]). On a
+/// volume, which one process holds, it runs as it is.
+pub fn in_its_turn(
+    database: Option<&permguard_postgres::Database>,
+    complete: impl Fn() -> Result<Completed, String>,
+) -> Result<Completed, String> {
+    let Some(database) = database else {
+        return complete();
+    };
+    database
+        // A statement the database failed, one it could not serialize among them, is the unit's
+        // failure, so the unit is run again; only the completion's own refusal is one.
+        .transaction_in_turn(crate::issuing::CHANGE, |unit| {
+            complete().map_err(|refusal| match unit.failure() {
+                Some(failed) => permguard_postgres::Failure::Db(failed),
+                None => permguard_postgres::Failure::Refused(refusal),
+            })
+        })
+        .map_err(|error| error.to_string())
+        .and_then(|completed| completed)
+}
+
 /// Whether `token` stands on `identities`: the identity of the longest match for its `sub` is
 /// `active`, admits the source that proved it, and gives toward its `aud`, by the catalogue's
 /// `permissions`, every element it carries, but the one that reads the caller's own identity.

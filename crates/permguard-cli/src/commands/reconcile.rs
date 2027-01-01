@@ -881,8 +881,9 @@ impl Restored<'_> {
                 issuer: None,
             },
         };
+        let engine = into.ordered().unwrap_or(self.engine);
         let settling = settle(
-            self.engine,
+            engine,
             self.marker_store,
             &self.marker,
             settled,
@@ -893,7 +894,7 @@ impl Restored<'_> {
             },
             || match watermark {
                 Some(opened) if watermark != proved => open_epoch(
-                    self.engine,
+                    engine,
                     awaiting.plane_id,
                     opened,
                     proved,
@@ -1734,7 +1735,12 @@ fn settle(
 
 /// The stopped Plane's stores of one space, which its mutations are written back into.
 enum Stores {
-    Authority(permguard_authority_plane::replay::State),
+    /// An Authority Plane's, and the engine each of whose operations is made in the turn of a change
+    /// among the tokens, as its stores on a database ask; none on a volume.
+    Authority(
+        permguard_authority_plane::replay::State,
+        Option<Arc<dyn Engine>>,
+    ),
     /// A Control Plane's catalog and fences, its registrations' registry and the journal of the
     /// memberships it coordinates.
     Control {
@@ -1744,6 +1750,16 @@ enum Stores {
     },
     /// The Host's own: what it holds of the Authority Plane, and its rings.
     Host(permguard_host::restore::host::State),
+}
+
+impl Stores {
+    /// The engine these stores are written back with, when they ask for one of their own.
+    fn ordered(&self) -> Option<&dyn Engine> {
+        match self {
+            Self::Authority(_, engine) => engine.as_deref(),
+            Self::Control { .. } | Self::Host(_) => None,
+        }
+    }
 }
 
 /// The mutations of one space, decoded, and the numbers no store is asked for.
@@ -1956,7 +1972,7 @@ impl Decoded {
                     }
                 }
             }
-            (Mutations::Authority(mutations), Stores::Authority(state)) => {
+            (Mutations::Authority(mutations), Stores::Authority(state, _)) => {
                 use permguard_authority_plane::replay;
                 for placed in mutations {
                     let mutation = placed.mutation.clone();
@@ -2034,7 +2050,7 @@ impl Decoded {
 /// The stores of `space` on the volume `held`.
 fn volume_stores(held: &Volume, space: &Space) -> Result<Stores, Failure> {
     match space.kind() {
-        Kind::AuthorityPlane => Ok(Stores::Authority(authority_state(held, space)?)),
+        Kind::AuthorityPlane => Ok(Stores::Authority(authority_state(held, space)?, None)),
         _ => {
             let data = held
                 .root()
@@ -2092,6 +2108,11 @@ fn shared_stores(host: &super::shared::OfflineHost, space: &Space) -> Result<Sto
                     revocations: stores.revocations,
                     successions: stores.successions,
                 },
+                Some(
+                    host.mutations
+                        .in_turn(permguard_authority_plane::issuing::TABLE)
+                        .map_err(Failure::internal)?,
+                ),
             ))
         }
         _ => {

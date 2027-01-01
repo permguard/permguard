@@ -20,13 +20,14 @@ use super::*;
 use crate::authority::{ChangeIdentity, TokenRequest, WriteIdentitySource};
 use crate::identities::IdentityState;
 
-const DP: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
+pub(super) const DP: &str =
+    "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
 const OTHER: &str = "permguard://acme.com/global/eu-west-1/platform/data-plane/orders-dp-01";
-const CP: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
+pub(super) const CP: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
 
 /// How many times a unit of work of one pool was run again.
 #[derive(Debug, Default)]
-struct Retries(AtomicU64);
+pub(super) struct Retries(pub(super) AtomicU64);
 
 impl Recorder for Retries {
     fn record(&self, metric: &Metric, _: &[Label<'_>], value: f64) {
@@ -42,14 +43,14 @@ impl Recorder for Retries {
 
 /// Replicas over one database: two that give tokens, and one that makes the changes, whose
 /// attempts are counted apart.
-struct Replicas {
+pub(super) struct Replicas {
     _case: permguard_host_postgres::testing::Scratch,
     _rings: AuthorityRings,
     issuing: [Authority; 2],
     changing: Authority,
     retries: Arc<Retries>,
     /// A session of no replica's.
-    third: Database,
+    pub(super) third: Database,
     ca: Ca,
     /// Another CA of the platform's, whose source the changes write.
     corporate: Ca,
@@ -57,7 +58,7 @@ struct Replicas {
 
 impl Replicas {
     /// `None`, with a line saying so, when the run names no server.
-    fn new(test: &str) -> Option<Self> {
+    pub(super) fn new(test: &str) -> Option<Self> {
         Self::made(test, false)
     }
 
@@ -168,20 +169,19 @@ impl Replicas {
 }
 
 /// The address the `at`th request comes from: past its rate, one address is told to slow down.
-fn address(at: u64) -> String {
+pub(super) fn address(at: u64) -> String {
     format!("198.18.{}.{}", at / 250, at % 250 + 1)
 }
 
-fn middle_and_longest(mut took: Vec<Duration>) -> (Duration, Duration) {
+pub(super) fn middle_and_longest(mut took: Vec<Duration>) -> (Duration, Duration) {
     took.sort_unstable();
     (took[took.len() / 2], *took.last().expect("one"))
 }
 
 /// SEC-044, D-047: four clients ask two replicas for tokens without a pause, and a third replica
 /// changes a source meanwhile. Each change is made, within the attempts a unit makes before it
-/// queues, and no request is refused for its turn. A token that loses to other tokens, sixteen
-/// times, is refused still, with no change about: that is no matter of turns. How long `/token`
-/// takes alone and beside the changes is printed.
+/// queues, and no token is refused. How long `/token` takes alone and beside the changes is
+/// printed.
 #[test]
 fn sec_044_a_change_gets_its_turn_while_tokens_are_asked_without_a_pause_on_postgresql() {
     const CHANGES: u64 = 8;
@@ -257,16 +257,15 @@ fn sec_044_a_change_gets_its_turn_while_tokens_are_asked_without_a_pause_on_post
             "{changes:?}"
         );
     }
-    for why in alone
+    let refused: Vec<_> = alone
         .iter()
         .chain(&beside)
         .filter_map(|(_, why)| why.as_ref())
-    {
-        assert!(
-            why.contains("could not be serialized in 16 attempts"),
-            "a token waits its turn and gets it: {why}"
-        );
-    }
+        .collect();
+    assert!(
+        refused.is_empty(),
+        "a token waits its turn and gets it: {refused:?}"
+    );
 }
 
 /// A change of each domain a change of the Authority Plane is made in, as its caller asks it.
@@ -279,9 +278,7 @@ fn said(refusal: permguard_core::Refusal) -> String {
 /// One change of every domain, each in the order of the domain's name.
 const CHANGES: [Change; 6] = [
     (crate::identities::DOMAIN, suspend_the_host),
-    (crate::identity_sources::DOMAIN, |replicas| {
-        replicas.give_a_crl(1).map(drop).map_err(said)
-    }),
+    (crate::identity_sources::DOMAIN, give_a_crl),
     (crate::authority::PLANS_DOMAIN, |replicas| {
         // Held for an approval, the change is planned: the plan is what is written.
         match replicas.give_a_crl(1).map_err(said) {
@@ -289,40 +286,50 @@ const CHANGES: [Change; 6] = [
             other => Err(format!("{other:?}")),
         }
     }),
-    (crate::revocations::DOMAIN, |replicas| {
-        let revoke = crate::authority::RevokeHost {
-            idempotency: Idempotency::none(),
-            identifier: "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9ab0".to_owned(),
-        };
-        let administrator = administrator(&[operations::TOKENS_REVOKE]);
-        replicas
-            .changing
-            .revoke_host(&administrator, revoke)
-            .map(drop)
-            .map_err(said)
-    }),
-    (crate::successions::DOMAIN, |replicas| {
-        let record = replicas.changing.platform_record().expect("a record");
-        replicas
-            .changing
-            .follow_platform(&record, true)
-            .map_err(said)
-    }),
-    (crate::tokens::DOMAIN, |replicas| {
-        let jti = replicas.tokens()[0].jti;
-        replicas
-            .changing
-            .revoke_token(
-                &administrator(&[operations::TOKENS_REVOKE]),
-                &permguard_core::identifier::Uuid::from_bytes(jti).to_string(),
-                crate::authority::RevokeToken {
-                    idempotency: Idempotency::none(),
-                },
-            )
-            .map(drop)
-            .map_err(said)
-    }),
+    (crate::revocations::DOMAIN, revoke_a_host),
+    (crate::successions::DOMAIN, follow_the_platform),
+    (crate::tokens::DOMAIN, revoke_a_token),
 ];
+
+pub(super) fn give_a_crl(replicas: &Replicas) -> Result<(), String> {
+    replicas.give_a_crl(1).map(drop).map_err(said)
+}
+
+pub(super) fn revoke_a_host(replicas: &Replicas) -> Result<(), String> {
+    let revoke = crate::authority::RevokeHost {
+        idempotency: Idempotency::none(),
+        identifier: "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9ab0"
+            .to_owned(),
+    };
+    replicas
+        .changing
+        .revoke_host(&administrator(&[operations::TOKENS_REVOKE]), revoke)
+        .map(drop)
+        .map_err(said)
+}
+
+pub(super) fn follow_the_platform(replicas: &Replicas) -> Result<(), String> {
+    let record = replicas.changing.platform_record().expect("a record");
+    replicas
+        .changing
+        .follow_platform(&record, true)
+        .map_err(said)
+}
+
+pub(super) fn revoke_a_token(replicas: &Replicas) -> Result<(), String> {
+    let jti = replicas.tokens()[0].jti;
+    replicas
+        .changing
+        .revoke_token(
+            &administrator(&[operations::TOKENS_REVOKE]),
+            &permguard_core::identifier::Uuid::from_bytes(jti).to_string(),
+            crate::authority::RevokeToken {
+                idempotency: Idempotency::none(),
+            },
+        )
+        .map(drop)
+        .map_err(said)
+}
 
 fn administrator(actions: &[&str]) -> permguard_core::authz::Actor {
     crate::bench::bearer(
@@ -331,7 +338,7 @@ fn administrator(actions: &[&str]) -> permguard_core::authz::Actor {
     )
 }
 
-fn suspend_the_host(replicas: &Replicas) -> Result<(), String> {
+pub(super) fn suspend_the_host(replicas: &Replicas) -> Result<(), String> {
     replicas
         .changing
         .set_identity_state(
@@ -350,14 +357,25 @@ fn suspend_the_host(replicas: &Replicas) -> Result<(), String> {
 }
 
 impl Replicas {
-    fn registry(&self) -> PostgresTokens {
+    pub(super) fn changing(&self) -> &Authority {
+        &self.changing
+    }
+
+    /// Gives [`DP`] a token, as a replica answers it.
+    pub(super) fn give_a_token(&self) {
+        self.issuing[0]
+            .issue_token(&certified(&self.ca, DP, CP), &address(0))
+            .expect("a token");
+    }
+
+    pub(super) fn registry(&self) -> PostgresTokens {
         PostgresTokens::new(
             self.third.clone(),
             crate::state::postgres::space(&self.third),
         )
     }
 
-    fn tokens(&self) -> Vec<crate::tokens::IssuedToken> {
+    pub(super) fn tokens(&self) -> Vec<crate::tokens::IssuedToken> {
         self.registry().live_tokens(0).expect("the tokens read")
     }
 
@@ -415,9 +433,7 @@ fn sec_044_a_change_of_every_domain_is_made_once_after_the_issues_under_way_on_p
         ) else {
             return;
         };
-        replicas.issuing[0]
-            .issue_token(&certified(&replicas.ca, DP, CP), &address(0))
-            .expect("a token before the change");
+        replicas.give_a_token();
         let (before, retried) = (replicas.changed(), replicas.retried());
         let held = issue_under_way(&replicas.third);
         std::thread::scope(|scope| {
@@ -489,9 +505,7 @@ fn a_turn_not_given_in_time_is_refused_within_the_request_on_postgresql() {
 
     let changing = replicas
         .third
-        .begin_in_turn(permguard_postgres::database::Turn::alone(
-            crate::issuing::TABLE,
-        ))
+        .begin_in_turn(crate::issuing::CHANGE)
         .expect("the turn of a change");
     let request = certified(&replicas.ca, DP, CP);
     let issue = || replicas.issuing[0].issue_token(&request, &address(1));

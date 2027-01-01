@@ -362,6 +362,10 @@ is cut.
   A token is issued wholly before a change or wholly after it, as before.
   A change, or a token, that waits longer than half of `limits.request_timeout` is refused, `503`, and nothing of it is done: ask again.
   In one database the Authority Planes of several spaces wait for each other.
+- **On `postgresql-s3`, tokens asked for at the same time do not run again for each other.**
+  Before, two that overlapped conflicted in PostgreSQL though neither was wrong, and one was made again: a few clients asking without a pause waited for seconds, and a token that lost 16 times was refused.
+  Each now draws from a status list no other token holds, and waits only for what it must agree on with another: a `jti`, or how much its Identity Source has room for.
+  No refusal is weaker: a `jti` is spent once, and a source never holds more than its bound.
 - **`restore reconcile` says what holds the changes it could not make.**
   Before, it said that a backup held them also when the database did not answer.
 - **A list of Identity Sources is read over gRPC whatever their CRLs weigh.**

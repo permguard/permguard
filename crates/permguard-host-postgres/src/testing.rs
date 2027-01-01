@@ -42,6 +42,8 @@ pub fn scratch(server: &Server) -> Scratch {
 pub struct Cases {
     server: Server,
     owners: Vec<Schema>,
+    /// The table every operation takes its turn at, alone.
+    turns: Option<&'static str>,
     made: std::sync::Mutex<Vec<Scratch>>,
 }
 
@@ -56,7 +58,17 @@ impl Cases {
         Self {
             server,
             owners: owners.to_vec(),
+            turns: None,
             made: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// These cases, each operation made in a turn alone at `table`, as a Plane's that takes turns.
+    #[must_use]
+    pub fn in_turn(self, table: &'static str) -> Self {
+        Self {
+            turns: Some(table),
+            ..self
         }
     }
 
@@ -88,11 +100,15 @@ impl Cases {
         work: &mut dyn FnMut(&permguard_host::operations::mutation::Applying<'_>),
     ) {
         use permguard_host::operations::journal::Initiator;
-        use permguard_host::operations::mutation::{Applied, Begin, run_checked_on};
+        use permguard_host::operations::mutation::{Applied, Begin, Engine, run_checked_on};
 
-        let engine = engine(self.current());
+        let engine: std::sync::Arc<dyn Engine> = std::sync::Arc::new(engine(self.current()));
+        let engine = match self.turns {
+            Some(table) => engine.in_turn(table).expect("a database gives turns"),
+            None => engine,
+        };
         run_checked_on::<(), String>(
-            &engine,
+            engine.as_ref(),
             Begin {
                 domain,
                 operation: "suite.operation",

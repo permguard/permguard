@@ -149,11 +149,28 @@ impl<T: Item> PostgresTable<T> {
         self.plane.as_bytes()
     }
 
+    /// Runs `work`, which only reads, in the unit of work this thread is inside, and in a
+    /// transaction of its own otherwise.
     fn within<R>(
         &self,
         work: impl Fn(&Unit) -> Result<R, Failure<StateError>>,
     ) -> Result<R, StateError> {
         self.database.transaction(work)?
+    }
+
+    /// Runs `work`, which writes, in the turn of a change among the tokens ([`crate::issuing`]):
+    /// the one the unit of work this thread is inside holds, and one of its own otherwise. A unit
+    /// that holds none is refused. The sources' signed document alone takes no turn: no issue reads
+    /// it, and its publication has an order of its own ([`crate::issuing::Issuing::alone`]).
+    fn writing<R>(
+        &self,
+        work: impl Fn(&Unit) -> Result<R, Failure<StateError>>,
+    ) -> Result<R, StateError> {
+        if self.store == crate::authority::PUBLISHED_STORE {
+            return self.within(work);
+        }
+        self.database
+            .transaction_in_turn(crate::issuing::CHANGE, work)?
     }
 
     /// The items `condition` keeps, by key: the space's own under the table's store, or a table of
@@ -205,7 +222,7 @@ impl<T: Item> PostgresTable<T> {
                 .map_err(|_| Failure::Refused(StateError::Invalid("a revision past range".into())))
         };
         let plane = self.plane();
-        self.within(|unit| {
+        self.writing(|unit| {
             let raised = unit.execute(
                 "UPDATE permguard_authority_revisions SET revision = $2
                  WHERE plane_id = $3 AND store = $1 AND revision = 0",
@@ -431,7 +448,7 @@ impl<T: Item> Table<T> for PostgresTable<T> {
         placed(&items, matches!(self.rows, Rows::Tenants(_)))?;
         let at = i64::try_from(now).map_err(|_| StateError::Invalid("a time past range".into()))?;
         let plane = self.plane();
-        self.within(|unit| {
+        self.writing(|unit| {
             let revision: i64 = unit
                 .query_one(
                     "UPDATE permguard_authority_revisions SET revision = revision + 1
@@ -494,7 +511,7 @@ impl<T: Item> Table<T> for PostgresTable<T> {
         };
         let tenant = tenant.to_string();
         let plane = self.plane();
-        self.within(|unit| {
+        self.writing(|unit| {
             Ok(unit.execute(
                 &format!("DELETE FROM {table} WHERE plane_id = $1 AND tenant = $2"),
                 &[&plane, &tenant],

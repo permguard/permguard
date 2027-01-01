@@ -524,21 +524,8 @@ fn compose(
         )?;
         Ok::<_, String>(completed)
     };
-    let completion = match &backend {
-        Some(stores) => stores
-            .database
-            // A statement the database failed, one it could not serialize among them, is the
-            // unit's failure, so the unit is run again; only the completion's own refusal is one.
-            .transaction(|unit| {
-                completing().map_err(|refusal| match unit.failure() {
-                    Some(failed) => permguard_postgres::Failure::Db(failed),
-                    None => permguard_postgres::Failure::Refused(refusal),
-                })
-            })
-            .map_err(|error| error.to_string())
-            .and_then(|completed| completed),
-        None => completing(),
-    };
+    let completion =
+        crate::completion::in_its_turn(backend.as_ref().map(|stores| &stores.database), completing);
     let completed = match completion {
         Ok(completed) if completed.is_empty() => None,
         Ok(completed) => {

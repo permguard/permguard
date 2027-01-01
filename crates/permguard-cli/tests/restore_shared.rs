@@ -1378,6 +1378,70 @@ fn d_884_a_space_is_removed_offline_under_the_hosts_lease_on_postgresql_and_s3()
     );
 }
 
+/// SEC-044, D-048: an Authority Plane's space is removed in the turn of a change among the tokens.
+/// The Host's lease is no instance's once it has started, so a token may be given still: the
+/// removal waits for it, its space registered meanwhile, and is done once it has ended.
+#[test]
+fn sec_044_an_authority_planes_space_is_removed_after_the_tokens_under_way_on_postgresql_and_s3() {
+    let test = "sec_044_an_authority_planes_space_is_removed_after_the_tokens_under_way_on_postgresql_and_s3";
+    let Some(snapshot) = Snapshot::new(test) else {
+        return;
+    };
+    let spaces = snapshot.start(&[AUTHORITY, CONTROL]);
+    let authority = plane(&spaces, AUTHORITY);
+    let database = &snapshot.schema.database;
+    let waiting = || -> i64 {
+        database
+            .write(|unit| {
+                Ok(unit
+                    .query_one(
+                        "SELECT count(*) FROM pg_locks
+                         WHERE relation = to_regclass($1) AND NOT granted",
+                        &[&permguard_authority_plane::issuing::TABLE],
+                    )?
+                    .get(0))
+            })
+            .expect("the locks read")
+    };
+
+    let token = database
+        .begin_in_turn(permguard_authority_plane::issuing::ISSUE)
+        .expect("a token's turn");
+    let space = authority.to_string();
+    let mut removal = snapshot
+        .runner(&[
+            "host",
+            "spaces",
+            "remove",
+            "--space",
+            &space,
+            "--confirm",
+            AUTHORITY,
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the binary runs");
+    let started = std::time::Instant::now();
+    while waiting() == 0 {
+        let ended = removal.try_wait().expect("asked");
+        assert!(ended.is_none(), "removed beside a token: {ended:?}");
+        assert!(started.elapsed() < Duration::from_secs(60), "none waits");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        snapshot.registry().get(authority).is_some(),
+        "nothing is removed before its turn"
+    );
+    token.commit().expect("the token is given");
+    drop(token);
+
+    let removed = json(&removal.wait_with_output().expect("ended"));
+    assert_eq!(removed["identifier"], AUTHORITY, "{removed}");
+    let registry = snapshot.registry();
+    assert!(registry.get(authority).is_none(), "out of the registry");
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
