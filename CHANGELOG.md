@@ -42,6 +42,10 @@ is cut.
   Each carries `helm.sh/resource-policy: keep` now, and with `persistence.perReplica` its StatefulSet says `Retain`.
   An uninstall leaves them: list them with `kubectl get pvc --selector app.kubernetes.io/instance=<release>`, and delete them with `kubectl delete pvc` once nothing needs them.
   The same release installed again in its namespace takes them back, and a release of another name is refused them, and the names kept in `<fullname>-names`, with the commands that hand them over.
+- **An upgrade of the Helm chart no longer changes the claim template of a StatefulSet.**
+  The template carried the chart's version among its labels, and Kubernetes refuses an update of it, so an upgrade to another version failed for every Data Plane group that keeps a volume and for `persistence.perReplica`, with `updates to statefulset spec for fields other than … are forbidden`.
+  A new StatefulSet's names no version, and one that runs keeps the labels it was made with.
+  A tool that renders the chart without the cluster, as `helm template` does, cannot read them: for a release made by 0.4.4 or earlier delete the StatefulSet once with `kubectl delete statefulset <name> --cascade=orphan`, which leaves its Pods and its claims, and apply the new one.
 - **For a gRPC method a document writes in `x-grpc-unmapped-rpcs`, the entry says who may ask it.**
   Each carries an `x-permguard-endpoint`, as an operation does.
 - **A membership's task a server does not know is refused as not served, by its name.**

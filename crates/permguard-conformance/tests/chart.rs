@@ -1376,6 +1376,59 @@ fn what_another_release_kept_is_refused_with_what_to_do() {
     }
 }
 
+/// A StatefulSet's claim templates never change: Kubernetes refuses an update of them, so one that
+/// named the chart's version would refuse every upgrade to another. A new StatefulSet's name none,
+/// and one that runs already, as a release up to 0.4.4 made it, keeps the labels it was made with.
+#[test]
+fn an_upgrade_leaves_the_claim_templates_as_they_are() {
+    let values = format!(
+        "persistence: {{ enabled: true, perReplica: true }}\n{SHARED_PLANES}commonLabels: {{ team: identity }}\n"
+    );
+    let labels = |workload: &Value| {
+        workload["spec"]["volumeClaimTemplates"][0]["metadata"]["labels"]
+            .as_object()
+            .expect("the claim's labels")
+            .clone()
+    };
+    let fresh = render(&values);
+    let stateful = fresh.all("StatefulSet");
+    assert_eq!(stateful.len(), 5, "every workload, and the group");
+    let mut running = BTreeMap::new();
+    for workload in stateful {
+        let name = workload["metadata"]["name"].as_str().unwrap();
+        let mut made = labels(workload);
+        for versioned in ["helm.sh/chart", "app.kubernetes.io/version"] {
+            assert!(made.get(versioned).is_none(), "{name}: {made:?}");
+        }
+        // What an operator finds its claims by.
+        assert_eq!(made["app.kubernetes.io/instance"], "permguard", "{name}");
+        assert_eq!(made["team"], "identity", "{name}");
+        made.insert("helm.sh/chart".to_owned(), json!("permguard-0.4.4"));
+        made.insert("app.kubernetes.io/version".to_owned(), json!("0.4.4"));
+        made.remove("team");
+        let mut live = workload.clone();
+        live["spec"]["volumeClaimTemplates"][0]["metadata"]["labels"] = Value::Object(made);
+        live["metadata"]["annotations"] = json!({
+            "meta.helm.sh/release-name": "permguard",
+            "meta.helm.sh/release-namespace": "pg",
+        });
+        running.insert(
+            format!("/apis/apps/v1/namespaces/pg/statefulsets/{name}"),
+            live,
+        );
+    }
+    let upgraded = render_over(&values, running.clone())
+        .unwrap_or_else(|error| panic!("the upgrade renders: {error}"));
+    for (path, live) in &running {
+        let name = live["metadata"]["name"].as_str().unwrap();
+        assert_eq!(
+            upgraded.get("StatefulSet", name)["spec"]["volumeClaimTemplates"],
+            live["spec"]["volumeClaimTemplates"],
+            "{path}"
+        );
+    }
+}
+
 /// The pod specs a document holds, the drain Job's template of a ConfigMap's `job.json` included:
 /// every object that lists `containers`.
 fn pod_specs(document: &Value, found: &mut Vec<Value>) {

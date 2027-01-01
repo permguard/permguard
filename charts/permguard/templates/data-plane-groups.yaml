@@ -204,7 +204,7 @@ spec:
     - metadata:
         name: state
         labels:
-          {{- include "permguard.groupLabels" (dict "root" $ "group" $g) | nindent 10 }}
+          {{- include "permguard.claimTemplateLabels" (dict "root" $ "name" $g.base "labels" (include "permguard.groupLabels" (dict "root" $ "group" $g))) | nindent 10 }}
       spec:
         accessModes:
           {{- if $g.persistence.accessModes }}

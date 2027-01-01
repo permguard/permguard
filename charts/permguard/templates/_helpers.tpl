@@ -253,6 +253,19 @@ spec:
 {{- end -}}
 
 {{/*
+The labels of a StatefulSet's claim template, which Kubernetes lets no update change: those of the
+workload without the versions, which the next chart would change, and those the StatefulSet was made
+with once it runs, whatever they are. Takes `(dict "root" $ "name" … "labels" …)`, the labels as YAML.
+*/}}
+{{- define "permguard.claimTemplateLabels" -}}
+{{- $labels := omit (fromYaml .labels) "helm.sh/chart" "app.kubernetes.io/version" -}}
+{{- with (lookup "apps/v1" "StatefulSet" .root.Release.Namespace .name) -}}
+{{- $labels = (index .spec.volumeClaimTemplates 0).metadata.labels -}}
+{{- end -}}
+{{- toYaml $labels -}}
+{{- end -}}
+
+{{/*
 What the chart keeps when a release goes is taken back by the release of its name and namespace
 alone: Helm adopts an object whose ownership annotations name the release, and stops at any other
 with a message about metadata. Said here first, with what to do. A render that reads no cluster

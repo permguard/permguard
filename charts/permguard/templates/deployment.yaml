@@ -258,7 +258,7 @@ spec:
     - metadata:
         name: state
         labels:
-          {{- include "permguard.componentLabels" (dict "root" $ "component" $component) | nindent 10 }}
+          {{- include "permguard.claimTemplateLabels" (dict "root" $ "name" (printf "%s-%s" (include "permguard.fullname" $) $component) "labels" (include "permguard.componentLabels" (dict "root" $ "component" $component))) | nindent 10 }}
       spec:
         accessModes:
           {{- toYaml $.Values.persistence.accessModes | nindent 10 }}
