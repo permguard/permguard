@@ -4531,6 +4531,115 @@ async fn the_host_api_serves_what_the_parts_of_the_host_bring() {
     }
 }
 
+/// D-040: without the memberships no operation of theirs is there, whichever it is: what the Host's
+/// API serves only with them is every route below their resources and their two gRPC services, and
+/// each of those is answered as one that does not exist, to the administrator.
+#[tokio::test]
+async fn a_host_without_the_memberships_serves_no_operation_of_theirs() {
+    use permguard_server::plane::routes::Served;
+
+    let served_with = |memberships: bool| {
+        let parts = Parts {
+            memberships,
+            streams: true,
+        };
+        let (api, members, _) = host_with(&format!("memberships-{memberships}"), parts);
+        host_api::routes(
+            api,
+            members,
+            Disclosure::Full,
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
+        )
+    };
+    let of_theirs = |served: &Served| match served {
+        Served::Route(_, path) => path
+            .strip_prefix("/host/v1/")
+            .and_then(|rest| rest.split('/').next())
+            .is_some_and(|resource| {
+                ["members", "memberships", "imports", "tasks", "sessions"].contains(&resource)
+            }),
+        Served::Service(name) => {
+            name.ends_with(".MembershipService") || name.ends_with(".GrantService")
+        }
+    };
+    let (with, without) = (served_with(true), served_with(false));
+    let left: Vec<&Served> = without
+        .served()
+        .iter()
+        .filter(|one| of_theirs(one))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    let theirs: Vec<&Served> = with
+        .served()
+        .iter()
+        .filter(|one| !without.served().contains(one))
+        .collect();
+    assert!(theirs.iter().all(|one| of_theirs(one)), "{theirs:?}");
+
+    let router = without
+        .into_router()
+        .layer(ActorLayer::new(Arc::new(Bearers)));
+    let mut operations = 0;
+    let mut services = Vec::new();
+    for served in theirs {
+        let (method, path) = match served {
+            Served::Route(method, path) => (method, path),
+            Served::Service(name) => {
+                services.push(*name);
+                continue;
+            }
+        };
+        let named: Vec<&str> = path
+            .split('/')
+            .map(|segment| {
+                if segment.starts_with('{') {
+                    "one"
+                } else {
+                    segment
+                }
+            })
+            .collect();
+        let request = Request::builder()
+            .method(method.clone())
+            .uri(named.join("/"))
+            .header("authorization", format!("Bearer {ADMIN}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from("{}"))
+            .expect("a request");
+        let answered = router.clone().oneshot(request).await.expect("answered");
+        assert_eq!(answered.status(), StatusCode::NOT_FOUND, "{method} {path}");
+        operations += 1;
+    }
+    assert_eq!(operations, 27, "the routes of the memberships");
+
+    services.sort_unstable();
+    assert_eq!(
+        services,
+        [
+            "permguard.host.v1.GrantService",
+            "permguard.host.v1.MembershipService"
+        ]
+    );
+    let contract = include_str!("../../../contracts/proto/permguard/host/v1/host.proto");
+    for service in services {
+        let name = service.rsplit('.').next().expect("its name");
+        let (_, stated) = contract
+            .split_once(&format!("service {name} {{"))
+            .expect("the contract states it");
+        let (stated, _) = stated.split_once("\n}").expect("its end");
+        let methods: Vec<&str> = stated
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("rpc ")?.split('(').next())
+            .collect();
+        assert!(!methods.is_empty(), "{service}");
+        for method in methods {
+            let path = format!("/{service}/{method}");
+            let answered = grpc_status_as(router.clone(), &path, Some(ADMIN)).await;
+            assert_eq!(answered.as_deref(), Some("12"), "{path}");
+        }
+    }
+}
+
 /// The Peer API listener: none without `peer.addr`; with it, refused at start when no Control,
 /// Audit or Inventory Plane of the Host serves there, or when a space's certificate names no DNS
 /// name, since a caller picks a space's credential by its server name.
