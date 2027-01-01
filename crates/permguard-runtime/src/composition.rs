@@ -21,6 +21,14 @@
 //!
 //! No listener is bound here, no signal handler installed and no runtime created: the start runs
 //! on the Tokio runtime of whoever calls it.
+//!
+//! [`Composition::serve`] takes the phases of a start in turn (`req5-plane-isolation.md` The phases
+//! of a start). Each is a module of its own and answers what it acquired, released in the reverse
+//! order when the start ends or a later phase fails.
+//!
+//! | Phase       | What it does                                                                 |
+//! | ----------- | ---------------------------------------------------------------------------- |
+//! | `admission` | chooses the backend, listens for the stop, judges process and volume private |
 
 use std::env;
 use std::io::Write;
@@ -43,6 +51,10 @@ use permguard_offline::keys::resolve_root;
 use crate::banner::Banner;
 use crate::task_slots::TaskSlots;
 use crate::tasks::Tasks;
+
+mod admission;
+#[cfg(test)]
+mod testing;
 
 /// What a build does when it is asked to re-read what it can.
 pub type ReloadHandler = Arc<dyn Fn() + Send + Sync>;
@@ -1723,89 +1735,8 @@ impl Composition {
         config_file: &Path,
         out: &mut dyn Write,
     ) -> Result<()> {
-        // The backend is chosen here, per process (iteration 03, decision E7). A build that
-        // registered no adapter for the other backend serves from files alone: a configuration
-        // that names it is refused before anything is opened, never served from a volume it did
-        // not ask for. A Plane may keep its state on files alone (E6, decision X111).
+        let admission::Admitted { shutdown, declared } = self.admit(config)?;
         let on_volume = config.storage_backend().has_volume();
-        // What the selected Planes declare, read once.
-        let declared = self.declarations(config);
-        if !on_volume && self.shared_backend.is_none() {
-            anyhow::bail!(
-                "storage.backend is `{}`, and this build serves from `{}` alone",
-                config.storage_backend().as_str(),
-                permguard_core::volume::Backend::Files.as_str()
-            );
-        }
-        let on_files_alone = declared
-            .iter()
-            .find(|declaration| declaration.is_on_files_alone())
-            .map(Declaration::plane);
-        if let Some(plane) = on_files_alone.filter(|_| !on_volume) {
-            let what = permguard_host::credential::Space::of_plane(plane).map_or_else(
-                || format!("the plane `{plane}`"),
-                |space| space.what.to_owned(),
-            );
-            anyhow::bail!(
-                "storage.backend is `{}`, and a process that runs {what} keeps its state on `{}`: \
-                 run {what} in a process of its own",
-                config.storage_backend().as_str(),
-                permguard_core::volume::Backend::Files.as_str()
-            );
-        }
-
-        // First, before anything that takes time. Preparing a volume generates keys and writes them
-        // down, and a stop signal that arrives while that is happening is a stop signal the process
-        // has to survive — the alternative is dying where it stands, halfway through writing the
-        // material it will be asked for on the next start. What this resolves to is awaited far
-        // below; that it is listening starts here.
-        let shutdown = match (&self.shutdown_factory, &self.process_shutdown) {
-            (Some(factory), _) => factory(),
-            // A recovery drain (TD-2) stops as soon as it has started: Load has resumed what an
-            // earlier drain left, and the drain that follows ships the rest or says it did not.
-            (None, _) if config.shutdown_recover_drain() => {
-                Box::pin(async {}) as permguard_core::BoxFuture<'static, ()>
-            }
-            // The process's own stop signals, which whoever owns the process listens for: this
-            // package installs no signal handler.
-            (None, Some(listen)) => listen(),
-            (None, None) => bail!(
-                "this composition was given no way to be stopped: compose a shutdown signal, or \
-                 the process's own"
-            ),
-        };
-
-        // An unfederated Host runs no space (`req1-iam-community.md` Trust: federated or
-        // unfederated): a Plane that needs one is refused before the volume is touched.
-        self.refuse_spaces_unfederated(config)?;
-
-        // The process and the volume are private before the claim writes or reads anything on it
-        // (TS-5): core dumps disabled, no root, every entry the process's own and owner-only, no
-        // link. A volume not yet created has nothing to judge, and is created owner-only. From
-        // `production` a shortfall stops Bootstrap; below, each is logged with its code.
-        let hardened =
-            permguard_host::hardening::harden(config.working_dir(), config.assurance().profile())
-                .with_context(|| {
-                format!(
-                    "verifying the process and the volume at {} are private",
-                    config.working_dir().display()
-                )
-            })?;
-        for shortfall in &hardened.reported {
-            tracing::warn!(
-                event.name = "host.hardening_reported",
-                code = shortfall.code,
-                detail = %shortfall.detail,
-                "accepted under `development`, refused from `production`"
-            );
-        }
-        tracing::info!(
-            event.name = "host.hardened",
-            directories = hardened.directories,
-            files = hardened.files,
-            reported = hardened.reported.len(),
-            "the process and the volume were verified private"
-        );
 
         // The volume is claimed before anything writes to it — the provisioner, the stores — and
         // held until this returns: a second process on the same mount fails here instead of writing
