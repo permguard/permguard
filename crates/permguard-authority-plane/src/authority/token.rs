@@ -78,7 +78,7 @@ fn seen(proved: &Proved) -> Result<Option<SeenCertificate>, TokenRefusal> {
     let Some(certificate) = &proved.certificate else {
         return Ok(None);
     };
-    let Some(issuer) = &certificate.issuer else {
+    let Some(issued) = certificate.path.first() else {
         return Ok(None);
     };
     let Some(not_after) = proved.not_after else {
@@ -90,9 +90,8 @@ fn seen(proved: &Proved) -> Result<Option<SeenCertificate>, TokenRefusal> {
     Ok(Some(SeenCertificate {
         source: proved.source.key(),
         certificate: certificate.thumbprint.clone(),
-        issuer: issuer.clone(),
-        serial: certificate.serial.clone(),
-        anchor: certificate.anchor.clone(),
+        issuer_key: issued.issuer_key.clone(),
+        serial: issued.serial.clone(),
         key: certificate.key.clone(),
         until: not_after.saturating_add(CLOCK_SKEW),
     }))
@@ -949,8 +948,11 @@ mod tests {
             thumbprint: "x5t".to_owned(),
             key: Some("jkt".to_owned()),
             anchor: "ab".repeat(32),
-            issuer: Some("a1".repeat(32)),
             serial: "05".to_owned(),
+            path: vec![permguard_core::extension::IssuedCertificate {
+                issuer_key: "a1".repeat(32),
+                serial: "05".to_owned(),
+            }],
         };
         let proved = Proved {
             source: crate::identity_sources::SourceRef {
@@ -972,9 +974,8 @@ mod tests {
             Some(SeenCertificate {
                 source: "platform/acme-ca".to_owned(),
                 certificate: "x5t".to_owned(),
-                issuer: "a1".repeat(32),
+                issuer_key: "a1".repeat(32),
                 serial: "05".to_owned(),
-                anchor: "ab".repeat(32),
                 key: Some("jkt".to_owned()),
                 until: 1_000 + CLOCK_SKEW,
             })
@@ -985,7 +986,7 @@ mod tests {
             ..proved.clone()
         };
         let without = permguard_core::extension::CertificateProof {
-            issuer: None,
+            path: Vec::new(),
             ..certificate.clone()
         };
         assert_eq!(seen(&of(Some(without), Some(1_000))).expect("read"), None);

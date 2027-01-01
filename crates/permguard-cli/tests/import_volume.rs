@@ -275,9 +275,8 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
     let seen = permguard_authority_plane::tokens::SeenCertificate {
         source: "platform/acme-ca".to_owned(),
         certificate: "x5t".to_owned(),
-        issuer: "a1".repeat(32),
+        issuer_key: "a1".repeat(32),
         serial: "05".to_owned(),
-        anchor: "ab".repeat(32),
         key: Some("jkt".to_owned()),
         until: NOW + 90 * 86_400,
     };
@@ -556,7 +555,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
         authority
             .tokens
             .certificates(
-                &[(seen.issuer.clone(), [seen.serial.clone()].into())].into(),
+                &[(seen.issuer_key.clone(), [seen.serial.clone()].into())].into(),
                 NOW
             )
             .expect("read"),

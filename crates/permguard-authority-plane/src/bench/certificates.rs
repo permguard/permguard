@@ -26,7 +26,10 @@ fn recorded(bench: &Bench, proof: &x509::Proof) -> Vec<SeenCertificate> {
     bench
         .tokens
         .certificates(
-            &Listed::from([(proof.issuer.clone(), [proof.serial.clone()].into())]),
+            &Listed::from([(
+                proof.path[0].issuer_key.clone(),
+                [proof.serial.clone()].into(),
+            )]),
             now(),
         )
         .expect("the certificates read")
@@ -60,9 +63,8 @@ fn sec_008_a_certificate_given_a_token_is_recorded_and_an_svid_is_not() {
         vec![SeenCertificate {
             source: "platform/acme-ca".to_owned(),
             certificate: proof.certificate.clone(),
-            issuer: proof.issuer.clone(),
+            issuer_key: proof.path[0].issuer_key.clone(),
             serial: proof.serial.clone(),
-            anchor: proof.anchor.clone(),
             key: proof.key.clone(),
             until: proof.not_after + permguard_host::authz::access_tokens::CLOCK_SKEW,
         }]
@@ -477,6 +479,127 @@ fn sec_008_a_crl_of_the_second_of_two_anchors_of_one_name_revokes_what_it_lists(
     assert_eq!(denied(&bench).len(), 1);
 }
 
+/// A CA is its public key, not its name: of two anchors of one name, each with a certificate
+/// numbered 5, the CRL of the first ends the token and denies the key of its own, and leaves the
+/// other's.
+#[test]
+fn sec_008_a_crl_of_one_of_two_anchors_of_one_name_leaves_the_other_s_certificates() {
+    let bench = bench("crl-namesake-anchors");
+    bench.seed(identity(
+        DP,
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
+    let namesake = Ca::new("acme CA", None);
+    let anchors = [&bench.ca, &namesake];
+    rewrite(
+        &bench,
+        "acme-ca",
+        holding(&anchors, Some(crls(&anchors, &[]))),
+    );
+    let (ours, _) = bench.ca.issue_serial(DP, &[5]);
+    let (theirs, _) = namesake.issue_serial(DP, &[5]);
+    for certificate in [&ours, &theirs] {
+        bench.issue(&presenting(certificate)).expect("a token");
+    }
+    assert_eq!(
+        rewrite(
+            &bench,
+            "acme-ca",
+            holding(&anchors, Some(crls(&anchors, &[&ours]))),
+        ),
+        1,
+        "the token of its own certificate alone"
+    );
+    assert_eq!(
+        denied(&bench),
+        [(
+            proof_of(&ours, &bench.ca).key.expect("a thumbprint"),
+            "platform/acme-ca".to_owned(),
+            "05".to_owned()
+        )]
+    );
+    bench
+        .issue(&presenting(&theirs))
+        .expect("the namesake's certificate of the same number");
+}
+
+/// A CA is its public key, not its certificate: renewed with the same key and given to another
+/// source of its tenant, its CRL denies the key of a certificate that got a token under the
+/// certificate it had before.
+#[test]
+fn sec_008_a_ca_renewed_with_its_key_and_moved_still_denies() {
+    let timed = Timed::new("crl-ca-renewed-moved");
+    let bench = &timed.bench;
+    let (certificate, _) = bench.ca.issue(DP);
+    bench.issue(&presenting(&certificate)).expect("a token");
+    timed.outlive_the_tokens();
+
+    let renewed = bench.ca.renewed();
+    let mut moved = x509_source(Tenant::Platform, "payments-ca", &renewed);
+    moved
+        .settings
+        .insert("crl".to_owned(), crls(&[&renewed], &[&certificate]));
+    bench.trust(&moved);
+    any_change(bench);
+    assert_eq!(
+        denied(bench),
+        [(
+            proof_of(&certificate, &bench.ca).key.expect("a thumbprint"),
+            "platform/payments-ca".to_owned(),
+            proof_of(&certificate, &bench.ca).serial
+        )]
+    );
+}
+
+/// The CA that signs certificates below its root: one source is anchored at the root and proves
+/// them, another at that CA and holds its CRL, which denies what the first gave a token.
+#[test]
+fn sec_008_a_crl_of_an_intermediate_s_source_denies_what_its_root_s_source_proved() {
+    let timed = Timed::new("crl-root-and-intermediate");
+    let bench = &timed.bench;
+    let root = Ca::root("corporate root");
+    let issuing = root.intermediate("corporate issuing CA");
+    rewrite(bench, "acme-ca", holding(&[&root], None));
+    let (certificate, _) = issuing.issue(DP);
+    bench
+        .issue(&TokenRequest {
+            chain: vec![certificate.clone(), issuing.der()],
+            ..presenting(&certificate)
+        })
+        .expect("a token");
+    timed.outlive_the_tokens();
+
+    let mut below = x509_source(Tenant::Platform, "issuing-ca", &issuing);
+    below
+        .settings
+        .insert("crl".to_owned(), crls(&[&issuing], &[&certificate]));
+    bench.trust(&below);
+    any_change(bench);
+    assert_eq!(
+        denied(bench),
+        [(
+            proof_of(&certificate, &issuing).key.expect("a thumbprint"),
+            "platform/issuing-ca".to_owned(),
+            proof_of(&certificate, &issuing).serial
+        )]
+    );
+}
+
+/// A change of a source that changes no CRL: every change reads every CRL held. The source takes
+/// another CA each time, since a change that asks for what is held already writes nothing.
+fn any_change(bench: &Bench) {
+    bench.trust(&x509_source(
+        Tenant::Platform,
+        "another-ca",
+        &Ca::new("another CA", None),
+    ));
+    rewrite(
+        bench,
+        "another-ca",
+        holding(&[&Ca::new("another CA 2", None)], None),
+    );
+}
+
 /// A CA given to another source of its tenant still denies: the CRL the new source holds finds
 /// what its certificates obtained under the old one, by their anchor. The same CA in another tenant
 /// denies nothing of this one's, nor does another CA of the same name.
@@ -513,12 +636,6 @@ fn sec_008_a_ca_moved_to_another_source_still_denies() {
             .insert("crl".to_owned(), crls(&[ca], &[&certificate]));
         source
     };
-    // A change of any source reads every CRL: this one takes an anchor more each time, since a
-    // change that asks for what is held already writes nothing.
-    let change = || {
-        let another = Ca::new("acme CA 2", None);
-        rewrite(bench, "acme-ca", holding(&[&bench.ca, &another], None));
-    };
     for (source, why) in [
         (
             with_crl(crate::test_account(), "team-ca", &moved),
@@ -530,11 +647,11 @@ fn sec_008_a_ca_moved_to_another_source_still_denies() {
         ),
     ] {
         bench.trust(&source);
-        change();
+        any_change(bench);
         assert!(denied(bench).is_empty(), "{why}");
     }
     bench.trust(&with_crl(Tenant::Platform, "payments-ca", &moved));
-    change();
+    any_change(bench);
     assert_eq!(
         denied(bench),
         [(
@@ -665,9 +782,8 @@ fn sec_008_a_crl_of_a_thousand_certificates_denies_their_keys_in_one_change() {
                     seen: Some(SeenCertificate {
                         source: "platform/acme-ca".to_owned(),
                         certificate: format!("x5t-{at}"),
-                        issuer: proof.issuer.clone(),
+                        issuer_key: proof.path[0].issuer_key.clone(),
                         serial,
-                        anchor: proof.anchor.clone(),
                         key: Some(format!("jkt-{at}")),
                         until: proof.not_after,
                     }),
@@ -837,6 +953,32 @@ mod sec_042_on_postgresql {
         super::super::on_postgresql(
             "sec_008_a_crl_of_the_second_of_two_anchors_of_one_name_revokes_what_it_lists_on_postgresql",
             super::sec_008_a_crl_of_the_second_of_two_anchors_of_one_name_revokes_what_it_lists,
+        );
+    }
+
+    #[test]
+    fn sec_008_a_crl_of_one_of_two_anchors_of_one_name_leaves_the_other_s_certificates_on_postgresql()
+     {
+        super::super::on_postgresql(
+            "sec_008_a_crl_of_one_of_two_anchors_of_one_name_leaves_the_other_s_certificates_on_postgresql",
+            super::sec_008_a_crl_of_one_of_two_anchors_of_one_name_leaves_the_other_s_certificates,
+        );
+    }
+
+    #[test]
+    fn sec_008_a_ca_renewed_with_its_key_and_moved_still_denies_on_postgresql() {
+        super::super::on_postgresql(
+            "sec_008_a_ca_renewed_with_its_key_and_moved_still_denies_on_postgresql",
+            super::sec_008_a_ca_renewed_with_its_key_and_moved_still_denies,
+        );
+    }
+
+    #[test]
+    fn sec_008_a_crl_of_an_intermediate_s_source_denies_what_its_root_s_source_proved_on_postgresql()
+     {
+        super::super::on_postgresql(
+            "sec_008_a_crl_of_an_intermediate_s_source_denies_what_its_root_s_source_proved_on_postgresql",
+            super::sec_008_a_crl_of_an_intermediate_s_source_denies_what_its_root_s_source_proved,
         );
     }
 

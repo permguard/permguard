@@ -131,18 +131,17 @@ pub fn run<S: TokenStore + ?Sized>(
     a_full_source_refuses_a_new_certificate_alone(&*make(), fill);
 }
 
-/// The source, and the SHA-256 of the name of the CA, the certificates of a case are of.
+/// The source, and the SHA-256 of the public key of the CA, the certificates of a case are of.
 const ACME_CA: &str = "platform/acme-ca";
-const ACME_NAME: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+const ACME_KEY: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
 
 /// The certificate numbered `serial` of `acme-ca`, which ends in ninety days.
 fn seen(source: &str, serial: &str) -> SeenCertificate {
     SeenCertificate {
         source: source.to_owned(),
         certificate: format!("x5t-{serial}"),
-        issuer: ACME_NAME.to_owned(),
+        issuer_key: ACME_KEY.to_owned(),
         serial: serial.to_owned(),
-        anchor: "ab".repeat(32),
         key: Some(format!("jkt-{serial}")),
         until: NOW + 90 * 86_400,
     }
@@ -151,7 +150,6 @@ fn seen(source: &str, serial: &str) -> SeenCertificate {
 fn certified(name: &str, seen: &SeenCertificate) -> TokenDraft {
     TokenDraft {
         identity_source: Some(seen.source.clone()),
-        anchor: Some(seen.anchor.clone()),
         certificate: Some(seen.certificate.clone()),
         key: seen.key.clone(),
         serial: Some(seen.serial.clone()),
@@ -160,15 +158,15 @@ fn certified(name: &str, seen: &SeenCertificate) -> TokenDraft {
     }
 }
 
-/// What a CRL of the CA named `issuer` that lists `serials` finds in `store` at `now`.
+/// What a CRL of the CA `issuer_key` that lists `serials` finds in `store` at `now`.
 fn found<S: TokenStore + ?Sized>(
     store: &S,
-    issuer: &str,
+    issuer_key: &str,
     serials: &[&str],
     now: u64,
 ) -> Vec<SeenCertificate> {
     let listed = Listed::from([(
-        issuer.to_owned(),
+        issuer_key.to_owned(),
         serials.iter().map(|serial| (*serial).to_owned()).collect(),
     )]);
     store
@@ -177,7 +175,7 @@ fn found<S: TokenStore + ?Sized>(
 }
 
 /// A certificate is recorded with the first token given on it, and no other with the next ones; a
-/// second source that proves it records it too. It is found by its CA's name and its serial, never
+/// second source that proves it records it too. It is found by its CA and its serial, never
 /// by one of the two, and it stays when its tokens are revoked and when they expire. A token
 /// obtained with no certificate a CRL may revoke records none.
 fn a_certificate_is_kept_once<S: TokenStore + ?Sized>(store: &S) {
@@ -190,7 +188,7 @@ fn a_certificate_is_kept_once<S: TokenStore + ?Sized>(store: &S) {
         .issue(certified("billing", &first), NOW + 1)
         .expect("issued");
     assert_eq!(
-        found(store, ACME_NAME, &["05"], NOW),
+        found(store, ACME_KEY, &["05"], NOW),
         vec![first.clone()],
         "one record, whole"
     );
@@ -199,13 +197,13 @@ fn a_certificate_is_kept_once<S: TokenStore + ?Sized>(store: &S) {
         .issue(certified("payroll", &second), NOW)
         .expect("issued");
     assert_eq!(
-        found(store, ACME_NAME, &["04", "05"], NOW),
+        found(store, ACME_KEY, &["04", "05"], NOW),
         vec![second.clone(), first.clone()],
         "a source each"
     );
     let other_ca = "b2".repeat(32);
     assert!(found(store, &other_ca, &["05"], NOW).is_empty());
-    assert!(found(store, ACME_NAME, &["5", "06"], NOW).is_empty());
+    assert!(found(store, ACME_KEY, &["5", "06"], NOW).is_empty());
     assert!(
         store
             .certificates(&Listed::new(), NOW)
@@ -214,7 +212,7 @@ fn a_certificate_is_kept_once<S: TokenStore + ?Sized>(store: &S) {
     );
 
     let of_other_ca = SeenCertificate {
-        issuer: other_ca.clone(),
+        issuer_key: other_ca.clone(),
         certificate: "x5t-other".to_owned(),
         key: None,
         ..first.clone()
@@ -226,7 +224,7 @@ fn a_certificate_is_kept_once<S: TokenStore + ?Sized>(store: &S) {
 
     store.issue(draft("lucia"), NOW).expect("issued");
     assert!(
-        found(store, ACME_NAME, &["0a1b2c"], NOW).is_empty(),
+        found(store, ACME_KEY, &["0a1b2c"], NOW).is_empty(),
         "no CRL may revoke it"
     );
 
@@ -237,7 +235,7 @@ fn a_certificate_is_kept_once<S: TokenStore + ?Sized>(store: &S) {
     store.retire_expired("t", later).expect("retired");
     assert!(store.live_tokens(later).expect("read").is_empty());
     assert_eq!(
-        found(store, ACME_NAME, &["05"], later),
+        found(store, ACME_KEY, &["05"], later),
         vec![second, first],
         "past its tokens"
     );
@@ -260,19 +258,19 @@ fn a_certificate_is_forgotten_at_its_end<S: TokenStore + ?Sized>(store: &S) {
     let both = ["05", "06"];
     let end = ending.until;
     assert_eq!(
-        found(store, ACME_NAME, &both, end - 1),
+        found(store, ACME_KEY, &both, end - 1),
         vec![ending.clone(), staying.clone()]
     );
-    assert_eq!(found(store, ACME_NAME, &both, end), vec![staying.clone()]);
+    assert_eq!(found(store, ACME_KEY, &both, end), vec![staying.clone()]);
     store.retire_expired("t", end - 1).expect("retired");
     assert_eq!(
-        found(store, ACME_NAME, &both, NOW),
+        found(store, ACME_KEY, &both, NOW),
         vec![ending, staying.clone()],
         "not before its end"
     );
     store.retire_expired("t", end).expect("retired");
     assert_eq!(
-        found(store, ACME_NAME, &both, NOW),
+        found(store, ACME_KEY, &both, NOW),
         vec![staying],
         "no longer held"
     );
@@ -301,9 +299,9 @@ fn a_certificate_outlives_the_tenant_and_the_lists<S: TokenStore + ?Sized>(store
             .expect("forgotten"),
         1
     );
-    assert_eq!(found(store, ACME_NAME, &["05"], NOW), vec![theirs.clone()]);
+    assert_eq!(found(store, ACME_KEY, &["05"], NOW), vec![theirs.clone()]);
     store.retire_every_list("restore", NOW).expect("retired");
-    assert_eq!(found(store, ACME_NAME, &["05"], NOW), vec![theirs]);
+    assert_eq!(found(store, ACME_KEY, &["05"], NOW), vec![theirs]);
 }
 
 /// A source that records as many certificates as it may gives a token on one recorded already, and
@@ -332,7 +330,7 @@ fn a_full_source_refuses_a_new_certificate_alone<S: TokenStore + ?Sized>(
         held,
         "nothing written"
     );
-    assert!(found(store, ACME_NAME, &["07"], NOW).is_empty());
+    assert!(found(store, ACME_KEY, &["07"], NOW).is_empty());
     store
         .issue(certified("billing", &recorded), NOW)
         .expect("one recorded already is served");
@@ -340,7 +338,7 @@ fn a_full_source_refuses_a_new_certificate_alone<S: TokenStore + ?Sized>(
     store
         .issue(certified("payroll", &elsewhere), NOW)
         .expect("another source is not touched");
-    assert_eq!(found(store, ACME_NAME, &["07"], NOW), vec![elsewhere]);
+    assert_eq!(found(store, ACME_KEY, &["07"], NOW), vec![elsewhere]);
     let after = recorded.until;
     let renewed = SeenCertificate {
         until: after + 3_600,
@@ -355,7 +353,7 @@ fn a_full_source_refuses_a_new_certificate_alone<S: TokenStore + ?Sized>(
             after,
         )
         .expect("once its records end");
-    assert_eq!(found(store, ACME_NAME, &["07"], after), vec![renewed]);
+    assert_eq!(found(store, ACME_KEY, &["07"], after), vec![renewed]);
 }
 
 /// The `jti` replay cache (SEC-064): a JWT's `jti` is spent with the token it obtains, by its

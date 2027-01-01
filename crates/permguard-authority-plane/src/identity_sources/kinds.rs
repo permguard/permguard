@@ -110,8 +110,8 @@ fn unavailable(error: impl std::fmt::Display) -> Unproved {
 /// What a chain proved of its holder, as a token issued on it keeps it; refused when its serial
 /// number is longer than RFC 5280 (4.1.2.2) allows a CA to make it, 20 octets and the sign octet
 /// DER may put before them: a key revoked by that certificate is listed with its serial, and a
-/// page of revocations is bounded by how long each may be (req5 P3). It names no issuer: a kind
-/// whose sources hold CRLs adds it.
+/// page of revocations is bounded by how long each may be (req5 P3). Its path is left empty: a
+/// kind whose sources hold CRLs gives it.
 fn certificate(proof: &x509::Proof) -> Result<CertificateProof, Unproved> {
     if proof.serial.len() > permguard_authority_contract::revocations::SERIAL_LONGEST {
         return Err(refused(
@@ -122,8 +122,8 @@ fn certificate(proof: &x509::Proof) -> Result<CertificateProof, Unproved> {
         thumbprint: proof.certificate.clone(),
         key: proof.key.clone(),
         anchor: proof.anchor.clone(),
-        issuer: None,
         serial: proof.serial.clone(),
+        path: Vec::new(),
     })
 }
 
@@ -295,7 +295,7 @@ impl IdentitySourceKind for X509Kind {
             subjects,
             // With a CRL or without: one read later denies the key of a certificate used before.
             certificate: Some(CertificateProof {
-                issuer: Some(proof.issuer.clone()),
+                path: proof.path.clone(),
                 ..certificate(&proof)?
             }),
             not_after: Some(proof.not_after),

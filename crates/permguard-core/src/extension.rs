@@ -213,11 +213,22 @@ pub struct CertificateProof {
     pub key: Option<String>,
     /// The SHA-256 of the anchor the chain ends at, lower-case hex.
     pub anchor: String,
-    /// The SHA-256 of the DER of its issuer's name, lower-case hex, from a kind whose sources hold
-    /// CRLs: a CRL names a certificate by its CA and its serial (RFC 5280), so the Authority Plane
-    /// keeps the certificate until it ends. `None` from a kind without CRLs.
-    pub issuer: Option<String>,
-    /// The end entity's serial number, lower-case hex, as its CA's CRL names it.
+    /// The end entity's serial number, lower-case hex.
+    pub serial: String,
+    /// Each certificate of the chain below its anchor as a CRL names it, the end entity first,
+    /// from a kind whose sources hold CRLs: the Authority Plane refuses a chain with one revoked,
+    /// and keeps the end entity until it ends. Empty from a kind without CRLs.
+    pub path: Vec<IssuedCertificate>,
+}
+
+/// A certificate as the CRL of its CA names it: the CA, which is its public key, never its name
+/// nor its own certificate, and the serial number that CA gave it, which each CA counts by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuedCertificate {
+    /// The SHA-256 of the DER of the public key (`SubjectPublicKeyInfo`) of the CA that signed it,
+    /// lower-case hex.
+    pub issuer_key: String,
+    /// Its serial number, lower-case hex.
     pub serial: String,
 }
 

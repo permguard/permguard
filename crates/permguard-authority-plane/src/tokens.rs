@@ -222,28 +222,26 @@ pub struct Spent {
 }
 
 /// A certificate a token was given on, kept until it ends, past the token: what a CRL read later
-/// denies the key of (`req1-iam-community.md` Revocation). Its CA's name and its serial are how a
-/// CRL names it (RFC 5280, 4.1.2.2 and 5.1.2.3).
+/// denies the key of (`req1-iam-community.md` Revocation). Its CA, which is its public key, and its
+/// serial are how a CRL names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenCertificate {
     /// The Identity Source that proved it, `<tenant>/<name>`: whose bound it counts in.
     pub source: String,
     /// Its `x5t#S256`.
     pub certificate: String,
-    /// The SHA-256 of the DER of its issuer's name, lower-case hex.
-    pub issuer: String,
+    /// The SHA-256 of the public key of the CA that signed it, lower-case hex.
+    pub issuer_key: String,
     /// Its serial number, lower-case hex.
     pub serial: String,
-    /// The SHA-256 of the anchor its chain ended at, lower-case hex.
-    pub anchor: String,
     /// The RFC 7638 thumbprint of its key; none for a key of a type without one.
     pub key: Option<String>,
     /// When it is forgotten: its `notAfter` and the clock skew, past every token given on it.
     pub until: u64,
 }
 
-/// What CRLs list: the serials, lower-case hex, by the SHA-256 of the DER of the name of the CA
-/// whose CRL lists them.
+/// What CRLs list: the serials, lower-case hex, by the SHA-256 of the public key of the CA whose
+/// CRL lists them.
 pub type Listed = BTreeMap<String, BTreeSet<String>>;
 
 /// Whether a JWT's `jti` may be spent now.
@@ -377,9 +375,9 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
         now: u64,
     ) -> Result<Spending, TokenError>;
 
-    /// The certificates recorded that `listed` names, by their CA's name and their serial, and
-    /// that have not ended at `now`: each once, by source and certificate. Whose CRL may revoke
-    /// them is the caller's to judge.
+    /// The certificates recorded that `listed` names, by their CA and their serial, and that have
+    /// not ended at `now`: each once, by source and certificate. Whose CRL may revoke them is the
+    /// caller's to judge.
     fn certificates(&self, listed: &Listed, now: u64) -> Result<Vec<SeenCertificate>, TokenError>;
 
     /// Marks every live token `matches` selects `INVALID` at `now`, inside the operation

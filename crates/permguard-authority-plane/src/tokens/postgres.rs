@@ -345,16 +345,15 @@ fn insert_certificate(
 ) -> Result<(), Failure<TokenError>> {
     unit.execute(
         "INSERT INTO permguard_authority_certificates
-             (plane_id, source, certificate, issuer, serial, anchor, key, until)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             (plane_id, source, certificate, issuer_key, serial, key, until)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (plane_id, source, certificate) DO NOTHING",
         &[
             &plane,
             &seen.source,
             &seen.certificate,
-            &seen.issuer,
+            &seen.issuer_key,
             &seen.serial,
-            &seen.anchor,
             &seen.key,
             &kept(seen.until)?,
         ],
@@ -568,22 +567,21 @@ impl TokenStore for PostgresTokens {
     fn certificates(&self, listed: &Listed, now: u64) -> Result<Vec<SeenCertificate>, TokenError> {
         self.within(|unit| {
             let mut found = Vec::new();
-            for (issuer, serials) in listed {
+            for (issuer_key, serials) in listed {
                 let serials: Vec<&str> = serials.iter().map(String::as_str).collect();
                 for row in unit.query(
-                    "SELECT source, certificate, serial, anchor, key, until
+                    "SELECT source, certificate, serial, key, until
                      FROM permguard_authority_certificates
-                     WHERE plane_id = $1 AND issuer = $2 AND serial = ANY($3) AND until > $4",
-                    &[&self.plane(), issuer, &serials, &kept(now)?],
+                     WHERE plane_id = $1 AND issuer_key = $2 AND serial = ANY($3) AND until > $4",
+                    &[&self.plane(), issuer_key, &serials, &kept(now)?],
                 )? {
                     found.push(SeenCertificate {
                         source: row.get(0),
                         certificate: row.get(1),
-                        issuer: issuer.clone(),
+                        issuer_key: issuer_key.clone(),
                         serial: row.get(2),
-                        anchor: row.get(3),
-                        key: row.get(4),
-                        until: unsigned(row.get(5), "a time")?,
+                        key: row.get(3),
+                        until: unsigned(row.get(4), "a time")?,
                     });
                 }
             }
@@ -925,15 +923,14 @@ mod tests {
                     .write(|unit| {
                         unit.execute(
                             "INSERT INTO permguard_authority_certificates
-                                 (plane_id, source, certificate, issuer, serial, anchor, key, until)
+                                 (plane_id, source, certificate, issuer_key, serial, key, until)
                              SELECT $1::bytea, $2::text, 'filled-' || n, $3::text,
-                                    'f' || to_hex(n), $4::text, $5::text, $6::bigint
-                             FROM generate_series(1, $7::bigint) AS n",
+                                    'f' || to_hex(n), $4::text, $5::bigint
+                             FROM generate_series(1, $6::bigint) AS n",
                             &[
                                 &tokens.plane(),
                                 &one.source,
-                                &one.issuer,
-                                &one.anchor,
+                                &one.issuer_key,
                                 &one.key,
                                 &i64::try_from(one.until).expect("a time"),
                                 &i64::try_from(count).expect("a count"),
@@ -1375,9 +1372,8 @@ mod tests {
         let seen = SeenCertificate {
             source: "platform/acme-ca".to_owned(),
             certificate: "x5t".to_owned(),
-            issuer: "a1".repeat(32),
+            issuer_key: "a1".repeat(32),
             serial: "05".to_owned(),
-            anchor: "ab".repeat(32),
             key: Some("jkt".to_owned()),
             until: NOW + 90 * 86_400,
         };
@@ -1424,7 +1420,7 @@ mod tests {
         assert_eq!(
             target
                 .certificates(
-                    &Listed::from([(seen.issuer.clone(), [seen.serial.clone()].into())]),
+                    &Listed::from([(seen.issuer_key.clone(), [seen.serial.clone()].into())]),
                     NOW
                 )
                 .expect("read"),

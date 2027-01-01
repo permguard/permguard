@@ -29,6 +29,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::extension::IssuedCertificate;
 use permguard_core::identifier::PermguardId;
 use permguard_objects::crypto::thumbprint::JwkMembers;
 use sha2::Digest as _;
@@ -236,40 +237,37 @@ pub fn key_of(der: &[u8]) -> Option<String> {
     key_thumbprint(&certificate)
 }
 
-/// The certificates a CRL revokes, as it names them: by the CA that signed them and by their serial
-/// numbers (RFC 5280, 5.1.2.3 and 5.1.2.6), which each CA counts by itself.
+/// The certificates a CRL revokes: those of the CA that signed it, each by its serial number
+/// (RFC 5280, 5.1.2.6), as an [`IssuedCertificate`] names one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listing {
-    /// The SHA-256 of the DER of the CA's name, lower-case hex, as [`Proof::issuer`].
-    pub issuer: String,
-    /// The serials, lower-case hex, as [`Proof::serial`].
+    /// The SHA-256 of the public key that signed the CRL, as [`IssuedCertificate::issuer_key`].
+    pub issuer_key: String,
+    /// The serials, lower-case hex, as [`IssuedCertificate::serial`].
     pub serials: std::collections::BTreeSet<String>,
 }
 
+/// The SHA-256 of the DER of the public key of `certificate`, lower-case hex: which CA it is,
+/// whatever name it bears and however often its certificate is renewed.
+fn public_key_sha256(certificate: &X509Certificate<'_>) -> String {
+    sha256_hex(certificate.public_key().raw)
+}
+
 /// What the CRL `crl` revokes, in the hands of a source that holds `anchors`, and `intermediate`
-/// when it says which CA below them signs it: what marks the tokens of a certificate it revokes,
-/// and denies its key (`req1-iam-community.md` Revocation). One that names an anchor counts only
-/// when an anchor of that name signed it, or `intermediate`, which bears its anchor's name when a
-/// CA renews its key. One that names none is taken as it was stored, checked then. `None` for any
-/// other, and for one that does not read.
+/// when it says which CA below them signs it: what refuses a certificate at `/token`, marks the
+/// tokens given on it and denies its key (`req1-iam-community.md` Revocation). `None` for a CRL
+/// none of these signed, and for one that does not read.
 pub fn listing(crl: &[u8], anchors: &[Vec<u8>], intermediate: Option<&[u8]>) -> Option<Listing> {
     let (_, list) = CertificateRevocationList::from_der(crl).ok()?;
-    let names = |ca: &[u8]| {
-        X509Certificate::from_der(ca)
-            .is_ok_and(|(_, ca)| ca.subject().as_raw() == list.issuer().as_raw())
-    };
-    let signed = || {
-        anchors
-            .iter()
-            .map(Vec::as_slice)
-            .chain(intermediate)
-            .any(|ca| signed_crl(ca, crl))
-    };
-    if anchors.iter().any(|anchor| names(anchor)) && !signed() {
-        return None;
-    }
+    let issuer_key = anchors
+        .iter()
+        .map(Vec::as_slice)
+        .chain(intermediate)
+        .filter_map(|der| X509Certificate::from_der(der).ok())
+        .find(|(_, ca)| signed_by(&list, ca))
+        .map(|(_, ca)| public_key_sha256(&ca))?;
     Some(Listing {
-        issuer: sha256_hex(list.issuer().as_raw()),
+        issuer_key,
         serials: list
             .iter_revoked_certificates()
             .map(|revoked| permguard_core::encoding::hex(revoked.raw_serial()))
@@ -285,6 +283,11 @@ pub fn signed_crl(ca: &[u8], crl: &[u8]) -> bool {
     ) else {
         return false;
     };
+    signed_by(&list, &ca)
+}
+
+/// Whether `ca` signed `list`, which names it.
+fn signed_by(list: &CertificateRevocationList<'_>, ca: &X509Certificate<'_>) -> bool {
     list.issuer().as_raw() == ca.subject().as_raw()
         && list.verify_signature(ca.public_key()).is_ok()
 }
@@ -470,11 +473,10 @@ pub struct Proof {
     pub key: Option<String>,
     /// The SHA-256 of the anchor the chain ends at, lower-case hex.
     pub anchor: String,
-    /// The SHA-256 of the DER of the end entity's issuer's name, lower-case hex: with the serial,
-    /// what names one certificate (RFC 5280, 4.1.2.2).
-    pub issuer: String,
     /// The end entity's serial number, lower-case hex.
     pub serial: String,
+    /// Each certificate of the chain below the anchor, the end entity first, as a CRL names it.
+    pub path: Vec<IssuedCertificate>,
     /// The end entity's `notAfter`, seconds since the epoch.
     pub not_after: u64,
 }
@@ -504,8 +506,8 @@ struct Chained {
     certificate: String,
     key: Option<String>,
     anchor: String,
-    issuer: String,
     serial: String,
+    path: Vec<IssuedCertificate>,
     not_after: u64,
 }
 
@@ -515,8 +517,8 @@ impl Chained {
             certificate: self.certificate.clone(),
             key: self.key.clone(),
             anchor: self.anchor.clone(),
-            issuer: self.issuer.clone(),
             serial: self.serial.clone(),
+            path: self.path.clone(),
             not_after: self.not_after,
         }
     }
@@ -604,6 +606,12 @@ fn verify_end(
     // The path, from the end entity up: every certificate below a CA in it is subject to that
     // CA's constraints.
     let mut below: Vec<&X509Certificate<'_>> = vec![&leaf];
+    let mut path = Vec::new();
+    let issued =
+        |certificate: &X509Certificate<'_>, issuer: &X509Certificate<'_>| IssuedCertificate {
+            issuer_key: public_key_sha256(issuer),
+            serial: permguard_core::encoding::hex(certificate.raw_serial()),
+        };
     let mut current = &leaf;
     for depth in 0..=MAX_INTERMEDIATES {
         if let Some((anchor_der, anchor)) = anchors.iter().find(|(_, anchor)| {
@@ -616,14 +624,15 @@ fn verify_end(
                 Revocation::Anchor(crl) => not_revoked(crl, anchor, &leaf, now)?,
                 Revocation::Chain(crls) => issuer_not_revoked(crls, anchor, current, now)?,
             }
+            path.push(issued(current, anchor));
             return Ok(Chained {
                 uris,
                 dns,
                 certificate: URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(leaf_der)),
                 key: key_thumbprint(&leaf),
                 anchor: sha256_hex(anchor_der),
-                issuer: sha256_hex(leaf.issuer().as_raw()),
                 serial: permguard_core::encoding::hex(leaf.raw_serial()),
+                path,
                 not_after: u64::try_from(leaf.validity().not_after.timestamp()).unwrap_or(0),
             });
         }
@@ -637,6 +646,7 @@ fn verify_end(
         if let Revocation::Chain(crls) = revocation {
             issuer_not_revoked(crls, issuer, current, now)?;
         }
+        path.push(issued(current, issuer));
         below.push(issuer);
         current = issuer;
     }
@@ -1259,6 +1269,20 @@ pub mod testing {
             }
         }
 
+        /// This CA renewed: a new certificate of the same name and the same key.
+        pub fn renewed(&self) -> Self {
+            let key = rcgen::KeyPair::try_from(self.key.serialize_der()).expect("its key");
+            let mut params = self.params.clone();
+            params.not_after = rcgen::date_time_ymd(4095, 1, 1);
+            let certificate = params.self_signed(&key).expect("a CA");
+            assert_ne!(certificate.der(), self.certificate.der());
+            Self {
+                key,
+                certificate,
+                params,
+            }
+        }
+
         pub fn pem(&self) -> String {
             unix_lines(&self.certificate.pem())
         }
@@ -1524,6 +1548,18 @@ mod tests {
         assert_eq!(named.dns, ["billing-dp-01.dp.eu-west-1.acme.internal"]);
         assert!(named.uris.is_empty(), "no URI SAN, and none required");
         assert_eq!(named.proof().anchor, sha256_hex(&root.der()));
+        let serial = |der: &[u8]| {
+            let (_, certificate) = X509Certificate::from_der(der).expect("a certificate");
+            permguard_core::encoding::hex(certificate.raw_serial())
+        };
+        assert_eq!(
+            named.proof().path,
+            [(&issuing, &leaf), (&root, &issuing.der())].map(|(ca, issued)| IssuedCertificate {
+                issuer_key: sha256_hex(&rcgen::PublicKeyData::subject_public_key_info(&ca.key)),
+                serial: serial(issued),
+            }),
+            "each by the key that signed it, the end entity first"
+        );
         assert!(
             verify_named(std::slice::from_ref(&leaf), &[root.der()], None, now()).is_err(),
             "the issuing CA comes in the chain, or it chains to nothing"
@@ -1563,20 +1599,22 @@ mod tests {
         );
     }
 
-    /// A CRL counts for the source that holds its CA: a CRL under an anchor's name that no CA of
-    /// that name the source holds signed is none, and it names certificates by its CA and their
-    /// serials.
+    /// A CRL names certificates by the public key that signed it and by their serials: it counts for
+    /// the source that holds that key, and is none for one that holds a CA of the same name alone;
+    /// the CA renewed with its key is the same one.
     #[test]
-    fn a_crl_lists_what_the_ca_it_names_revokes() {
+    fn a_crl_lists_what_the_key_that_signed_it_revokes() {
         let (held, renewed) = (Ca::new("acme CA", None), Ca::new("acme CA", None));
         let other = Ca::new("another CA", None);
         let (certificate, _) = renewed.issue_serial("permguard://acme.com/x", &[5]);
         let crl = pem_crl(&renewed.crl_pem(&[&certificate])).expect("a CRL");
         let listed = Some(Listing {
-            issuer: verify_named(&[certificate], &[renewed.der()], None, now())
+            issuer_key: verify_named(&[certificate], &[renewed.der()], None, now())
                 .expect("chained")
                 .proof()
-                .issuer,
+                .path[0]
+                .issuer_key
+                .clone(),
             serials: ["05".to_owned()].into(),
         });
         for (anchors, intermediate, found) in [
@@ -1584,7 +1622,8 @@ mod tests {
             (vec![held.der()], Some(other.der()), None),
             (vec![held.der()], Some(renewed.der()), listed.clone()),
             (vec![held.der(), renewed.der()], None, listed.clone()),
-            (vec![other.der()], None, listed),
+            (vec![other.der()], None, None),
+            (vec![renewed.renewed().der()], None, listed),
         ] {
             assert_eq!(listing(&crl, &anchors, intermediate.as_deref()), found);
         }

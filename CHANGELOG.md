@@ -295,13 +295,14 @@ is cut.
   A target whose rebuild died, and sent nothing, is a `MISSING` line under its name and a `reproducible: no`.
   The last line is the one to read, as before.
 - **The Authority Plane records each certificate of an `x509` source it gives a token, until the certificate ends.**
-  It keeps the certificate's digest, its CA and its serial number, its anchor and its key's thumbprint, on a volume and on `postgresql-s3`, and no name of a person.
+  It keeps the certificate's digest, the digest of its CA's public key, its serial number and its key's thumbprint, on a volume and on `postgresql-s3`, and no name of a person.
   A source records at most 100 000 certificates not ended; past that, a certificate not recorded yet is refused `rate_limited`, `429`, until records end, and the log says `authority.certificates_saturated` with the source.
 - **The Authority Plane's store is laid out at version 3, and one of version 2 is refused at start.**
   A store of version 2 records no certificate, so it would deny none of their keys, in silence.
   The refusal says to recreate the store; recreate it empty, its first start lays it out.
 - **A CRL denies the key of a certificate that got a token, though every token of it has ended.**
   Before, only a live token's key was denied, so a key revoked an hour after its last token got a new one with a new certificate.
+  A CRL counts for the certificates of the CA that signed it, which is its public key: a CA of the same name is another, and one renewed with its key is the same, whichever source of the tenant holds either.
   A CA that revokes the old certificate at each renewal, and renews with the same key, now locks its workload out: renew with a new key.
 
 ### Fixed

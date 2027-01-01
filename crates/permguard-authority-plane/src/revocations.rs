@@ -17,8 +17,9 @@
 //! the certificate is refused at `/token` by the CRL itself, its key by this table, so a new
 //! certificate for a denied key gets no token. A CRL names its CA and a serial number, never a key,
 //! so the key is the one the tokens' store kept with the certificate, whatever became of its
-//! tokens. A CRL counts for the certificates of its own source, and for those another source of its
-//! tenant proved under an anchor it holds. The table holds what bars a token; a revoked token
+//! tokens. A CA is its public key, not its name nor its certificate: a CRL counts for the
+//! certificates of the key that signed it, whichever source of its tenant proved them and whatever
+//! the state of the source that holds it. The table holds what bars a token; a revoked token
 //! is the tokens' own state, and only its record carries it.
 //!
 //! Every revocation is a security mutation: it takes the space's next `security_seq` and its record,
@@ -209,7 +210,8 @@ pub struct Standing {
     keys: BTreeSet<String>,
 }
 
-/// What the CRLs of `source` in force revoke.
+/// What the CRLs `source` holds revoke, whatever its state: a source disabled or retired proves no
+/// credential, and what its CA revoked stays revoked.
 fn listed_by(source: &IdentitySource) -> Listed {
     let mut listed = Listed::new();
     if source.kind != X509 {
@@ -237,7 +239,7 @@ fn listed_by(source: &IdentitySource) -> Listed {
             .and_then(|chain| chain.into_iter().next());
         if let Some(listing) = x509::listing(&der, &anchors, intermediate.as_deref()) {
             listed
-                .entry(listing.issuer)
+                .entry(listing.issuer_key)
                 .or_default()
                 .extend(listing.serials);
         }
@@ -245,30 +247,51 @@ fn listed_by(source: &IdentitySource) -> Listed {
     listed
 }
 
-/// A source's CRLs in force, and the certificates they count for.
-struct Lists<'a> {
-    source: SourceRef,
-    roots: Option<&'a BTreeSet<String>>,
-    listed: Listed,
-}
+/// What the CRLs of some sources revoke, each source's apart. One rule says which certificates
+/// they count for: those of the CA that signed the CRL, which is its public key, whichever source
+/// of the same tenant proved them.
+struct HeldCrls(Vec<(SourceRef, Listed)>);
 
-impl Lists<'_> {
-    /// Whether they revoke `certificate`: listed by its CA and its serial, and proved by this
-    /// source, or by another of its tenant under an anchor this one holds.
-    fn revoke(&self, certificate: &SeenCertificate) -> bool {
-        let proved_here = certificate.source == self.source.key();
-        let same_anchor = certificate
-            .source
-            .rsplit_once('/')
-            .is_some_and(|(tenant, _)| tenant == self.source.tenant.to_string())
-            && self
-                .roots
-                .is_some_and(|roots| roots.contains(&certificate.anchor));
-        (proved_here || same_anchor)
-            && self
-                .listed
-                .get(&certificate.issuer)
-                .is_some_and(|serials| serials.contains(&certificate.serial))
+impl HeldCrls {
+    /// The CRLs `sources` hold.
+    fn of(sources: &[IdentitySource]) -> Self {
+        Self(
+            sources
+                .iter()
+                .map(|source| (source.reference(), listed_by(source)))
+                .filter(|(_, listed)| !listed.is_empty())
+                .collect(),
+        )
+    }
+
+    /// The sources of `tenant` a CRL of which revokes the certificate numbered `serial` of the CA
+    /// whose key is `issuer_key`.
+    fn revoking<'a>(
+        &'a self,
+        tenant: &'a str,
+        issuer_key: &'a str,
+        serial: &'a str,
+    ) -> impl Iterator<Item = &'a SourceRef> {
+        self.0
+            .iter()
+            .filter(move |(source, listed)| {
+                source.tenant.to_string() == tenant
+                    && listed
+                        .get(issuer_key)
+                        .is_some_and(|serials| serials.contains(serial))
+            })
+            .map(|(source, _)| source)
+    }
+
+    /// Every certificate they list, for any tenant.
+    fn listed(&self) -> Listed {
+        let mut all = Listed::new();
+        for (issuer_key, serials) in self.0.iter().flat_map(|(_, listed)| listed) {
+            all.entry(issuer_key.clone())
+                .or_default()
+                .extend(serials.iter().cloned());
+        }
+        all
     }
 }
 
@@ -289,32 +312,15 @@ impl Standing {
                 Some((source.reference().key(), kind.roots(source)))
             })
             .collect();
-        let lists: Vec<Lists<'_>> = sources
-            .iter()
-            .map(|source| Lists {
-                source: source.reference(),
-                roots: roots
-                    .get(&source.reference().key())
-                    .and_then(Option::as_ref),
-                listed: listed_by(source),
-            })
-            .filter(|lists| !lists.listed.is_empty())
-            .collect();
-        let mut listed = Listed::new();
-        for (issuer, serials) in lists.iter().flat_map(|lists| &lists.listed) {
-            listed
-                .entry(issuer.clone())
-                .or_default()
-                .extend(serials.iter().cloned());
-        }
+        let crls = HeldCrls::of(sources);
         // The source that proved a certificate names its denial before another that revokes it.
         let revoking = |certificate: &SeenCertificate| {
-            lists
-                .iter()
-                .filter(|lists| lists.revoke(certificate))
-                .map(|lists| lists.source.key())
+            let (tenant, _) = certificate.source.rsplit_once('/')?;
+            crls.revoking(tenant, &certificate.issuer_key, &certificate.serial)
+                .map(SourceRef::key)
                 .min_by_key(|source| *source != certificate.source)
         };
+        let listed = crls.listed();
         let mut certificates: BTreeMap<String, BTreeMap<String, RevokedCertificate>> =
             BTreeMap::new();
         if !listed.is_empty() {

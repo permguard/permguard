@@ -717,7 +717,6 @@ fn authority_samples() -> Vec<Sample> {
     seen.certificate = Some(THUMBPRINT_A.to_owned());
     seen.issuer = Some("9a2e".repeat(16));
     seen.serial = Some("0a1b2c3d".to_owned());
-    seen.anchor = Some("4f1c".repeat(16));
     seen.key = Some(THUMBPRINT_B.to_owned());
     seen.expires_at = Some(1_807_776_030);
     let token_decoder = || -> Option<Decoder> {
@@ -804,7 +803,6 @@ fn authority_samples() -> Vec<Sample> {
                 "token_transition.certificate",
                 "token_transition.issuer",
                 "token_transition.serial",
-                "token_transition.anchor",
                 "token_transition.key",
                 "token_transition.expires_at",
             ],

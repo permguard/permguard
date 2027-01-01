@@ -30,13 +30,13 @@
 //! | 12    | `status`       | uint          | `token.status`: 0 valid, 1 invalid |
 //! | 13    | `audience`     | text          | `token.issue`: its `aud`                    |
 //! | 14    | `identity_source` | text, optional | `token.issue`: `<tenant>/<name>` of the Identity Source that proved it; `assertion.spend`, `certificate.seen`: of the one that admitted the JWT, or proved the certificate, whose bound it counts in |
-//! | 15    | `anchor`       | text, optional | `token.issue`: the SHA-256 of the anchor its credential chained to, or the RFC 7638 thumbprint of the JWKS key that signed its JWT; `certificate.seen`: the anchor its chain ended at |
+//! | 15    | `anchor`       | text, optional | `token.issue`: the SHA-256 of the anchor its credential chained to, or the RFC 7638 thumbprint of the JWKS key that signed its JWT |
 //! | 16    | `certificate`  | text, optional | `token.issue`: the `x5t#S256` of its certificate; `certificate.seen`: its own |
 //! | 17    | `key`          | text, optional | `token.issue`, `certificate.seen`: the RFC 7638 thumbprint of its key |
 //! | 18    | `serial`       | text, optional | `token.issue`: its certificate's serial number, hex; `certificate.seen`: its own |
 //! | 19    | `source_subject` | `{1 form, 2 value}`, optional | `token.issue`: the subject its Identity Source vouched for, its form `spiffe`, `uri`, `dns` or `subject` |
 //! | 20    | `assertion`    | text, optional | `assertion.spend`: the JWT's `jti`           |
-//! | 21    | `issuer`       | text, optional | `assertion.spend`: the JWT's `iss`; `certificate.seen`: the SHA-256 of the DER of its CA's name, hex |
+//! | 21    | `issuer`       | text, optional | `assertion.spend`: the JWT's `iss`; `certificate.seen`: the SHA-256 of the public key of the CA that signed it, hex |
 //!
 //! A list is what every Plane reads a token's status in, so it is kept whole at the space's root:
 //! its entries drawn, each entry's status and its retirement, never under a tenant. An index is
@@ -549,9 +549,8 @@ impl TokenStore for FileTokens {
             recorded.by.clone_from(&by);
             recorded.identity_source = Some(seen.source);
             recorded.certificate = Some(seen.certificate);
-            recorded.issuer = Some(seen.issuer);
+            recorded.issuer = Some(seen.issuer_key);
             recorded.serial = Some(seen.serial);
-            recorded.anchor = Some(seen.anchor);
             recorded.key = seen.key;
             recorded.expires_at = Some(seen.until);
             transitions.push(recorded);
@@ -646,7 +645,7 @@ impl TokenStore for FileTokens {
             .filter(|seen| {
                 seen.until > now
                     && listed
-                        .get(&seen.issuer)
+                        .get(&seen.issuer_key)
                         .is_some_and(|serials| serials.contains(&seen.serial))
             })
             .cloned()
@@ -1040,9 +1039,8 @@ fn seen_of(state: &mut State, transition: &TokenTransition) -> Result<(), TokenE
     state.certificates.insert(SeenCertificate {
         source: named(&transition.identity_source, "Identity Source")?,
         certificate: named(&transition.certificate, "thumbprint")?,
-        issuer: named(&transition.issuer, "issuer")?,
+        issuer_key: named(&transition.issuer, "issuer")?,
         serial: named(&transition.serial, "serial")?,
-        anchor: named(&transition.anchor, "anchor")?,
         key: transition.key.clone(),
         until: transition
             .expires_at
@@ -1535,9 +1533,8 @@ mod tests {
         SeenCertificate {
             source: "platform/acme-ca".to_owned(),
             certificate: "x5t".to_owned(),
-            issuer: "a1".repeat(32),
+            issuer_key: "a1".repeat(32),
             serial: "05".to_owned(),
-            anchor: "ab".repeat(32),
             key: Some("jkt".to_owned()),
             until: NOW + 90 * 86_400,
         }
@@ -1651,19 +1648,17 @@ mod tests {
         whole.certificate = Some("x5t".to_owned());
         whole.issuer = Some("a1".repeat(32));
         whole.serial = Some("05".to_owned());
-        whole.anchor = Some("ab".repeat(32));
         whole.expires_at = Some(NOW);
         let applied = |transition: &TokenTransition| {
             on_lists(&mut State::default(), &mut BTreeSet::new(), transition)
         };
         applied(&whole).expect("a key of a type without a thumbprint");
         type Taken = fn(&mut TokenTransition);
-        let without: [(&str, Taken); 6] = [
+        let without: [(&str, Taken); 5] = [
             ("Identity Source", |t| t.identity_source = None),
             ("thumbprint", |t| t.certificate = None),
             ("issuer", |t| t.issuer = None),
             ("serial", |t| t.serial = None),
-            ("anchor", |t| t.anchor = None),
             ("end", |t| t.expires_at = None),
         ];
         for (what, take) in without {
