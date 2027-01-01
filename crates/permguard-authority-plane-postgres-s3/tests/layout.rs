@@ -107,8 +107,13 @@ fn sec_055_a_database_of_another_release_is_refused_at_start_and_s3() {
             .map(|_| ())
         })
         .expect("recorded");
-    let refused = schema::check_all(&connected.database, &schemas(&[PLANE]), Mode::Auto)
-        .expect_err("refused at start");
+    let refused = schema::check_all(
+        &connected.database,
+        &schemas(&[PLANE]),
+        Mode::Auto,
+        permguard_host_postgres_s3::tables::COMMAND,
+    )
+    .expect_err("refused at start");
     assert!(
         matches!(
             refused,

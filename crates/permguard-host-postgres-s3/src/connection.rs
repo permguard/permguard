@@ -29,7 +29,12 @@ pub fn mode(config: &Config) -> Result<Mode> {
         .as_deref()
         .map(|text| Mode::parse(text, KEY))
         .transpose()?;
-    Mode::resolve(said, config.assurance().profile(), KEY)
+    Mode::resolve(
+        said,
+        config.assurance().profile(),
+        KEY,
+        permguard_host_postgres::database::COMMAND,
+    )
 }
 
 /// How long a connection to the database is waited for.

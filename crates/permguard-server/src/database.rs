@@ -50,7 +50,13 @@ fn check(config: &Config, plane: &PlaneDatabase) -> anyhow::Result<()> {
                 settings.target()
             )
         })?;
-    let applied = schema::check(&database, &plane.schema, mode).with_context(|| {
+    let applied = schema::check(
+        &database,
+        &plane.schema,
+        mode,
+        permguard_database::command::COMMAND,
+    )
+    .with_context(|| {
         format!(
             "the {} Plane's schema `{}`, {}, migrations `{}`",
             plane.title,

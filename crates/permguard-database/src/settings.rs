@@ -264,7 +264,12 @@ impl DatabaseSettings {
     /// The mode in force under `profile`: `auto` in development unless the section says
     /// otherwise, `manual` above it, where `auto` is refused.
     pub fn mode(&self, keys: &DatabaseKeys, profile: AssuranceProfile) -> Result<Mode> {
-        Mode::resolve(self.migrations, profile, keys.migrations)
+        Mode::resolve(
+            self.migrations,
+            profile,
+            keys.migrations,
+            crate::command::COMMAND,
+        )
     }
 
     /// Where the connection goes, as a sentence names it: no password.

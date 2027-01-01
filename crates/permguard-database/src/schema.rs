@@ -172,6 +172,18 @@ impl Status {
     }
 }
 
+/// The command an operator reads and migrates the tables with, in the words of the program that has
+/// it: what a refusal tells them to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Command {
+    /// What says the version of each owner's tables and what blocks them.
+    pub status: &'static str,
+    /// What shows the statements a run would execute.
+    pub plan: &'static str,
+    /// What brings the tables to the build's version, the backup it names included.
+    pub run: &'static str,
+}
+
 /// Why an owner's tables are not served, or not migrated.
 #[derive(Debug)]
 pub enum Refusal {
@@ -194,6 +206,7 @@ pub enum Refusal {
         current: Option<u32>,
         known: u32,
         missing: Vec<u32>,
+        command: Command,
     },
     /// A newer build migrated them.
     Ahead {
@@ -242,16 +255,19 @@ impl std::fmt::Display for Refusal {
                 current,
                 known,
                 missing,
+                command,
             } => write!(
                 formatter,
                 "the {} are at version {}, this build needs {known}, so they lack {}; review \
-                 them with `migrate plan` and apply them with `migrate run --backup <name>`",
+                 them with `{}` and apply them with `{}`",
                 label(scope, schema),
                 current.map_or_else(|| "none".to_owned(), |version| version.to_string()),
                 match missing.as_slice() {
                     [one] => format!("version {one}"),
                     many => format!("versions {}", list(many)),
-                }
+                },
+                command.plan,
+                command.run
             ),
             Self::Ahead {
                 scope,
@@ -416,7 +432,7 @@ pub fn blocked(status: &Status) -> Option<Refusal> {
 pub enum Origin<'a> {
     /// The start, in development.
     Start,
-    /// The `migrate run` command, with the backup taken before it, when one was named.
+    /// The command's run, with the backup taken before it, when one was named.
     Command { backup: Option<&'a str> },
 }
 
@@ -476,7 +492,7 @@ pub fn migrate(
 pub enum Mode {
     /// The start migrates: development alone.
     Auto,
-    /// The start refuses tables that are behind; an operator runs `migrate`.
+    /// The start refuses tables that are behind; an operator migrates them with the command.
     Manual,
 }
 
@@ -491,17 +507,20 @@ impl Mode {
     }
 
     /// The mode in force under `profile`, `said` the one the configuration names at `key`:
-    /// `auto` in development unless it says otherwise, `manual` above it, where `auto` is refused.
+    /// `auto` in development unless it says otherwise, `manual` above it, where `auto` is refused
+    /// and `command` is what migrates instead.
     pub fn resolve(
         said: Option<Self>,
         profile: permguard_core::assurance::AssuranceProfile,
         key: &str,
+        command: Command,
     ) -> anyhow::Result<Self> {
         let development = profile == permguard_core::assurance::AssuranceProfile::Development;
         match said {
             Some(Self::Auto) if !development => anyhow::bail!(
                 "`{key}` is `auto` under the `{profile}` profile: only development migrates at \
-                 start; set it to `manual` and run `migrate` yourself"
+                 start; set it to `manual` and run `{}` yourself",
+                command.run
             ),
             Some(mode) => Ok(mode),
             None if development => Ok(Self::Auto),
@@ -517,7 +536,7 @@ impl Mode {
     }
 }
 
-/// What `migrate run` does for the owners of one schema: refused before any is migrated when one
+/// What the command's run does for the owners of one schema: refused before any is migrated when one
 /// of them is blocked, then each brought to the build's version in order, every step recorded as
 /// the command's with the backup taken before it.
 pub fn migrate_all(
@@ -542,12 +561,20 @@ pub fn migrate_all(
 }
 
 /// The check at start of one owner's tables: at the build's version they are served; behind,
-/// they are migrated under `auto` and refused under `manual`; anything else is refused.
-pub fn check(database: &Database, schema: &Schema, mode: Mode) -> Result<Vec<u32>, Refusal> {
-    Ok(check_all(database, std::slice::from_ref(schema), mode)?
-        .into_iter()
-        .flat_map(|(_, applied)| applied)
-        .collect())
+/// they are migrated under `auto` and refused under `manual`, which names `command`; anything else
+/// is refused.
+pub fn check(
+    database: &Database,
+    schema: &Schema,
+    mode: Mode,
+    command: Command,
+) -> Result<Vec<u32>, Refusal> {
+    Ok(
+        check_all(database, std::slice::from_ref(schema), mode, command)?
+            .into_iter()
+            .flat_map(|(_, applied)| applied)
+            .collect(),
+    )
 }
 
 /// The check at start of several owners sharing one connection, `schemas` in the order they are
@@ -557,6 +584,7 @@ pub fn check_all(
     database: &Database,
     schemas: &[Schema],
     mode: Mode,
+    command: Command,
 ) -> Result<Vec<(&'static str, Vec<u32>)>, Refusal> {
     let mut behind = Vec::new();
     for schema in schemas {
@@ -577,6 +605,7 @@ pub fn check_all(
             current: status.current(),
             known: status.known,
             missing: status.pending.iter().map(|step| step.version).collect(),
+            command,
         });
     }
     schemas
@@ -585,8 +614,8 @@ pub fn check_all(
         .collect()
 }
 
-/// What `status` says of the tables, as `migrate status` writes it: true when they are current
-/// with the build.
+/// What `status` says of the tables, as the command writes it: true when they are current with the
+/// build.
 pub fn write_status(output: &mut dyn std::io::Write, status: &Status) -> std::io::Result<bool> {
     if !status.exists {
         writeln!(
@@ -642,14 +671,19 @@ pub fn write_status(output: &mut dyn std::io::Write, status: &Status) -> std::io
     Ok(status.current_with_build())
 }
 
-/// The SQL a run would execute for `status`, as `migrate plan` writes it: false when something
-/// blocks it.
-pub fn write_plan(output: &mut dyn std::io::Write, status: &Status) -> std::io::Result<bool> {
+/// The SQL a run would execute for `status`, as the command writes its plan: false when something
+/// blocks it, which `command` says.
+pub fn write_plan(
+    output: &mut dyn std::io::Write,
+    status: &Status,
+    command: Command,
+) -> std::io::Result<bool> {
     if blocked(status).is_some() {
         writeln!(
             output,
-            "-- {}: no plan: `migrate status` says what blocks it",
-            status.label()
+            "-- {}: no plan: `{}` says what blocks it",
+            status.label(),
+            command.status
         )?;
         return Ok(false);
     }
@@ -706,6 +740,13 @@ mod tests {
             note: None,
         }
     }
+
+    /// The words of no program in particular.
+    const COMMAND: Command = Command {
+        status: "say",
+        plan: "see",
+        run: "move",
+    };
 
     #[test]
     fn the_checksum_ignores_line_endings() {
@@ -795,9 +836,13 @@ mod tests {
             current: None,
             known: 0,
             missing: vec![0],
+            command: COMMAND,
         };
         let text = behind.to_string();
-        assert!(text.contains("migrate run --backup"), "{text}");
+        assert!(
+            text.contains("review them with `see` and apply them with `move`"),
+            "{text}"
+        );
         assert!(text.contains("`control` tables"), "{text}");
         let none = Refusal::NoSchema {
             scope: "iam",
@@ -883,7 +928,9 @@ mod tests {
         assert!(said.contains("set up by another release"), "{said}");
         assert!(!said.contains("a newer one migrated"), "{said}");
         let mut planned = Vec::new();
-        assert!(!write_plan(&mut planned, &otherwise).unwrap());
+        assert!(!write_plan(&mut planned, &otherwise, COMMAND).unwrap());
+        let planned = String::from_utf8(planned).unwrap();
+        assert!(planned.contains("`say` says what blocks it"), "{planned}");
 
         let newer = of(&ONE[0].checksum());
         assert_eq!(newer.unknown, [2]);
@@ -893,16 +940,29 @@ mod tests {
     #[test]
     fn auto_is_developments_alone() {
         use permguard_core::assurance::AssuranceProfile::{Development, Production, Regulated};
-        assert_eq!(Mode::resolve(None, Development, "k").unwrap(), Mode::Auto);
-        assert_eq!(Mode::resolve(None, Production, "k").unwrap(), Mode::Manual);
-        assert_eq!(Mode::resolve(None, Regulated, "k").unwrap(), Mode::Manual);
         assert_eq!(
-            Mode::resolve(Some(Mode::Manual), Development, "k").unwrap(),
+            Mode::resolve(None, Development, "k", COMMAND).unwrap(),
+            Mode::Auto
+        );
+        assert_eq!(
+            Mode::resolve(None, Production, "k", COMMAND).unwrap(),
+            Mode::Manual
+        );
+        assert_eq!(
+            Mode::resolve(None, Regulated, "k", COMMAND).unwrap(),
+            Mode::Manual
+        );
+        assert_eq!(
+            Mode::resolve(Some(Mode::Manual), Development, "k", COMMAND).unwrap(),
             Mode::Manual
         );
         for profile in [Production, Regulated] {
-            let refused = Mode::resolve(Some(Mode::Auto), profile, "the.key").unwrap_err();
-            assert!(refused.to_string().contains("the.key"), "{refused}");
+            let refused = Mode::resolve(Some(Mode::Auto), profile, "the.key", COMMAND).unwrap_err();
+            let refused = refused.to_string();
+            assert!(
+                refused.contains("the.key") && refused.contains("run `move` yourself"),
+                "{refused}"
+            );
         }
         assert!(Mode::parse("sometimes", "k").is_err());
         assert_eq!(Mode::parse(" manual ", "k").unwrap(), Mode::Manual);
@@ -912,12 +972,12 @@ mod tests {
     fn a_plan_shows_the_statements_and_a_blocked_one_says_so() {
         let mut output = Vec::new();
         let status = compare(&schema(ONE), true, vec![applied(0, &BASELINE.checksum())]);
-        assert!(write_plan(&mut output, &status).unwrap());
+        assert!(write_plan(&mut output, &status, COMMAND).unwrap());
         let text = String::from_utf8(output).unwrap();
         assert!(text.contains("CREATE TABLE first"), "{text}");
         assert!(text.contains(&ONE[0].checksum()), "{text}");
         let mut output = Vec::new();
         let edited = compare(&schema(ONE), true, vec![applied(0, "x")]);
-        assert!(!write_plan(&mut output, &edited).unwrap());
+        assert!(!write_plan(&mut output, &edited, COMMAND).unwrap());
     }
 }

@@ -389,8 +389,13 @@ fn a_database_of_an_earlier_release_is_told_and_not_migrated_on_postgresql() {
     for absent in ["missing", "changed", "newer"] {
         assert!(host.get(absent).is_none(), "{absent}: {host}");
     }
-    let (code, plan) = deployment.database(&["plan"]);
-    assert_eq!(code, Some(2), "{plan}");
+    let plan = deployment.run(None, &["database", "plan"]);
+    assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
+    let plan = String::from_utf8_lossy(&plan.stdout);
+    assert!(
+        plan.contains("`permguard database status` says what blocks it"),
+        "{plan}"
+    );
 
     let refused = deployment.run(None, &["database", "migrate", "--backup", "snap-1"]);
     assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));

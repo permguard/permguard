@@ -132,6 +132,26 @@ fn a_database_of_0_1_39_is_refused_and_left_as_it_was() {
     refused_and_unchanged(&scratch.database);
 }
 
+/// Under `manual` a start on tables behind this build's says what moves them, in the words of the
+/// command Permguard has.
+#[test]
+fn tables_behind_are_refused_with_permguards_own_command() {
+    let Some(server) = server("tables_behind_are_refused_with_permguards_own_command") else {
+        return;
+    };
+    let scratch = scratch_with(&server, 2);
+    let refused = database::check_all(&scratch.database, &[SCHEMA], Mode::Manual)
+        .expect_err("no table is there");
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains(
+            "review them with `permguard database plan` and apply them with `permguard database \
+             migrate --backup <name>`"
+        ),
+        "{said}"
+    );
+}
+
 /// A database this build sets up is its own: the next start finds nothing to do.
 #[test]
 fn a_database_of_this_build_is_taken() {

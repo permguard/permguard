@@ -137,6 +137,9 @@ is cut.
   Each space of an Audit Plane, an Inventory Plane or a Data Plane, whose state it does not carry, and the held status lists that do not verify, are named in a warning on the standard error and in `left` of the JSON answer.
   Before, the command said nothing: `storage.import_left` was an event no output of it showed, and a space of a Data Plane was not among them.
   For Rust callers, `permguard_host_postgres_s3::import::Imported` has the field `left`.
+- **A refusal of tables behind this build's names the command there is.**
+  A start or an offline command on `postgresql-s3` says `permguard database plan` and `permguard database migrate --backup <name>`; before, it said `migrate plan` and `migrate run`, which `permguard` does not have.
+  For Rust callers, `schema::check`, `schema::check_all`, `schema::write_plan` and `Mode::resolve` of `permguard-database` take a `schema::Command`, the words of the caller's own command: `command::COMMAND` for a binary that runs its `migrate`, `permguard_host_postgres::database::COMMAND` for Permguard's.
 - **A database another release set up is told as one.**
   Its first migration is compared before any other, so it is no longer refused as one a newer release migrated, and the refusal says what to do: `the database was set up by Permguard 0.4.4 or earlier, and this release does not read it`.
   `permguard database status` says `set up by another release`, and answers `set_up_otherwise: true` in JSON, where `missing`, `changed` and `newer` are then absent; its exit status is `2`, as for any tables that are not the build's.

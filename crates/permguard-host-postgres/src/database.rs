@@ -6,7 +6,7 @@
 
 use anyhow::{Context as _, Result};
 
-use permguard_database::schema::{self, Refusal, Status};
+use permguard_database::schema::{self, Command, Refusal, Status};
 use permguard_database::{Migration, Mode, Schema};
 use permguard_postgres::{Database, DbError};
 
@@ -35,6 +35,13 @@ pub const SCHEMA: Schema = Schema {
 /// up to it set up is refused, and nothing converts it.
 pub const SET_UP_OTHERWISE_THROUGH: &str = "0.4.4";
 
+/// The command that reads and migrates these tables, in the words of Permguard's command line.
+pub const COMMAND: Command = Command {
+    status: "permguard database status",
+    plan: "permguard database plan",
+    run: "permguard database migrate --backup <name>",
+};
+
 /// The versions each owner had applied, by scope.
 pub type Applied = Vec<(&'static str, Vec<u32>)>;
 
@@ -42,7 +49,7 @@ pub type Applied = Vec<(&'static str, Vec<u32>)>;
 /// release set up is refused before its tables are compared with this build's.
 pub fn check_all(database: &Database, owners: &[Schema], mode: Mode) -> Result<Applied> {
     refuse_the_first_record(database)?;
-    schema::check_all(database, owners, mode).map_err(refusal)
+    schema::check_all(database, owners, mode, COMMAND).map_err(refusal)
 }
 
 /// What the command does of `owners`, the Host first ([`schema::migrate_all`]), refusing what

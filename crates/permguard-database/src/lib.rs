@@ -138,10 +138,11 @@ impl Connected {
             let status = schema::status(&database, &plane.schema)?;
             if !status.current_with_build() {
                 anyhow::bail!(
-                    "the {} Plane's schema `{}` is not at this build's version {}: `migrate status` says why",
+                    "the {} Plane's schema `{}` is not at this build's version {}: `{}` says why",
                     plane.title,
                     plane.schema.name,
-                    plane.schema.known()
+                    plane.schema.known(),
+                    command::COMMAND.status
                 );
             }
             Ok(Self {

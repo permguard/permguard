@@ -9,6 +9,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use permguard_database::command::COMMAND;
 use permguard_database::schema::{self, BASELINE, Origin, Refusal};
 use permguard_database::{Migration, Mode, Schema};
 use permguard_postgres::Database;
@@ -43,16 +44,16 @@ fn a_fresh_scope_is_brought_to_version_0_once() {
     let scratch = scratch_with(&server, 2);
     let host = owner("host", &[]);
     assert_eq!(
-        schema::check(&scratch.database, &host, Mode::Auto).unwrap(),
+        schema::check(&scratch.database, &host, Mode::Auto, COMMAND).unwrap(),
         [0]
     );
     assert!(
-        schema::check(&scratch.database, &host, Mode::Auto)
+        schema::check(&scratch.database, &host, Mode::Auto, COMMAND)
             .unwrap()
             .is_empty()
     );
     assert!(
-        schema::check(&scratch.database, &host, Mode::Manual)
+        schema::check(&scratch.database, &host, Mode::Manual, COMMAND)
             .unwrap()
             .is_empty()
     );
@@ -71,7 +72,8 @@ fn owners_of_one_schema_keep_their_versions_apart() {
     let scratch = scratch_with(&server, 2);
     let host = owner("host", ONE);
     let control = owner("control", OTHER);
-    let applied = schema::check_all(&scratch.database, &[host, control], Mode::Auto).unwrap();
+    let applied =
+        schema::check_all(&scratch.database, &[host, control], Mode::Auto, COMMAND).unwrap();
     assert_eq!(applied, [("host", vec![0, 1]), ("control", vec![0, 1])]);
     for schema in [host, control] {
         let status = schema::status(&scratch.database, &schema).unwrap();
@@ -84,7 +86,7 @@ fn owners_of_one_schema_keep_their_versions_apart() {
     // A third owner, new to the schema, starts from its own baseline.
     let audit = owner("audit", &[]);
     assert_eq!(
-        schema::check(&scratch.database, &audit, Mode::Auto).unwrap(),
+        schema::check(&scratch.database, &audit, Mode::Auto, COMMAND).unwrap(),
         [0]
     );
 }
@@ -96,12 +98,17 @@ fn manual_refuses_tables_behind_and_the_command_moves_them() {
     };
     let scratch = scratch_with(&server, 2);
     let host = owner("host", ONE);
-    let refused = schema::check(&scratch.database, &host, Mode::Manual).unwrap_err();
+    let refused = schema::check(&scratch.database, &host, Mode::Manual, COMMAND).unwrap_err();
     assert!(
         matches!(&refused, Refusal::Behind { current: None, known: 1, missing, .. } if missing == &[0, 1]),
         "{refused}"
     );
-    assert!(refused.to_string().contains("migrate run --backup"));
+    assert!(
+        refused
+            .to_string()
+            .contains("with `migrate plan` and apply them with `migrate run --backup <name>`"),
+        "{refused}"
+    );
     let applied = schema::migrate(
         &scratch.database,
         &host,
@@ -112,7 +119,7 @@ fn manual_refuses_tables_behind_and_the_command_moves_them() {
     .unwrap();
     assert_eq!(applied, [0, 1]);
     assert!(
-        schema::check(&scratch.database, &host, Mode::Manual)
+        schema::check(&scratch.database, &host, Mode::Manual, COMMAND)
             .unwrap()
             .is_empty()
     );
@@ -134,8 +141,8 @@ fn what_blocks_one_owner_refuses_before_any_is_migrated() {
     let host = owner("host", ONE);
     let older_control = owner("control", &[]);
     for mode in [Mode::Auto, Mode::Manual] {
-        let refused =
-            schema::check_all(&scratch.database, &[host, older_control], mode).unwrap_err();
+        let refused = schema::check_all(&scratch.database, &[host, older_control], mode, COMMAND)
+            .unwrap_err();
         assert!(matches!(refused, Refusal::Ahead { .. }), "{refused}");
     }
     let host_status = schema::status(&scratch.database, &host).unwrap();
@@ -150,6 +157,7 @@ fn what_blocks_one_owner_refuses_before_any_is_migrated() {
         &scratch.database,
         &[owner("host", ONE), owner("control", OTHER)],
         Mode::Manual,
+        COMMAND,
     )
     .unwrap_err();
     assert!(
@@ -180,8 +188,8 @@ fn tables_another_release_set_up_are_refused_and_nothing_is_applied() {
     schema::migrate(&scratch.database, &owner("host", LATER), Origin::Start).unwrap();
     let owners = [owner("host", ONE), owner("streams", OTHER)];
     let refusals = [
-        schema::check_all(&scratch.database, &owners, Mode::Auto).unwrap_err(),
-        schema::check_all(&scratch.database, &owners, Mode::Manual).unwrap_err(),
+        schema::check_all(&scratch.database, &owners, Mode::Auto, COMMAND).unwrap_err(),
+        schema::check_all(&scratch.database, &owners, Mode::Manual, COMMAND).unwrap_err(),
         schema::migrate_all(&scratch.database, &owners, Some("snap-1")).unwrap_err(),
     ];
     for refused in refusals {
@@ -201,12 +209,12 @@ fn an_edited_migration_is_refused() {
     };
     let scratch = scratch_with(&server, 2);
     let host = owner("host", &[]);
-    schema::check(&scratch.database, &host, Mode::Auto).unwrap();
+    schema::check(&scratch.database, &host, Mode::Auto, COMMAND).unwrap();
     scratch
         .database
         .write(|unit| unit.batch_execute("UPDATE schema_migrations SET checksum = 'edited'"))
         .unwrap();
-    let refused = schema::check(&scratch.database, &host, Mode::Auto).unwrap_err();
+    let refused = schema::check(&scratch.database, &host, Mode::Auto, COMMAND).unwrap_err();
     assert!(matches!(refused, Refusal::Changed { .. }), "{refused}");
 }
 
@@ -217,7 +225,7 @@ fn a_schema_that_does_not_exist_is_refused() {
     };
     let missing = format!("missing_{}", std::process::id());
     let database = Database::connect(config(&server, Some(missing), 1)).unwrap();
-    let refused = schema::check(&database, &owner("host", &[]), Mode::Auto).unwrap_err();
+    let refused = schema::check(&database, &owner("host", &[]), Mode::Auto, COMMAND).unwrap_err();
     assert!(matches!(refused, Refusal::NoSchema { .. }), "{refused}");
     assert!(refused.to_string().contains("administrator"), "{refused}");
 }
@@ -237,7 +245,7 @@ fn instances_starting_together_migrate_once() {
                 let name = scratch.schema.clone();
                 scope.spawn(move || {
                     let database = Database::connect(config(server, Some(name), 1)).unwrap();
-                    schema::check_all(&database, &schemas, Mode::Auto).unwrap()
+                    schema::check_all(&database, &schemas, Mode::Auto, COMMAND).unwrap()
                 })
             })
             .collect();

@@ -475,7 +475,7 @@ fn database_on(
     let write =
         |text: &mut Vec<u8>, status: &schema::Status, plan: bool| -> std::io::Result<bool> {
             if plan {
-                schema::write_plan(text, status)
+                schema::write_plan(text, status, permguard_host_postgres_s3::tables::COMMAND)
             } else {
                 std::io::Write::write_fmt(text, format_args!("{}\n", status.label()))?;
                 schema::write_status(text, status)

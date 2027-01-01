@@ -32,6 +32,13 @@ const PROFILE: &str = "PERMGUARD_ASSURANCE_PROFILE";
 /// The key the secret prefix is read from, as the kit reads it.
 const SECRET_PREFIX: &str = "PERMGUARD_SECRETS_ENV_PREFIX";
 
+/// The command in its own words, for the refusals of a program that has it.
+pub const COMMAND: schema::Command = schema::Command {
+    status: "migrate status",
+    plan: "migrate plan",
+    run: "migrate run --backup <name>",
+};
+
 /// Whether `args`, the process's arguments without the program, ask for `migrate`.
 pub fn asked(args: &[String]) -> bool {
     args.first().is_some_and(|first| first == "migrate")
@@ -257,7 +264,7 @@ fn report(plane: &PlaneDatabase, settings: &DatabaseSettings, status: &Status) -
 
 /// `plan`: the SQL a run would execute; false when something blocks it.
 fn plan(status: &Status) -> bool {
-    schema::write_plan(&mut std::io::stdout().lock(), status).unwrap_or(false)
+    schema::write_plan(&mut std::io::stdout().lock(), status, COMMAND).unwrap_or(false)
 }
 
 #[cfg(test)]
