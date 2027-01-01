@@ -1475,6 +1475,8 @@ sections:
       - crates/permguard-host-postgres/tests/foundations.rs::a_database_that_does_not_answer_is_unavailable
       - crates/permguard-postgres/tests/silence.rs::a_connection_accepted_and_not_answered_is_told_within_its_wait
       - crates/permguard-postgres/src/client.rs::every_address_of_the_host_shares_the_one_wait
+      - crates/permguard-postgres/src/client.rs::a_name_slow_to_resolve_is_told_in_the_place_of_its_addresses
+      - crates/permguard-postgres/tests/notices.rs::a_notice_of_the_server_is_an_event_of_the_product
       - crates/permguard-postgres/tests/silence.rs::an_address_that_does_not_answer_leaves_the_next_its_share
       - crates/permguard-postgres/tests/silence.rs::a_statement_of_this_crate_s_own_is_answered_within_the_wait
       - crates/permguard-postgres/tests/silence.rs::a_database_that_goes_silent_while_a_scope_is_waited_for_is_told_as_silent

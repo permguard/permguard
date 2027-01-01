@@ -83,7 +83,14 @@ impl Driven {
                     self.notified.push_back(notification.payload().to_owned());
                 }
                 Poll::Ready(Some(Ok(AsyncMessage::Notice(notice)))) => {
-                    tracing::info!("{}: {}", notice.severity(), notice.message());
+                    tracing::info!(
+                        event.name = "storage.database_notice",
+                        component = "host",
+                        severity = notice.severity(),
+                        code = notice.code().code(),
+                        "the database says: {}",
+                        notice.message()
+                    );
                 }
                 Poll::Ready(Some(Ok(_))) => {}
                 Poll::Ready(Some(Err(error))) => return Err(error),
@@ -267,18 +274,21 @@ async fn opened(config: &Config) -> Result<(tokio_postgres::Client, Wire), DbErr
 
 /// What `attempt` opens at an address of `host`, within `wait`: the name resolved, then each of its
 /// addresses tried in turn, each given an equal share of the time left, so one that does not answer
-/// leaves the next its own; or why none was opened.
+/// leaves the next its own; or why none was opened. When the name took more than half of the wait,
+/// that is why, and no address is said not to have answered in the rest.
 async fn in_turn<T>(
     host: &str,
     wait: Duration,
     resolved: impl Future<Output = Result<Vec<SocketAddr>, String>>,
     attempt: impl AsyncFn(SocketAddr, Duration) -> Result<T, Unopened>,
 ) -> Result<T, String> {
-    let until = Instant::now() + wait;
+    let started = Instant::now();
+    let until = started + wait;
     let addresses = match timeout(wait, resolved).await {
         Ok(addresses) => addresses?,
         Err(_) => return Err(format!("the name `{host}` was not resolved in {wait:?}")),
     };
+    let resolving = started.elapsed();
     let mut tried = Vec::with_capacity(addresses.len());
     for (at, address) in addresses.iter().enumerate() {
         let others = u32::try_from(addresses.len() - at).unwrap_or(u32::MAX);
@@ -287,6 +297,21 @@ async fn in_turn<T>(
             Ok(opened) => return Ok(opened),
             Err(why) => tried.push((address, why)),
         }
+    }
+    let (refused, untold): (Vec<_>, Vec<_>) = tried
+        .iter()
+        .partition(|(_, why)| matches!(why, Unopened::Refused(_)));
+    if resolving > wait / 2 && !untold.is_empty() {
+        let refused: String = refused
+            .iter()
+            .map(|(address, why)| format!("; {address} {why}"))
+            .collect();
+        return Err(format!(
+            "the name `{host}` took {:?} of the {wait:?} to be resolved, and no session was opened \
+             in the {:?} left{refused}",
+            in_millis(resolving),
+            in_millis(wait.saturating_sub(resolving)),
+        ));
     }
     Err(match tried.as_slice() {
         [] => format!("the name `{host}` has no address"),
@@ -303,6 +328,11 @@ async fn in_turn<T>(
             )
         }
     })
+}
+
+/// `time` as it is told: to the millisecond.
+fn in_millis(time: Duration) -> Duration {
+    Duration::from_millis(u64::try_from(time.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The addresses of the host, asked of the system on a thread the opening does not wait for past
@@ -492,5 +522,36 @@ mod tests {
         let (ended, shares, took) = opening(secs(4), &[None, None]).await;
         ended.expect_err("none answers");
         assert_eq!((shares, took), (vec![secs(4); 2], WAIT));
+    }
+
+    /// Addresses that had next to no time are not told as ones that did not answer in it: the name
+    /// took it. What a server said is told whatever the name took.
+    #[tokio::test(start_paused = true)]
+    async fn a_name_slow_to_resolve_is_told_in_the_place_of_its_addresses() {
+        let (resolving, left) = (Duration::from_secs(11), Duration::from_secs(1));
+        for said in [vec![None], vec![None, None]] {
+            let (ended, _, took) = opening(resolving, &said).await;
+            assert_eq!(
+                ended.expect_err("no time left"),
+                "the name `db.test` took 11s of the 12s to be resolved, and no session was opened \
+                 in the 1s left"
+            );
+            assert_eq!(took, resolving + left);
+        }
+        let (ended, _, _) = opening(resolving, &[Some(Err("no such user"))]).await;
+        assert_eq!(ended.expect_err("refused"), "no such user");
+        let (ended, _, _) = opening(resolving, &[Some(Err("no such user")), None]).await;
+        assert_eq!(
+            ended.expect_err("refused, then no time left"),
+            "the name `db.test` took 11s of the 12s to be resolved, and no session was opened in \
+             the 1s left; 192.0.2.1:5432 refused it: no such user"
+        );
+
+        // Most of the time was the address's.
+        let (ended, _, _) = opening(left, &[None]).await;
+        assert_eq!(
+            ended.expect_err("silent"),
+            "the database accepted the connection and did not answer in 12s"
+        );
     }
 }

@@ -192,7 +192,7 @@ is cut.
   On `postgresql-s3`, a start, a request, the readiness check or an offline command that met one waited without end: only the TCP connection had a limit, and a proxy that is up before its database takes it at once.
   Once the readiness check waited so, the server stayed unready after the database was back.
   The whole opening of a connection now ends within 10 seconds, over every address of the host together: the name, TLS and the sign-in included.
-  The failure says `connecting: the database accepted the connection and did not answer in 10s`; with several addresses, what each one did.
+  The failure says `connecting: the database accepted the connection and did not answer in 10s`; with several addresses, what each one did; and when the name took most of that time to be resolved, that it did.
   What Permguard asks the database of its own, outside a caller's statements, ends within the same time, and the connection is then closed.
 - **A change whose commit the database did not answer is told as possibly made.**
   Before, on `postgresql-s3`, a connection that ended at the commit was told outside a mutation as `connection closed`, and a mutation that a database shut down meanwhile ended was told as not made; both may have been kept.

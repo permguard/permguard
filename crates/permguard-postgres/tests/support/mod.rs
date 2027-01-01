@@ -32,6 +32,8 @@ pub enum Answers {
     Cut(usize),
     /// The same, and the server says first that an administrator ends it.
     Ended(usize),
+    /// The same as [`Answers::Statements`], each statement answered after a notice.
+    Noticed(usize),
     /// The same word, and the connection's end is still to come.
     Ending(usize),
 }
@@ -160,6 +162,7 @@ fn serve(
         Answers::Nothing => return drain(stream),
         Answers::TlsAccepted | Answers::TlsRefused => 0,
         Answers::Statements(statements)
+        | Answers::Noticed(statements)
         | Answers::Cut(statements)
         | Answers::Ended(statements)
         | Answers::Ending(statements) => statements,
@@ -210,6 +213,9 @@ fn serve(
                 }
             }
             left -= 1;
+            if matches!(answers, Answers::Noticed(_)) {
+                stream.write_all(NOTICE)?;
+            }
         }
         match head[0] {
             b'Q' => {
@@ -235,6 +241,10 @@ fn serve(
         }
     }
 }
+
+/// What the server tells beside an answer.
+const NOTICE: &[u8] = b"N\0\0\0\x2eSWARNING\0VWARNING\0C01000\0\
+    Mmind the table\0\0";
 
 /// What a server shut down says to the statement it is at.
 const ENDED: &[u8] = b"E\0\0\0\x47SFATAL\0VFATAL\0C57P01\0\
