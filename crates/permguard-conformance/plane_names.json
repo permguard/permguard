@@ -1108,23 +1108,16 @@
   ],
   "exceptions": [
     {
-      "source": "crates/permguard-host-core/src/manifest.rs",
+      "source": "crates/permguard-host/src/membership/contracts.rs",
       "until": "WP-05",
       "names": {
-        "decisions ship": 3,
-        "events import": 3,
-        "events ship": 3,
+        "data attest": 2,
+        "decisions ship": 4,
+        "events import": 4,
+        "events ship": 4,
+        "notp": 1,
         "policy mirror": 3,
-        "zone secrets": 3
-      }
-    },
-    {
-      "source": "crates/permguard-host/src/tasks/shipping.rs",
-      "until": "WP-05",
-      "names": {
-        "data attest": 1,
-        "decisions ship": 1,
-        "events ship": 1
+        "zone secrets": 5
       }
     },
     {
@@ -1147,7 +1140,7 @@
       "names": {
         "control planes": 1,
         "data plane": 1,
-        "zone secrets": 1
+        "zone secrets": 3
       }
     },
     {
@@ -1198,10 +1191,10 @@
         "control plane": 4,
         "control_…": 2,
         "data plane": 1,
-        "events ship": 1,
+        "events ship": 2,
         "membership.…": 8,
         "mirror": 27,
-        "policy mirror": 2
+        "policy mirror": 3
       }
     },
     {
@@ -1219,7 +1212,7 @@
         "\"control\"": 1,
         "\"data\"": 1,
         "membership.…": 4,
-        "zone secrets": 1
+        "zone secrets": 2
       }
     },
     {
@@ -1234,7 +1227,7 @@
       "until": "WP-05",
       "names": {
         "mirrors": 1,
-        "policy mirror": 1
+        "policy mirror": 2
       }
     },
     {
@@ -1242,15 +1235,7 @@
       "until": "WP-05",
       "names": {
         "\"control\"": 1,
-        "::control": 5,
-        "control attest": 3,
-        "data attest": 3,
-        "decisions ship": 3,
-        "events import": 4,
-        "events ship": 3,
-        "notp": 1,
-        "policy mirror": 3,
-        "zone secrets": 6
+        "::control": 5
       }
     },
     {
@@ -1267,7 +1252,7 @@
       "until": "WP-05",
       "names": {
         "control attest": 3,
-        "events ship": 1
+        "events ship": 2
       }
     },
     {
@@ -1281,7 +1266,7 @@
         "data attest": 5,
         "data plane": 1,
         "mirrors": 3,
-        "policy mirror": 1
+        "policy mirror": 2
       }
     },
     {
@@ -1289,9 +1274,7 @@
       "until": "WP-05",
       "names": {
         "control attest": 1,
-        "control plane": 4,
-        "decisions ship": 2,
-        "events ship": 2
+        "control plane": 4
       }
     },
     {
@@ -1299,7 +1282,7 @@
       "until": "WP-05",
       "names": {
         "data plane": 1,
-        "events import": 2
+        "events import": 3
       }
     },
     {
@@ -1308,9 +1291,7 @@
       "names": {
         "::control": 4,
         "authority plane": 1,
-        "control plane": 8,
-        "decisions ship": 1,
-        "events ship": 1
+        "control plane": 8
       }
     },
     {
@@ -1354,7 +1335,7 @@
       "source": "crates/permguard-host/src/membership/zone.rs",
       "until": "WP-05",
       "names": {
-        "zone secrets": 18
+        "zone secrets": 19
       }
     },
     {

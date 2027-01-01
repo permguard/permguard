@@ -265,7 +265,7 @@ fn facade_on(tag: &str) -> (Arc<HostApi>, PathBuf) {
     let members = permguard_host::membership::Store::open(
         &volume,
         permguard_host::membership::sides::testing::SPACE,
-        Arc::default(),
+        Arc::new(permguard_host::membership::contracts::testing::known()),
     )
     .expect("the memberships open");
     // Two `operations` records of the Host in the trail the audit routes read (WP-3.7): the
@@ -356,7 +356,7 @@ fn facade_on(tag: &str) -> (Arc<HostApi>, PathBuf) {
                 space: permguard_host::membership::sides::testing::space(),
                 control: None,
                 store: members,
-                contracts: Arc::default(),
+                contracts: Arc::new(permguard_host::membership::contracts::testing::known()),
                 connector: None,
                 appraisal: permguard_host::membership::appraisal::Appraisal::default(),
                 live: Arc::default(),

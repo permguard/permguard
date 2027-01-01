@@ -881,6 +881,7 @@ mod tests {
         )
         .expect("the configuration builds");
         let host = Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts())
             .host_id(HostId::from_bytes([3; 16]))
             .authorization(Arc::new(Authorization::permissive()))
             .build();

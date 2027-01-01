@@ -8,6 +8,7 @@
 
 #![allow(clippy::expect_used, clippy::panic)]
 
+use permguard_host::membership::contracts::DECISIONS_SHIP;
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -965,7 +966,7 @@ fn every_attempt_ends_once_told_whether_it_was_kept() {
 fn an_undone_membership_entry_is_never_shown() {
     use permguard_host::membership::Store;
     use permguard_host::membership::grants::NewGrant;
-    use permguard_host_core::manifest::{Limits, Role, Task, TaskType};
+    use permguard_host_core::manifest::{Limits, Role, Task};
 
     let Some(server) = server("an_undone_membership_entry_is_never_shown") else {
         return;
@@ -978,7 +979,7 @@ fn an_undone_membership_entry_is_never_shown() {
             Database::clone(database),
             permguard_host::membership::sides::testing::SPACE,
         )),
-        std::sync::Arc::default(),
+        std::sync::Arc::new(permguard_host::membership::contracts::testing::known()),
         None,
     )
     .expect("opens");
@@ -996,7 +997,7 @@ fn an_undone_membership_entry_is_never_shown() {
         tasks: vec![Task {
             version: 1,
             task_id: "decisions".to_owned(),
-            task_type: TaskType::DECISIONS_SHIP,
+            task_type: DECISIONS_SHIP.task_type,
             provider: Role::Member,
             selector: permguard_core::authz::Selector::parse("plane/data/*").expect("a selector"),
             resource_types: vec!["decision".to_owned()],
@@ -1058,7 +1059,7 @@ fn an_undone_membership_entry_is_never_shown() {
 fn a_membership_changed_on_one_instance_is_read_on_another() {
     use permguard_host::membership::Store;
     use permguard_host::membership::grants::NewGrant;
-    use permguard_host_core::manifest::{Limits, Role, Task, TaskType};
+    use permguard_host_core::manifest::{Limits, Role, Task};
 
     let Some(server) = server("a_membership_changed_on_one_instance_is_read_on_another") else {
         return;
@@ -1072,7 +1073,7 @@ fn a_membership_changed_on_one_instance_is_read_on_another() {
                 Database::clone(database),
                 permguard_host::membership::sides::testing::SPACE,
             )),
-            std::sync::Arc::default(),
+            std::sync::Arc::new(permguard_host::membership::contracts::testing::known()),
             None,
         )
         .expect("opens")
@@ -1092,7 +1093,7 @@ fn a_membership_changed_on_one_instance_is_read_on_another() {
         tasks: vec![Task {
             version: 1,
             task_id: "decisions".to_owned(),
-            task_type: TaskType::DECISIONS_SHIP,
+            task_type: DECISIONS_SHIP.task_type,
             provider: Role::Member,
             selector: permguard_core::authz::Selector::parse("plane/data/*").expect("a selector"),
             resource_types: vec!["decision".to_owned()],
@@ -1255,7 +1256,7 @@ fn a_ring_rotates_through_the_engine_on_postgresql() {
 fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
     use permguard_host::membership::Store;
     use permguard_host::membership::grants::NewGrant;
-    use permguard_host_core::manifest::{Limits, Role, Task, TaskType};
+    use permguard_host_core::manifest::{Limits, Role, Task};
 
     let Some(server) = server("a_reset_fences_the_memberships_of_every_instance_on_postgresql")
     else {
@@ -1278,7 +1279,7 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
                 )
                 .with_fence_wait(fence_wait),
             ),
-            std::sync::Arc::default(),
+            std::sync::Arc::new(permguard_host::membership::contracts::testing::known()),
             None,
         )
         .expect("opens")
@@ -1310,7 +1311,7 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
         tasks: vec![Task {
             version: 1,
             task_id: "decisions".to_owned(),
-            task_type: TaskType::DECISIONS_SHIP,
+            task_type: DECISIONS_SHIP.task_type,
             provider: Role::Member,
             selector: permguard_core::authz::Selector::parse("plane/data/*").expect("a selector"),
             resource_types: vec!["decision".to_owned()],

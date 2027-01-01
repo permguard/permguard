@@ -5,6 +5,7 @@
 //! one implementation, both transports, no wire in sight, authorization before lookup.
 
 use crate::catalog::Write;
+use crate::handles::POLICY_MIRROR;
 use permguard_core::authz::{Actor, operations};
 use permguard_core::catalog::Selector;
 use permguard_core::idempotency::Idempotency;
@@ -153,7 +154,7 @@ pub fn get_served<'z>(
         .as_ref()
         .map(|host| {
             host.serving_members(
-                permguard_host_core::manifest::TaskType::POLICY_MIRROR,
+                POLICY_MIRROR.task_type,
                 &super::ledger_resource(zone.tenant, zone.id, ledger.id),
             )
             .into_iter()

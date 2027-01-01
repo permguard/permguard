@@ -741,6 +741,7 @@ mod tests {
 
     use super::*;
     use axum::Router;
+    use permguard_control_plane::handles::POLICY_MIRROR;
     use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 
     /// The routes behind the boundary every served surface has (WP-2.4): nobody presents a
@@ -2801,7 +2802,6 @@ mod tests {
     async fn get_ledger_lists_the_members_serving_it_with_their_reported_progress() {
         use permguard_host::composition::{Declaration, Host};
         use permguard_host::tasks::serving::ServingMembers;
-        use permguard_host_core::manifest::TaskType;
 
         /// Names one member for exactly the resource it was told about.
         struct Named(std::sync::Mutex<Option<permguard_core::authz::Resource>>);
@@ -2827,24 +2827,25 @@ mod tests {
 
         let named = Arc::new(Named(std::sync::Mutex::new(None)));
         let host = Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts())
             .memberships(Arc::clone(&named) as Arc<dyn ServingMembers>)
             .build();
         let provider = host
             .register(Declaration::new("control").task(
-                &permguard_host::tasks::contracts::POLICY_MIRROR,
+                &permguard_host::membership::contracts::POLICY_MIRROR,
                 permguard_host::tasks::contracts::ContractRole::Provider,
             ))
             .expect("registered");
         let other = host
             .register(Declaration::new("data").task(
-                &permguard_host::tasks::contracts::POLICY_MIRROR,
+                &permguard_host::membership::contracts::POLICY_MIRROR,
                 permguard_host::tasks::contracts::ContractRole::Consumer,
             ))
             .expect("registered");
         assert!(
             other
                 .serving_members(
-                    TaskType::POLICY_MIRROR,
+                    POLICY_MIRROR.task_type,
                     &permguard_core::authz::Resource::parse("plane/data").expect("a resource")
                 )
                 .is_empty(),

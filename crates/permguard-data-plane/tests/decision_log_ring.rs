@@ -155,6 +155,7 @@ async fn the_decision_log_refuses_to_start_without_its_signing_ring() {
     let (volume, space) = on_volume(&working);
     let composed = |ring: bool| {
         let builder = Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts())
             .volume(&volume)
             .space("data", space.clone())
             .space_streams(space.plane_id(), Arc::new(Engine))

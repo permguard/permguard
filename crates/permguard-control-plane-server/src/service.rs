@@ -703,6 +703,7 @@ mod tests {
         )
         .expect("a Plane's space");
         let registration = permguard_host::composition::Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts())
             .host_id(HostId::from_bytes([1; 16]))
             .volume(&volume)
             .space(PLANE, space)

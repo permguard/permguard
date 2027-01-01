@@ -8,6 +8,7 @@
 #![cfg(unix)]
 #![allow(clippy::expect_used)]
 
+use permguard_host::membership::contracts::{DECISIONS_SHIP, ZONE_SECRETS};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,7 +35,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     use permguard_core::{BoxFuture, BuildSettings, ProductIdentity, ServerContext};
     use permguard_embedded::Embedded;
     use permguard_host::api::members::ApproveMember;
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     const ZONE_ID: &str = "01a1a166-5743-7014-b7bf-197ed0437363";
     const LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a37";
@@ -68,9 +69,9 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
         &trusted,
         "coordinator",
         "host.operations",
-        permguard_host::tasks::contracts::testing::acting([
-            (TaskType::DECISIONS_SHIP, Role::Coordinator),
-            (TaskType::ZONE_SECRETS, Role::Coordinator),
+        permguard_host::membership::contracts::testing::acting([
+            (DECISIONS_SHIP.task_type, Role::Coordinator),
+            (ZONE_SECRETS.task_type, Role::Coordinator),
         ]),
         None,
     )

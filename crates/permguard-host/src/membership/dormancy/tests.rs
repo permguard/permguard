@@ -456,7 +456,7 @@ async fn the_dormancy_clock_survives_a_restart_from_the_journal() {
     let reopened = crate::membership::Store::open(
         c.host.volume(),
         crate::membership::sides::testing::SPACE,
-        std::sync::Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("reopens");
     assert_eq!(reopened.active_since(&id), Some(approved_at));
@@ -475,7 +475,7 @@ async fn the_dormancy_clock_survives_a_restart_from_the_journal() {
     let reopened = crate::membership::Store::open(
         c.host.volume(),
         crate::membership::sides::testing::SPACE,
-        std::sync::Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("reopens");
     assert_eq!(reopened.dormant_since(&id).expect("read"), Some(leased_at));
@@ -733,7 +733,7 @@ async fn sec_003_a_revoked_host_stays_revoked_across_a_restart_and_is_never_resu
     let restarted = Store::open(
         c.host.volume(),
         crate::membership::sides::testing::SPACE,
-        std::sync::Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("the side opens again");
     assert!(

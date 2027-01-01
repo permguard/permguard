@@ -7,8 +7,10 @@
 //! configuration, and the work it runs beside whatever serves it. Its routes, on both transports,
 //! are `permguard-control-plane-server`'s.
 
+use crate::handles::POLICY_MIRROR;
 use permguard_core::PlaneContext;
-use permguard_host_core::manifest::TaskType;
+use permguard_decisions::stream::DECISIONS_SHIP;
+use permguard_events::stream::{EVENTS_IMPORT, EVENTS_SHIP};
 
 use crate::COMPONENT;
 use crate::catalog::CatalogFacade;
@@ -188,7 +190,7 @@ impl Composition {
                 consumer,
                 origins: std::sync::Arc::new(move |resource| {
                     origins
-                        .import_origins(TaskType::EVENTS_IMPORT, resource)
+                        .import_origins(EVENTS_IMPORT.task_type, resource)
                         .unwrap_or_else(|| Ok(Default::default()))
                 }),
                 signer,
@@ -199,7 +201,7 @@ impl Composition {
                     .map(|fences| std::sync::Arc::clone(&fences.store)),
             });
             if let Err(error) = registration.serve_task(
-                TaskType::EVENTS_IMPORT,
+                EVENTS_IMPORT.task_type,
                 crate::events::import::VERSION,
                 import,
             ) {
@@ -387,7 +389,7 @@ impl Composition {
                     facade: std::sync::Arc::new(facade.clone()),
                 });
                 if let Err(error) = registration.serve_task(
-                    TaskType::POLICY_MIRROR,
+                    POLICY_MIRROR.task_type,
                     crate::notp::mirror::VERSION,
                     mirror,
                 ) {
@@ -676,7 +678,7 @@ fn build_event_facade(
         .unwrap_or_default(),
         describer: permguard_core::stages::Describer::of_plane(context, "control-plane"),
         authorization: crate::handles::authorization(context),
-        members: crate::handles::member_names(context, TaskType::EVENTS_SHIP),
+        members: crate::handles::member_names(context, EVENTS_SHIP.task_type),
         arrivals,
     };
     if let Ok(mut held) = facades.lock() {
@@ -735,7 +737,7 @@ fn build_decision_facade(
         .unwrap_or_default(),
         describer: permguard_core::stages::Describer::of_plane(context, "control-plane"),
         authorization: crate::handles::authorization(context),
-        members: crate::handles::member_names(context, TaskType::DECISIONS_SHIP),
+        members: crate::handles::member_names(context, DECISIONS_SHIP.task_type),
         arrivals,
     };
     if let Ok(mut held) = shared.lock() {

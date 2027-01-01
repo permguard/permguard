@@ -68,7 +68,10 @@ pub(super) fn open(
     let contracts = Arc::new(
         declared
             .iter()
-            .try_fold(Contracts::of_the_host(), Contracts::with_declared)
+            .try_fold(
+                permguard_host::membership::contracts::contracts(),
+                Contracts::with_declared,
+            )
             .context("reading the task contracts of the Planes")?,
     );
     let sides = Sides::new(

@@ -638,6 +638,7 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
     )
     .expect("the volume");
     let registration = permguard_host::composition::Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .volume(&volume)
         .space("data", space)
         .build()

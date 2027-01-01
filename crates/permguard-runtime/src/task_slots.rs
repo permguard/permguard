@@ -96,9 +96,10 @@ impl TaskSlots {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use permguard_host::membership::contracts::{DECISIONS_SHIP, POLICY_MIRROR, ZONE_SECRETS};
     use permguard_host::refusal::Refusal;
+    use permguard_host::tasks::contracts::Contract;
     use permguard_host::tasks::contracts::ContractRole;
-    use permguard_host::tasks::contracts::{Contract, DECISIONS_SHIP, POLICY_MIRROR, ZONE_SECRETS};
     use permguard_host::tasks::handler::TaskContext;
     use permguard_host_core::manifest::Role;
 
@@ -113,7 +114,6 @@ mod tests {
         version: 1,
         provider: Role::Member,
         kind: None,
-        ring: permguard_host::composition::HOST_OPERATIONS,
         messages: "this test",
     };
 

@@ -13,40 +13,31 @@ use permguard_host_core::manifest::MAX_BOUND;
 pub const SHIP_OVERHEAD_BYTES: usize = 4096;
 
 /// The smallest `max_body_bytes` with which a ship task carries every batch its member seals for
-/// it (BUG-0441); `None` for a task that ships no stream.
+/// it (BUG-0441): one whose stream bounds a record at `record` bytes, and whose batches travel with
+/// the member's statement of its `ring`.
 ///
 /// A batch holds one record at least, and travels with the member's ring statement. The floor is
 /// therefore the largest ring statement a coordinator accepts, [`MAX_KEYS`] keys of the profile's
 /// largest public key and a binding envelope at its bound; [`SHIP_OVERHEAD_BYTES`] for the batch's
-/// envelope, signature and framing; and one record at the bound the task's stream enforces, as a
-/// sealed batch carries it, base64url and quoted. Below it a member may seal a batch no message
-/// of the task carries, and stops the subscription `unshippable`; at or above it every batch of
-/// one record ships. It is conservative: smaller records ship under a smaller bound, which the
-/// task cannot promise.
+/// envelope, signature and framing; and one record at its bound, as a sealed batch carries it,
+/// base64url and quoted. Below it a member may seal a batch no message of the task carries, and
+/// stops the subscription `unshippable`; at or above it every batch of one record ships. It is
+/// conservative: smaller records ship under a smaller bound, which the task cannot promise.
 ///
 /// [`MAX_KEYS`]: permguard_host_core::statement::MAX_KEYS
-pub fn ship_floor(task: permguard_host_core::manifest::TaskType) -> Option<u64> {
-    use permguard_host_core::manifest::TaskType;
-    let record = match task {
-        TaskType::DECISIONS_SHIP => permguard_core::config::DECISIONS_STREAM_MAX_RECORD_BYTES,
-        TaskType::EVENTS_SHIP => permguard_core::config::EVENTS_STREAM_MAX_RECORD_BYTES,
-        _ => return None,
-    };
+pub fn ship_floor(ring: &str, record: u64) -> u64 {
     let record = record.div_ceil(3).saturating_mul(4).saturating_add(3);
     let overhead = u64::try_from(SHIP_OVERHEAD_BYTES).unwrap_or(u64::MAX);
-    Some(
-        largest_statement_bytes()
-            .saturating_add(overhead)
-            .saturating_add(record),
-    )
+    largest_statement_bytes(ring)
+        .saturating_add(overhead)
+        .saturating_add(record)
 }
 
-/// The encoded size of the largest ring statement a ship task's batch travels with: the member's
-/// `data.attest` ring at the highest epoch a record carries, [`MAX_KEYS`] keys of whichever suite
+/// The encoded size of the largest statement of a space's `ring`: the set at the highest epoch a record carries, [`MAX_KEYS`] keys of whichever suite
 /// spells the longest, and a binding envelope at its bound.
 ///
 /// [`MAX_KEYS`]: permguard_host_core::statement::MAX_KEYS
-fn largest_statement_bytes() -> u64 {
+fn largest_statement_bytes(ring: &str) -> u64 {
     use base64::Engine as _;
     use permguard_objects::crypto::suite::Suite;
 
@@ -55,7 +46,7 @@ fn largest_statement_bytes() -> u64 {
     // A space's set is named by its plane id: the longest name a ring of a space takes.
     let ring = permguard_host_core::rings::in_space(
         permguard_host_core::ids::PlaneId::from_bytes([0xff; 16]),
-        permguard_host_core::rings::DATA_ATTEST,
+        ring,
     );
     let kid = permguard_objects::crypto::thumbprint::kid(ring, &thumbprint);
     Suite::ALL
@@ -221,20 +212,15 @@ mod tests {
         );
     }
 
-    /// BUG-0441: the floor of a ship task, as the contract and the refusal state it, is the
-    /// largest ring statement, the batch's envelope, signature and framing, and one record at
-    /// the stream's 256 KiB bound, base64url and quoted; it fits in one peer frame.
+    /// BUG-0441: the floor holds the largest ring statement, the batch's envelope, signature and
+    /// framing, and one record at its bound, base64url and quoted.
     #[test]
-    fn a_ship_tasks_floor_is_the_one_the_contract_states() {
-        use permguard_host_core::manifest::TaskType;
-        let record = (256 * 1024_u64).div_ceil(3) * 4 + 3;
-        let floor = ship_floor(TaskType::DECISIONS_SHIP).expect("a floor");
-        assert_eq!(floor, ship_floor(TaskType::EVENTS_SHIP).expect("a floor"));
+    fn a_ship_tasks_floor_holds_one_record_at_its_bound() {
+        let ring = permguard_host_core::rings::HOST_OPERATIONS;
+        let record = (64 * 1024_u64).div_ceil(3) * 4 + 3;
         assert_eq!(
-            floor - record - SHIP_OVERHEAD_BYTES as u64,
-            largest_statement_bytes()
+            ship_floor(ring, 64 * 1024),
+            largest_statement_bytes(ring) + SHIP_OVERHEAD_BYTES as u64 + record
         );
-        assert_eq!(floor, 374_643, "the documented floor");
-        assert!(floor <= crate::tasks::MAX_BODY_BYTES as u64);
     }
 }

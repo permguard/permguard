@@ -190,6 +190,7 @@ const TEST_COMPOSITIONS: &[(&str, &[&str])] = &[
             "permguard-audit-plane",
             "permguard-authority-plane",
             "permguard-cli",
+            "permguard-control-plane",
             "permguard-data-plane",
             "permguard-embedded",
             "permguard-inventory-plane",

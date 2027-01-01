@@ -3,6 +3,7 @@
 
 #![allow(clippy::expect_used)]
 
+use crate::membership::contracts::{DECISIONS_SHIP, EVENTS_SHIP};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -342,7 +343,7 @@ async fn an_unknown_epoch_holds_the_membership_until_it_is_revoked() {
     let reopened = crate::membership::Store::open(
         c.host.volume(),
         crate::membership::sides::testing::SPACE,
-        std::sync::Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("reopens");
     assert_eq!(reopened.membership(&id).expect("held").held_epoch, Some(7));
@@ -744,7 +745,7 @@ async fn a_lease_granted_under_a_backup_barrier_is_written_once_it_lowers() {
         crate::membership::Store::open(
             m.host.volume(),
             crate::membership::sides::testing::SPACE,
-            std::sync::Arc::default(),
+            std::sync::Arc::new(crate::membership::contracts::testing::known()),
         )
         .expect("reopens")
         .lease(&id, "decisions")
@@ -833,7 +834,7 @@ async fn the_member_keeps_its_lease_and_reads_it_back_after_a_restart() {
     let reopened = crate::membership::Store::open(
         m.host.volume(),
         crate::membership::sides::testing::SPACE,
-        std::sync::Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("reopens");
     let kept = reopened
@@ -1720,7 +1721,7 @@ async fn an_identical_repeat_is_answered_its_stored_answer_across_a_restart() {
     let reopened = crate::membership::Store::open(
         c.host.volume(),
         crate::membership::sides::testing::SPACE,
-        std::sync::Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("reopened");
     let Gate::Replay(stored) = reopened
@@ -1755,7 +1756,7 @@ fn the_replay_window_forgets_what_is_older_than_it() {
     let reopened = crate::membership::Store::open(
         host.volume(),
         crate::membership::sides::testing::SPACE,
-        std::sync::Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("reopened");
     assert!(
@@ -1827,7 +1828,7 @@ fn a_leftover_temporary_or_a_bad_slot_does_not_close_the_task() {
     let reopened = crate::membership::Store::open(
         host.volume(),
         crate::membership::sides::testing::SPACE,
-        std::sync::Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("reopened");
     assert!(
@@ -2063,7 +2064,6 @@ async fn a_report_past_its_session_bound_is_stale_and_silence_changes_nothing() 
 async fn a_watch_coalesces_by_key_and_sends_heartbeats_while_quiet() {
     use crate::tasks::watch::WatchHint;
     use permguard_core::authz::Resource;
-    use permguard_host_core::manifest::TaskType;
 
     let (c, m) = (Side::new("watch-c", true), Side::new("watch-m", false));
     let id = active(&c, &m, None).await;
@@ -2087,13 +2087,13 @@ async fn a_watch_coalesces_by_key_and_sends_heartbeats_while_quiet() {
     // Already held, another task type, outside the lease's resource: none delivered.
     c.tasks
         .hub
-        .publish(TaskType::DECISIONS_SHIP, &here, &hint("l1", 3));
+        .publish(DECISIONS_SHIP.task_type, &here, &hint("l1", 3));
     c.tasks
         .hub
-        .publish(TaskType::EVENTS_SHIP, &here, &hint("l1", 9));
+        .publish(EVENTS_SHIP.task_type, &here, &hint("l1", 9));
     c.tasks
         .hub
-        .publish(TaskType::DECISIONS_SHIP, &elsewhere, &hint("l1", 9));
+        .publish(DECISIONS_SHIP.task_type, &elsewhere, &hint("l1", 9));
     assert!(
         task.next_event()
             .await
@@ -2105,13 +2105,13 @@ async fn a_watch_coalesces_by_key_and_sends_heartbeats_while_quiet() {
     // Two advances of one key coalesce; another key rides along.
     c.tasks
         .hub
-        .publish(TaskType::DECISIONS_SHIP, &here, &hint("l1", 4));
+        .publish(DECISIONS_SHIP.task_type, &here, &hint("l1", 4));
     c.tasks
         .hub
-        .publish(TaskType::DECISIONS_SHIP, &here, &hint("l1", 6));
+        .publish(DECISIONS_SHIP.task_type, &here, &hint("l1", 6));
     c.tasks
         .hub
-        .publish(TaskType::DECISIONS_SHIP, &here, &hint("l2", 1));
+        .publish(DECISIONS_SHIP.task_type, &here, &hint("l2", 1));
     let event = task.next_event().await.expect("hints");
     assert_eq!(event.hints, vec![hint("l1", 6), hint("l2", 1)]);
     // The session belongs to the watch now.
@@ -2130,7 +2130,7 @@ async fn a_watch_coalesces_by_key_and_sends_heartbeats_while_quiet() {
 async fn a_watch_ends_on_overflow_and_on_a_fence() {
     use crate::tasks::watch::{MAX_WATCH_KEYS, WatchHint};
     use permguard_core::authz::Resource;
-    use permguard_host_core::manifest::{Status, TaskType};
+    use permguard_host_core::manifest::Status;
 
     let here = Resource::parse(RESOURCE).expect("a resource");
     let (c, m) = (
@@ -2146,7 +2146,7 @@ async fn a_watch_ends_on_overflow_and_on_a_fence() {
     task.watch(Vec::new()).await.expect("watching");
     for at in 0..=MAX_WATCH_KEYS {
         c.tasks.hub.publish(
-            TaskType::DECISIONS_SHIP,
+            DECISIONS_SHIP.task_type,
             &here,
             &WatchHint {
                 key: format!("k{at:05}"),

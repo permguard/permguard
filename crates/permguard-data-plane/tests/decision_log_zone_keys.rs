@@ -155,6 +155,7 @@ async fn a_member_records_under_the_zone_keys_delivered_after_it_started() {
     let keyring = Arc::new(ZoneKeyring::default());
     let (volume, space) = on_volume(&working);
     let registration = Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .volume(&volume)
         .space_ring(space.plane_id(), DATA_ATTEST, Arc::new(Ring("data")))
         .space_streams(space.plane_id(), Arc::new(Engine))

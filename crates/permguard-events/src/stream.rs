@@ -12,8 +12,8 @@ use permguard_core::encoding::hex;
 use permguard_core::identifier::HostId;
 use permguard_host::composition::CarriedFrom;
 use permguard_host::streams;
-use permguard_host::tasks::contracts;
-use permguard_host_core::manifest::TaskType;
+use permguard_host::tasks::contracts::{Contract, MembershipKind};
+use permguard_host_core::manifest::{Role, TaskType};
 use permguard_host_core::rings::DATA_ATTEST;
 use permguard_stream::engine::open::PlaneStreams;
 use permguard_stream::engine::retention::KeepWhole;
@@ -24,6 +24,24 @@ use serde_json::Value;
 
 /// The stream's name in the Data Plane's declaration.
 pub const STREAM: &str = "data/events";
+
+/// The task that ships the journal to the Control Plane its Data Plane follows.
+pub static EVENTS_SHIP: Contract = Contract {
+    task_type: TaskType::named("events.ship"),
+    version: 1,
+    provider: Role::Member,
+    kind: Some(MembershipKind::PERMGUARD),
+    messages: "7-contracts/4-contract-evidence-events.md: event evidence batches",
+};
+
+/// The task that hands a Data Plane what the others of its Control Plane recorded.
+pub static EVENTS_IMPORT: Contract = Contract {
+    task_type: TaskType::named("events.import"),
+    version: 1,
+    provider: Role::Coordinator,
+    kind: Some(MembershipKind::PERMGUARD),
+    messages: "permguard_host::membership::import: origins with their checkpoint, and batches as the origins shipped them",
+};
 
 /// The event journal's descriptor, version 1.
 pub fn descriptor() -> Descriptor {
@@ -41,7 +59,7 @@ pub fn descriptor() -> Descriptor {
         retention: Retention::History,
         subscription_required: true,
         ring: DATA_ATTEST,
-        task: Some(&contracts::EVENTS_SHIP),
+        task: Some(&EVENTS_SHIP),
     }
 }
 
@@ -109,7 +127,7 @@ impl streams::Retention for EventRetention {
             return Some(seconds);
         }
         let consumer = self.consumer.get()?.upgrade()?;
-        (consumer.plane_floor_registered() && self.receives(TaskType::EVENTS_IMPORT, resource))
+        (consumer.plane_floor_registered() && self.receives(EVENTS_IMPORT.task_type, resource))
             .then_some(0)
     }
 
@@ -148,7 +166,7 @@ mod tests {
         };
         assert_eq!(
             retention.seconds(
-                TaskType::EVENTS_SHIP,
+                EVENTS_SHIP.task_type,
                 "plane/data/tenant/platform/profile/native/zone/z/ledger/l",
                 &HostId::from_bytes([7; 16])
             ),

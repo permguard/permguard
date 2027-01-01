@@ -847,6 +847,7 @@ fn tenant_data_on_the_shared_backend(
 ) -> permguard_host::composition::TenantData {
     let key = "deletion";
     permguard_host::composition::Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .space(key, space.clone())
         .space_members(
             space.plane_id(),

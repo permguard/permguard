@@ -14,6 +14,7 @@
 //! | `GET /host/v1/members/grants/{id}`            | `membership.read` | the grant                           |
 //! | `POST …/grants/{id}/suspend`, `resume`, `revoke` | `members.revoke` | the grant, what the change reached |
 
+use crate::membership::contracts::ZONE_SECRETS;
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::Uuid;
 use serde::{Deserialize, Serialize};
@@ -30,7 +31,7 @@ use crate::membership::{
     DOMAIN, GRANT, GRANT_RESUME, GRANT_REVOKE, GRANT_SUSPEND, REVOKE_RUN,
 };
 use crate::operations::mutation::Applied;
-use permguard_host_core::manifest::{Role, Status, TaskType};
+use permguard_host_core::manifest::{Role, Status};
 
 /// A page of a list: 100 when unset, at most 1 000.
 const PAGE_DEFAULT: usize = 100;
@@ -240,7 +241,7 @@ impl HostApi {
         // refuse it `task_unserved` otherwise.
         for task in offered
             .iter()
-            .filter(|task| task.task_type == TaskType::ZONE_SECRETS)
+            .filter(|task| task.task_type == ZONE_SECRETS.task_type)
         {
             if !side.contracts.acts(task, Role::Coordinator) {
                 return Err(Refusal::new(

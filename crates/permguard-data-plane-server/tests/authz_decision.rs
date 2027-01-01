@@ -3613,6 +3613,7 @@ mod indeterminate {
 /// The decision log on the Host's stream producer (WP-6.1): a volume with its identity, its
 /// `host.operations` and `data.attest` rings and the engine's decision producer.
 mod host_log {
+    use permguard_host::membership::contracts::DECISIONS_SHIP;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -3632,7 +3633,6 @@ mod host_log {
     use permguard_host::streams::Served;
     use permguard_host::streams::descriptor::testing::produced;
     use permguard_host::time::TimeGuard;
-    use permguard_host_core::manifest::TaskType;
     use permguard_host_core::rings::HOST_OPERATIONS;
     use permguard_host_core::storage::volume::Volume;
     use permguard_stream::engine::{Producer, Streams};
@@ -3732,6 +3732,7 @@ mod host_log {
             sampling: &str,
         ) -> HostLog {
             let registration = Host::builder()
+                .contracts(permguard_host::membership::contracts::contracts())
                 .plane_streams(
                     "data",
                     Arc::new(Served::default().with(STREAM, Arc::clone(producer) as _)),
@@ -3769,6 +3770,7 @@ mod host_log {
 
             let registration = Arc::new(
                 Host::builder()
+                    .contracts(permguard_host::membership::contracts::contracts())
                     .plane_streams(
                         "data",
                         Arc::new(Served::default().with(STREAM, Arc::clone(producer) as _)),
@@ -3852,7 +3854,7 @@ mod host_log {
     pub(super) fn shipping(selector: &Selector) -> Subscribed<'_> {
         Subscribed {
             membership_id: [7; 16],
-            task_type: TaskType::DECISIONS_SHIP,
+            task_type: DECISIONS_SHIP.task_type,
             task_id: "decisions",
             required: true,
             epoch: 1,
@@ -4178,6 +4180,7 @@ mod host_log {
     fn a_small_spool_bound_is_held_to_one_record_however_fast_decisions_come() {
         let stream = Arc::new(Unacknowledged::default());
         let registration = Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts())
             .plane_streams("data", Arc::new(Owing(Arc::clone(&stream))))
             .build()
             .register(Declaration::new("data").stream(produced(STREAM)))
@@ -4238,6 +4241,7 @@ mod host_log {
     fn concurrent_decisions_hold_a_small_spool_bound_to_one_record() {
         let stream = Arc::new(Unacknowledged::default());
         let registration = Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts())
             .plane_streams("data", Arc::new(Owing(Arc::clone(&stream))))
             .build()
             .register(Declaration::new("data").stream(produced(STREAM)))
@@ -4345,6 +4349,7 @@ mod host_log {
 
     fn failing_log(pressure: bool) -> HostLog {
         let registration = Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts())
             .plane_streams("data", Arc::new(Failing { pressure }))
             .build()
             .register(Declaration::new("data").stream(produced(STREAM)))
@@ -4386,6 +4391,7 @@ mod host_log {
         let host = HostStream::new("host-log-sampling");
         let producer = host.producer();
         let registration = Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts())
             .plane_streams(
                 "data",
                 Arc::new(Served::default().with(STREAM, Arc::clone(&producer) as _)),

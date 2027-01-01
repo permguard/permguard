@@ -43,7 +43,7 @@ use crate::tasks::contracts::Contracts;
 use crate::time::TimeGuard;
 use permguard_core::identifier::{HostId, PermguardId, Uuid};
 use permguard_host_core::ids::PlaneId;
-use permguard_host_core::manifest::{Role, SpaceRef, Status, Task, TaskType};
+use permguard_host_core::manifest::{Role, SpaceRef, Status, Task};
 use permguard_host_core::published::Verified;
 
 /// The progress state of a stream an incomplete drain left behind (WP-5.8).
@@ -943,12 +943,11 @@ impl Member<'_> {
             let Some((manifest, ..)) = &held.manifest else {
                 continue;
             };
-            for task in manifest.tasks.iter().filter(|task| {
-                matches!(
-                    task.task_type,
-                    TaskType::DECISIONS_SHIP | TaskType::EVENTS_SHIP
-                )
-            }) {
+            for task in manifest
+                .tasks
+                .iter()
+                .filter(|task| super::contracts::ships(task.task_type))
+            {
                 let subscription = crate::composition::Subscribed {
                     membership_id: id,
                     task_type: task.task_type,
@@ -1027,12 +1026,7 @@ impl Member<'_> {
             let tasks: Vec<&Task> = manifest
                 .tasks
                 .iter()
-                .filter(|task| {
-                    matches!(
-                        task.task_type,
-                        TaskType::DECISIONS_SHIP | TaskType::EVENTS_SHIP
-                    )
-                })
+                .filter(|task| super::contracts::ships(task.task_type))
                 .collect();
             let ids: Vec<String> = tasks.iter().map(|task| task.task_id.clone()).collect();
             if let Err(error) = engine.retain(&id, &ids) {

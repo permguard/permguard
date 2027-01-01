@@ -150,6 +150,7 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
     );
     let module = permguard_control_plane_server::module();
     let registration = Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .volume(&held)
         .space_ring(space.plane_id(), CONTROL_ATTEST, keys)
         .space("control", space)

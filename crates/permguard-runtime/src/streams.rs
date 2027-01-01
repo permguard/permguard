@@ -204,6 +204,9 @@ pub(crate) mod tests {
         fn shipped_by(&self) -> Option<(TaskType, u64)> {
             None
         }
+        fn ring(&self) -> &'static str {
+            "fixture.ring"
+        }
         fn ingest(
             self: Arc<Self>,
             _: Arc<dyn MemberKeys>,

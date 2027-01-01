@@ -199,6 +199,7 @@ pub fn host(working: &std::path::Path, streams: Arc<Recording>) -> Host {
         HostId::from_bytes([1; 16]),
     );
     Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .host_id(HostId::from_bytes([1; 16]))
         .volume(volume)
         .space(permguard_data_plane::PLANE, space())

@@ -79,6 +79,7 @@ async fn an_embedded_data_plane_mirrors_what_its_hosts_tasks_list() {
     .expect("the volume is claimed");
     let coordinator = HostId::from_bytes([0x11; 16]);
     let host = Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .host_id(HostId::from_bytes([2; 16]))
         .volume(&volume)
         .space(permguard_data_plane::PLANE, embedded::space())

@@ -11,6 +11,7 @@
 //! it; a tuple gains one trailing element, with the same expectation. A registry that drifts from
 //! the code, or a decoder that starts skipping what it does not know, fails here.
 
+use permguard_host::membership::contracts::DECISIONS_SHIP;
 use permguard_host::tasks::contracts::{Capability, ContractRole};
 use permguard_host::tasks::import::{
     CheckpointOrigin, CheckpointRun, Gap, Origin, RETENTION, UNVERIFIABLE,
@@ -1447,7 +1448,7 @@ fn membership_samples() -> Vec<Sample> {
     };
     use permguard_host_core::manifest::{
         AssuranceBinding, Claim, LeasePolicy, Limits, Manifest, Role, SpaceRef, Status, Task,
-        TaskType, Verdict, result_bytes, result_digest,
+        Verdict, result_bytes, result_digest,
     };
     use permguard_host_core::statement::RingStatement;
     use permguard_objects::crypto::suite::Suite;
@@ -1466,7 +1467,7 @@ fn membership_samples() -> Vec<Sample> {
     let task = Task {
         version: 1,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DECISIONS_SHIP,
+        task_type: DECISIONS_SHIP.task_type,
         provider: Role::Member,
         selector: Selector::parse("plane/data/*").expect("a selector"),
         resource_types: vec!["decision".to_owned()],
@@ -1604,7 +1605,7 @@ fn membership_samples() -> Vec<Sample> {
     };
     let pending = |optional: bool| Pending {
         capabilities: vec![Capability {
-            task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
+            task_type: DECISIONS_SHIP.task_type,
             version: 1,
             role: ContractRole::Provider,
         }],
@@ -2163,7 +2164,7 @@ fn membership_samples() -> Vec<Sample> {
             "enroll_request",
             EnrollRequest {
                 capabilities: vec![Capability {
-                    task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
+                    task_type: DECISIONS_SHIP.task_type,
                     version: 1,
                     role: ContractRole::Provider,
                 }],
@@ -2191,7 +2192,7 @@ fn membership_samples() -> Vec<Sample> {
             "enroll_request",
             EnrollRequest {
                 capabilities: vec![Capability {
-                    task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
+                    task_type: DECISIONS_SHIP.task_type,
                     version: 1,
                     role: ContractRole::Provider,
                 }],
@@ -2212,7 +2213,7 @@ fn membership_samples() -> Vec<Sample> {
             "enroll_request",
             EnrollRequest {
                 capabilities: vec![Capability {
-                    task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
+                    task_type: DECISIONS_SHIP.task_type,
                     version: 1,
                     role: ContractRole::Provider,
                 }],

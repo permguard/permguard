@@ -963,6 +963,7 @@ pub fn rfc3339(seconds: u64) -> String {
 pub(crate) mod testing {
     //! A facade over a scratch volume, for the tests of every operation.
 
+    use crate::membership::contracts::{DECISIONS_SHIP, EVENTS_SHIP, POLICY_MIRROR};
     use std::sync::Arc;
 
     use crate::operations::mutation::Mutations;
@@ -973,7 +974,7 @@ pub(crate) mod testing {
     use super::*;
     use crate::authz::PublicGrant;
     use crate::operations::mutation::Projection;
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
     use permguard_host_core::storage::volume::Volume;
 
     /// One audit record as the facade's tests read it: action, subject, target and phase.
@@ -1341,7 +1342,7 @@ pub(crate) mod testing {
         let memberships = crate::membership::Store::open(
             &volume,
             crate::membership::sides::testing::SPACE,
-            Arc::default(),
+            Arc::new(crate::membership::contracts::testing::known()),
         )
         .expect("the memberships open");
         mutations
@@ -1403,10 +1404,10 @@ pub(crate) mod testing {
                 store: memberships,
                 // The coordinator's Planes consume shipped decisions and events and provide the
                 // mirror, as a Control Plane declares (WP-4.4, WP-6.2c1).
-                contracts: Arc::new(crate::tasks::contracts::testing::acting([
-                    (TaskType::DECISIONS_SHIP, Role::Coordinator),
-                    (TaskType::EVENTS_SHIP, Role::Coordinator),
-                    (TaskType::POLICY_MIRROR, Role::Coordinator),
+                contracts: Arc::new(crate::membership::contracts::testing::acting([
+                    (DECISIONS_SHIP.task_type, Role::Coordinator),
+                    (EVENTS_SHIP.task_type, Role::Coordinator),
+                    (POLICY_MIRROR.task_type, Role::Coordinator),
                 ])),
                 connector: None,
                 // A fixed policy and a verifier that checks its nonce: tasks requiring none of

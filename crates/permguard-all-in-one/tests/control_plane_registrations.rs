@@ -533,7 +533,7 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
             permguard_host::membership::files::FileMembers::open(&volume, control.plane_id())
                 .expect("the Control Plane's side opens"),
         ),
-        std::sync::Arc::default(),
+        std::sync::Arc::new(permguard_host::membership::contracts::testing::known()),
         None,
     )
     .expect("its journal replays");

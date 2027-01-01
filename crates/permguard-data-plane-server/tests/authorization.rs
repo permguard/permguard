@@ -59,6 +59,7 @@ fn router(tag: &str, public: &[PublicGrant]) -> axum::Router {
     let audit: &'static RecordingAuditSink = Box::leak(Box::new(RecordingAuditSink::new()));
     let module = permguard_data_plane_server::module();
     let registration = Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .authorization(Arc::new(Authorization::public_only(public)))
         .build()
         .register(module.declaration(config))
@@ -124,6 +125,7 @@ async fn a_router_without_the_authentication_boundary_is_closed_even_to_public_g
     let audit: &'static RecordingAuditSink = Box::leak(Box::new(RecordingAuditSink::new()));
     let module = permguard_data_plane_server::module();
     let registration = Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .authorization(Arc::new(Authorization::permissive()))
         .build()
         .register(module.declaration(config))

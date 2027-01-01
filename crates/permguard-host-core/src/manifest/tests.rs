@@ -38,7 +38,7 @@ fn limits() -> Limits {
 fn task() -> Task {
     Task {
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DECISIONS_SHIP,
+        task_type: TaskType::named("decisions.ship"),
         provider: Role::Member,
         selector: Selector::parse("plane/data/*").expect("a selector"),
         resource_types: Vec::new(),
@@ -125,25 +125,6 @@ fn a_task_type_is_a_name_and_what_is_none_is_refused() {
             "{refused}"
         );
     }
-}
-
-/// ISO-007: capabilities are signed in the order of their types, so Permguard's five keep the
-/// order the records in force have, and any other sorts after them by its name.
-#[test]
-fn permguards_own_task_types_sort_first_in_the_order_the_records_have() {
-    let ordered = [
-        TaskType::POLICY_MIRROR,
-        TaskType::DECISIONS_SHIP,
-        TaskType::EVENTS_SHIP,
-        TaskType::EVENTS_IMPORT,
-        TaskType::ZONE_SECRETS,
-        TaskType::named("acme.audit"),
-        TaskType::named("fixture.report"),
-    ];
-    let mut sorted = ordered;
-    sorted.reverse();
-    sorted.sort_unstable();
-    assert_eq!(sorted, ordered);
 }
 
 #[test]
@@ -415,7 +396,7 @@ fn a_task_refuses_a_zero_concurrency_or_rate() {
         Task {
             version: 1,
             task_id: "decisions".to_owned(),
-            task_type: TaskType::DECISIONS_SHIP,
+            task_type: TaskType::named("decisions.ship"),
             provider: Role::Member,
             selector: permguard_core::authz::Selector::parse("plane/data/*").expect("a selector"),
             resource_types: Vec::new(),

@@ -33,6 +33,7 @@
 //! membership does not (after the review). A checkpoint is signed for every `origins` request, even when no origin has a new
 //! record: its freshness is the member's age since it verified it, never an event's time.
 
+use crate::membership::contracts::EVENTS_SHIP;
 use crate::tasks::import::{Checkpoint, MAX_ORIGINS, Origin};
 use permguard_core::identifier::HostId;
 use sha2::{Digest as _, Sha256};
@@ -42,7 +43,7 @@ use permguard_objects::cbor::Value;
 use permguard_objects::cose::Sign1;
 
 use super::{MembershipError, public_of};
-use permguard_host_core::manifest::{Manifest, Status, TaskType};
+use permguard_host_core::manifest::{Manifest, Status};
 use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 use permguard_host_core::rings::CONTROL_ATTEST;
 
@@ -316,7 +317,7 @@ pub fn verify_origins(
                 && held.not_after > now
                 && held.selector.contains(resource)
                 && held.tasks.iter().any(|task| {
-                    task.task_type == TaskType::EVENTS_SHIP && task.selector.contains(resource)
+                    task.task_type == EVENTS_SHIP.task_type && task.selector.contains(resource)
                 })
         });
         let keys = checkpoint

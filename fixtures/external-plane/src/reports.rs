@@ -26,7 +26,6 @@ pub static REPORT: Contract = Contract {
     provider: Role::Member,
     kind: None,
     // What a stream the task shipped would be sealed under: a ring of the Plane that provides it.
-    ring: crate::evidence::RING,
     messages: "permguard_external_plane_fixture::reports: a report, answered with what was noted",
 };
 

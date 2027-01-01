@@ -34,6 +34,7 @@
 //! to its own Control Plane alike (BUG-0229). Nothing here is reachable by a peer: the nil UUID is
 //! never minted, so no membership's registration answers for it.
 
+use crate::membership::contracts::POLICY_MIRROR;
 use crate::tasks::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, is_local};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -210,7 +211,7 @@ impl MemberSession for LocalSession {
         let context = TaskContext {
             membership_id: LOCAL_MEMBERSHIP,
             task_id: LOCAL_TASK.to_owned(),
-            task_type: TaskType::POLICY_MIRROR,
+            task_type: POLICY_MIRROR.task_type,
             version: 1,
             epoch: 0,
             resource: Resource::plane("control").to_string(),
@@ -546,6 +547,7 @@ fn warn_failed(error: &str) {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use crate::membership::contracts::{DECISIONS_SHIP, EVENTS_SHIP, POLICY_MIRROR};
     use crate::tasks::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, is_local};
     use std::sync::Mutex;
     use std::time::Duration;
@@ -777,7 +779,7 @@ mod tests {
         let context = &seen[0];
         assert_eq!(context.membership_id, LOCAL_MEMBERSHIP);
         assert_eq!(context.task_id, LOCAL_TASK);
-        assert_eq!(context.task_type, TaskType::POLICY_MIRROR);
+        assert_eq!(context.task_type, POLICY_MIRROR.task_type);
         assert_eq!(context.member, identity.host_id());
         assert_eq!(context.resource, "plane/control");
         assert!(
@@ -824,11 +826,10 @@ mod tests {
                 subscription.task_id,
                 subscription.required
             ));
-            Ok(match subscription.task_type {
-                TaskType::DECISIONS_SHIP => {
-                    vec!["plane/data/tenant/platform/profile/native/zone/z/ledger/l".to_owned()]
-                }
-                _ => Vec::new(),
+            Ok(if subscription.task_type == DECISIONS_SHIP.task_type {
+                vec!["plane/data/tenant/platform/profile/native/zone/z/ledger/l".to_owned()]
+            } else {
+                Vec::new()
             })
         }
 
@@ -921,8 +922,8 @@ mod tests {
         let local = LocalShipping::new(
             Arc::clone(&engine) as Arc<dyn StreamShipping>,
             vec![
-                ((TaskType::DECISIONS_SHIP, 1), Arc::clone(&decisions) as _),
-                ((TaskType::EVENTS_SHIP, 1), Arc::clone(&events) as _),
+                ((DECISIONS_SHIP.task_type, 1), Arc::clone(&decisions) as _),
+                ((EVENTS_SHIP.task_type, 1), Arc::clone(&events) as _),
             ],
             identity.host_id(),
             Arc::clone(&ring),
@@ -942,7 +943,7 @@ mod tests {
         for context in &seen {
             assert_eq!(context.membership_id, LOCAL_MEMBERSHIP);
             assert_eq!(context.task_id, LOCAL_TASK);
-            assert_eq!(context.task_type, TaskType::DECISIONS_SHIP);
+            assert_eq!(context.task_type, DECISIONS_SHIP.task_type);
             assert_eq!(context.epoch, epoch);
             assert_eq!(context.member, identity.host_id());
             assert_eq!(
@@ -961,7 +962,7 @@ mod tests {
                 unread: vec!["damaged".to_owned()],
                 ..Batches::default()
             }),
-            vec![((TaskType::DECISIONS_SHIP, 1), Arc::new(Unavailable))],
+            vec![((DECISIONS_SHIP.task_type, 1), Arc::new(Unavailable))],
             identity.host_id(),
             Arc::clone(&ring),
         );
@@ -971,8 +972,8 @@ mod tests {
         let deferring = LocalShipping::new(
             Arc::clone(&engine) as Arc<dyn StreamShipping>,
             vec![
-                ((TaskType::DECISIONS_SHIP, 1), Arc::new(Unavailable)),
-                ((TaskType::EVENTS_SHIP, 1), Arc::new(Unavailable)),
+                ((DECISIONS_SHIP.task_type, 1), Arc::new(Unavailable)),
+                ((EVENTS_SHIP.task_type, 1), Arc::new(Unavailable)),
             ],
             identity.host_id(),
             ring,

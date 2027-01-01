@@ -72,6 +72,7 @@ fn a_clock_anomaly_stops_the_control_planes_head_statements() {
         std::time::Duration::from_secs(30),
     ));
     let host = Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .ring(
             permguard_host::composition::CONTROL_ATTEST,
             Arc::new(Ring("control")),

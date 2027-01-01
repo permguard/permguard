@@ -6,6 +6,7 @@
 use super::*;
 use crate::api::testing::{actor, admin, reopen, scratch};
 use crate::membership::Enrolling;
+use crate::membership::contracts::{DECISIONS_SHIP, EVENTS_IMPORT, ZONE_SECRETS};
 use crate::membership::record::{EnrollRequest, Pending};
 use crate::membership::tests::{Host, decisions, granting};
 use crate::operations::mutation::Applying;
@@ -1056,12 +1057,17 @@ fn a_task_view_refuses_roles_its_type_does_not_have() {
     let mut view = task_view();
     assert_eq!(view.provider_role.as_deref(), Some("member"));
     assert_eq!(
-        view.task(&Contracts::default()).expect("reads"),
+        view.task(&crate::membership::contracts::testing::known())
+            .expect("reads"),
         decisions("plane/data/*")
     );
     view.provider_role = Some("coordinator".to_owned());
     assert_eq!(
-        code(&view.task(&Contracts::default()).expect_err("swapped roles")),
+        code(
+            &view
+                .task(&crate::membership::contracts::testing::known())
+                .expect_err("swapped roles")
+        ),
         codes::common::INVALID_ARGUMENT
     );
     // ISO-007: the task of a Plane this Host does not run is not served; what is no task's name
@@ -1073,7 +1079,7 @@ fn a_task_view_refuses_roles_its_type_does_not_have() {
         let mut unknown = task_view();
         unknown.task_type = named.to_owned();
         let refused = unknown
-            .task(&Contracts::default())
+            .task(&crate::membership::contracts::testing::known())
             .expect_err("no contract of this Host");
         assert_eq!(code(&refused), refused_as);
         assert!(
@@ -2125,12 +2131,11 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
     use crate::keys::ring::testing::CONTROL_ATTEST;
     use crate::membership::record::{LastSession, TaskProgress};
     use crate::tasks::progress::ProgressResource;
-    use permguard_host_core::manifest::TaskType;
 
     let root = scratch("members-progress");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS, CONTROL_ATTEST]);
     let member = Host::new("progress-api-m");
-    let mut mirror = granting(TaskType::POLICY_MIRROR, "plane/data/*");
+    let mut mirror = granting(POLICY_MIRROR.task_type, "plane/data/*");
     mirror.task_id = "mirror".to_owned();
     mirror.resource_types = vec!["ledger".to_owned()];
     let (id, pending) = enrolled_asking(&api, &member, "enrol-1", mirror).await;
@@ -2291,11 +2296,9 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
 
 /// `member` enrolled with an `events.ship` task over `plane/data/*`, pending approval.
 async fn shipping_events(api: &HostApi, member: &Host, request_id: &str) -> Pending {
-    use permguard_host_core::manifest::TaskType;
-
     let mut events = decisions("plane/data/*");
     events.task_id = "events".to_owned();
-    events.task_type = TaskType::EVENTS_SHIP;
+    events.task_type = EVENTS_SHIP.task_type;
     events.resource_types = vec!["ledger".to_owned()];
     enrolled_asking(api, member, request_id, events).await.1
 }
@@ -3219,22 +3222,26 @@ async fn a_members_tasks_stand_live_then_in_grace_then_offline_and_offline_is_na
 /// the floor is taken, and a task that ships no stream has none.
 #[tokio::test]
 async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_grant_and_approval() {
-    use crate::tasks::shipping::ship_floor;
-    use permguard_host_core::manifest::TaskType;
+    use crate::membership::contracts::smallest_body;
     let root = scratch("members-ship-floor");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
-    let floor = ship_floor(TaskType::DECISIONS_SHIP).expect("a floor");
+    let floor = smallest_body(DECISIONS_SHIP.task_type).expect("a floor");
     assert_eq!(
-        ship_floor(TaskType::EVENTS_SHIP),
+        smallest_body(EVENTS_SHIP.task_type),
         Some(floor),
         "one record bound"
     );
     for task in [
-        TaskType::POLICY_MIRROR,
-        TaskType::EVENTS_IMPORT,
-        TaskType::ZONE_SECRETS,
+        POLICY_MIRROR.task_type,
+        EVENTS_IMPORT.task_type,
+        ZONE_SECRETS.task_type,
     ] {
-        assert_eq!(ship_floor(task), None, "{} ships no stream", task.as_str());
+        assert_eq!(
+            smallest_body(task),
+            None,
+            "{} ships no stream",
+            task.as_str()
+        );
     }
     assert!(
         floor > permguard_core::config::DECISIONS_STREAM_MAX_RECORD_BYTES
@@ -3342,7 +3349,7 @@ fn sec_048_a_task_selector_is_read_in_the_native_form_alone() {
             "assurance_requirements": []
         }))
         .expect("a task view")
-        .task(&Contracts::default())
+        .task(&crate::membership::contracts::testing::known())
     };
     let zone = "0198f2aa-0000-7000-8000-000000000010";
     let native = format!("plane/control/tenant/platform/profile/native/zone/{zone}/*");
@@ -3387,9 +3394,12 @@ async fn sec_018_a_membership_call_is_served_by_the_side_its_token_is_for() {
         permguard_core::identifier::PermguardId::parse(BILLING).expect("an identifier"),
     )
     .expect("a space");
-    let billing_store =
-        crate::membership::Store::open(&volume, billing_space.plane_id(), Arc::default())
-            .expect("billing's side opens");
+    let billing_store = crate::membership::Store::open(
+        &volume,
+        billing_space.plane_id(),
+        Arc::new(crate::membership::contracts::testing::known()),
+    )
+    .expect("billing's side opens");
     let data = Arc::clone(&api.memberships[0]);
     api.memberships.push(Arc::new(MembershipService {
         space: billing_space,
@@ -3689,8 +3699,12 @@ async fn a_coordinators_changes_are_answered_on_a_host_of_several_spaces() {
     api.memberships.insert(
         0,
         Arc::new(MembershipService {
-            store: crate::membership::Store::open(&volume, other.plane_id(), Arc::default())
-                .expect("the other side opens"),
+            store: crate::membership::Store::open(
+                &volume,
+                other.plane_id(),
+                Arc::new(crate::membership::contracts::testing::known()),
+            )
+            .expect("the other side opens"),
             space: other,
             contracts: Arc::clone(&coordinating.contracts),
             connector: None,
@@ -4398,7 +4412,7 @@ async fn a_replace_that_ended_one_membership_and_not_another_names_both() {
                 first,
                 &held.one,
                 vec![crate::membership::tests::granting(
-                    permguard_host_core::manifest::TaskType::EVENTS_SHIP,
+                    EVENTS_SHIP.task_type,
                     "plane/data/*",
                 )],
             ),

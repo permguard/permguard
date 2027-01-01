@@ -28,6 +28,8 @@ pub(super) fn composed(
     prepared: &Prepared<'_>,
 ) -> Result<Host> {
     let mut host = Host::builder()
+        // The tasks a membership grants, which a Plane declares its side of.
+        .contracts(permguard_host::membership::contracts::contracts())
         .audit(prepared.context.recorder.clone())
         .authorization(Arc::clone(&prepared.context.authority.authorization))
         .time(Arc::clone(&storage.time))
@@ -149,14 +151,17 @@ fn beside(
     capabilities: &Capabilities,
     memberships: &Served,
 ) -> Option<Beside> {
-    let served_locally = &permguard_host::tasks::contracts::POLICY_MIRROR;
+    let served_locally = &permguard_host::membership::contracts::POLICY_MIRROR;
     let sides = &capabilities.memberships.sides;
     if sides.coordinating().next().is_none()
         || !sides.following().any(|side| keeps_copies(identified, side))
     {
         return None;
     }
-    let Some(attest) = capabilities.rings.kept(served_locally.ring) else {
+    let Some(attest) = sides
+        .coordinating()
+        .find_map(|side| capabilities.rings.kept_by(side.space.plane_id()))
+    else {
         tracing::warn!(
             event.name = "sync.local_unavailable",
             component = "server",
@@ -250,8 +255,8 @@ mod tests {
     use permguard_core::config::SETTING_MIRRORS_ENABLED;
     use permguard_core::planes::settings::{CONTROL_CREDENTIAL, DATA_CREDENTIAL};
     use permguard_host::composition::{CONTROL_ATTEST, Declaration, Registration, RingCustody};
+    use permguard_host::membership::contracts::POLICY_MIRROR;
     use permguard_host::tasks::contracts::ContractRole;
-    use permguard_host::tasks::contracts::POLICY_MIRROR;
     use permguard_host::tasks::local::LOCAL_TASK;
 
     use super::super::super::testing::TestHost;

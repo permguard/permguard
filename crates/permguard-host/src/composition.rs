@@ -33,7 +33,7 @@
 
 mod opening;
 
-use crate::tasks::contracts::of_the_host;
+use crate::tasks::contracts::Contracts;
 use crate::tasks::handler::{Deferred, TaskHandler};
 use crate::tasks::import::OriginSet;
 use crate::tasks::member::MemberTasks;
@@ -513,18 +513,21 @@ impl Declaration {
             MembershipKind::ALL
                 .into_iter()
                 .filter_map(|kind| {
-                    let tasks: std::collections::BTreeSet<_> = self
-                        .tasks
-                        .iter()
-                        .filter(|(contract, side)| {
-                            contract.kind == Some(kind) && contract.role_of(*side) == role
-                        })
-                        .map(|(contract, _)| contract.task_type)
-                        .collect();
+                    // In the order they are declared, each once: a task of two versions is one.
+                    let mut tasks: Vec<String> = Vec::new();
+                    for (contract, side) in &self.tasks {
+                        let task = contract.task_type.as_str();
+                        if contract.kind == Some(kind)
+                            && contract.role_of(*side) == role
+                            && !tasks.iter().any(|named| named == task)
+                        {
+                            tasks.push(task.to_owned());
+                        }
+                    }
                     (!tasks.is_empty()).then(|| KindTakenPart {
                         kind: kind.as_str(),
                         cardinality: (role == Role::Member).then(|| kind.cardinality()),
-                        tasks: tasks.iter().map(|task| task.as_str().to_owned()).collect(),
+                        tasks,
                     })
                 })
                 .collect()
@@ -702,22 +705,22 @@ impl Declaration {
         self
     }
 
-    /// The first declared task that is neither Permguard's, under the contract the Host states,
-    /// nor the Plane's own by its name, or whose contracts disagree.
-    fn foreign_task(&self) -> Option<permguard_host_core::manifest::TaskType> {
-        use crate::tasks::contracts::{Contracts, PERMGUARD};
+    /// The first declared task that neither `known` states, under the same contract, nor is the
+    /// Plane's own by its name, or whose contracts disagree.
+    fn foreign_task(&self, known: &Contracts) -> Option<permguard_host_core::manifest::TaskType> {
         self.tasks
             .iter()
             .map(|(contract, _)| contract.task_type)
             .find(|task| {
-                !PERMGUARD.iter().any(|own| own.task_type == *task)
+                !known.states(*task)
                     && !task
                         .as_str()
                         .strip_prefix(self.plane.as_str())
                         .is_some_and(|verb| verb.starts_with('.'))
             })
             .or_else(|| {
-                Contracts::default()
+                known
+                    .clone()
                     .with_declared(self)
                     .err()
                     .map(|conflict| conflict.task_type)
@@ -999,6 +1002,7 @@ impl std::error::Error for CompositionError {}
 
 /// The Host: every generic capability, implemented once.
 pub struct Host {
+    contracts: Contracts,
     mutations: Option<Arc<dyn crate::operations::mutation::Engine>>,
     task_slots: BTreeMap<(permguard_host_core::manifest::TaskType, u64), Arc<Deferred>>,
     hub: Option<Arc<Hub>>,
@@ -1076,6 +1080,7 @@ pub struct SpaceMembers {
 /// Builds the [`Host`] from the collaborators composition resolved.
 #[derive(Default)]
 pub struct HostBuilder {
+    contracts: Contracts,
     mutations: Option<Arc<dyn crate::operations::mutation::Engine>>,
     task_slots: BTreeMap<(permguard_host_core::manifest::TaskType, u64), Arc<Deferred>>,
     hub: Option<Arc<Hub>>,
@@ -1102,6 +1107,14 @@ pub struct HostBuilder {
 }
 
 impl HostBuilder {
+    /// The task contracts known before any Plane registers, with the sides of them the Host's own
+    /// parts take: a Plane declares a task these state, under the same contract, or one of its own,
+    /// and never a side taken here. Without them every task but a Plane's own is foreign.
+    pub fn contracts(mut self, contracts: Contracts) -> Self {
+        self.contracts = contracts;
+        self
+    }
+
     /// The space the Plane registered under `plane` runs in, from the Host's registry
     /// (`req1-iam-community.md` Host): set by the Host, never by the Plane, so every handle the
     /// Plane is given acts in it. `plane` is the key the Plane registers under, its kind's Plane id
@@ -1285,6 +1298,7 @@ impl HostBuilder {
 
     pub fn build(self) -> Host {
         Host {
+            contracts: self.contracts,
             mutations: self.mutations,
             task_slots: self.task_slots,
             hub: self.hub,
@@ -1462,7 +1476,7 @@ impl Host {
                 artifact: "the token trust".to_owned(),
             });
         }
-        if let Some(task) = declaration.foreign_task() {
+        if let Some(task) = declaration.foreign_task(&self.contracts) {
             return Err(CompositionError::ForeignTask {
                 plane,
                 task: task.as_str().to_owned(),
@@ -1509,7 +1523,7 @@ impl Host {
             if let Some((contract, side)) = declaration
                 .tasks
                 .iter()
-                .find(|(contract, side)| of_the_host(contract.task_type, *side))
+                .find(|(contract, side)| self.contracts.takes(contract.task_type, *side))
             {
                 return Err(CompositionError::Collision {
                     what: "task contract",
@@ -4627,6 +4641,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use crate::membership::contracts::{DECISIONS_SHIP, EVENTS_SHIP, POLICY_MIRROR};
     use crate::streams::descriptor::testing::produced;
     use crate::tasks::member::{
         MemberRefusal, MemberSession, MemberTask, MemberTasks, MemberWatch,
@@ -4641,20 +4656,20 @@ mod tests {
     fn the_kinds_a_plane_takes_part_in_follow_from_its_contracts() {
         let coordinator = super::Declaration::new("control")
             .task(
-                &crate::tasks::contracts::POLICY_MIRROR,
+                &crate::membership::contracts::POLICY_MIRROR,
                 crate::tasks::contracts::ContractRole::Provider,
             )
             .task(
-                &crate::tasks::contracts::EVENTS_IMPORT,
+                &crate::membership::contracts::DECISIONS_SHIP,
+                crate::tasks::contracts::ContractRole::Consumer,
+            )
+            .task(
+                &crate::membership::contracts::EVENTS_SHIP,
+                crate::tasks::contracts::ContractRole::Consumer,
+            )
+            .task(
+                &crate::membership::contracts::EVENTS_IMPORT,
                 crate::tasks::contracts::ContractRole::Provider,
-            )
-            .task(
-                &crate::tasks::contracts::DECISIONS_SHIP,
-                crate::tasks::contracts::ContractRole::Consumer,
-            )
-            .task(
-                &crate::tasks::contracts::EVENTS_SHIP,
-                crate::tasks::contracts::ContractRole::Consumer,
             );
         assert_eq!(
             serde_json::to_value(coordinator.memberships()).expect("serializes"),
@@ -4666,11 +4681,11 @@ mod tests {
 
         let member = super::Declaration::new("data")
             .task(
-                &crate::tasks::contracts::POLICY_MIRROR,
+                &crate::membership::contracts::POLICY_MIRROR,
                 crate::tasks::contracts::ContractRole::Consumer,
             )
             .task(
-                &crate::tasks::contracts::DECISIONS_SHIP,
+                &crate::membership::contracts::DECISIONS_SHIP,
                 crate::tasks::contracts::ContractRole::Provider,
             );
         assert_eq!(
@@ -4874,7 +4889,7 @@ mod tests {
             ),
             membership_id: [1; 16],
             task_id: "mirror".to_owned(),
-            task_type: permguard_host_core::manifest::TaskType::POLICY_MIRROR,
+            task_type: POLICY_MIRROR.task_type,
             version: 1,
             epoch: 1,
             resource: resource.to_owned(),
@@ -4910,11 +4925,11 @@ mod tests {
     #[test]
     fn a_task_slot_is_served_once_by_the_plane_that_declared_it() {
         use crate::tasks::handler::TaskHandler as _;
-        use permguard_host_core::manifest::TaskType;
 
         let slot = Arc::new(Deferred::default());
         let host = Host::builder()
-            .task_slot(TaskType::POLICY_MIRROR, 1, Arc::clone(&slot))
+            .contracts(crate::membership::contracts::contracts())
+            .task_slot(POLICY_MIRROR.task_type, 1, Arc::clone(&slot))
             .build();
         let context = task_context("plane/control");
         assert_eq!(
@@ -4926,30 +4941,30 @@ mod tests {
 
         let stranger = host
             .register(Declaration::new("data").task(
-                &crate::tasks::contracts::POLICY_MIRROR,
+                &crate::membership::contracts::POLICY_MIRROR,
                 crate::tasks::contracts::ContractRole::Consumer,
             ))
             .expect("registers");
         assert!(
             stranger
-                .serve_task(TaskType::POLICY_MIRROR, 1, Arc::new(Echo))
+                .serve_task(POLICY_MIRROR.task_type, 1, Arc::new(Echo))
                 .is_err(),
             "a consumer does not serve the task"
         );
         let provider = host
             .register(Declaration::new("control").task(
-                &crate::tasks::contracts::POLICY_MIRROR,
+                &crate::membership::contracts::POLICY_MIRROR,
                 crate::tasks::contracts::ContractRole::Provider,
             ))
             .expect("registers");
         assert_eq!(
-            provider.serve_task(TaskType::POLICY_MIRROR, 1, Arc::new(Echo)),
+            provider.serve_task(POLICY_MIRROR.task_type, 1, Arc::new(Echo)),
             Ok(true)
         );
         assert_eq!(slot.handle(&context, b"x").expect("served"), b"x");
         assert!(
             provider
-                .serve_task(TaskType::POLICY_MIRROR, 1, Arc::new(Echo))
+                .serve_task(POLICY_MIRROR.task_type, 1, Arc::new(Echo))
                 .is_err(),
             "the slot is filled once"
         );
@@ -4959,8 +4974,6 @@ mod tests {
     /// the Control Plane consumes `decisions.ship` — and of no task it did not declare.
     #[test]
     fn a_plane_names_the_members_of_a_task_it_consumes() {
-        use permguard_host_core::manifest::TaskType;
-
         struct Named;
 
         impl ServingMembers for Named {
@@ -4979,34 +4992,37 @@ mod tests {
             }
         }
 
-        let host = Host::builder().memberships(Arc::new(Named)).build();
+        let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
+            .memberships(Arc::new(Named))
+            .build();
         let control = host
             .register(
                 Declaration::new("control")
                     .task(
-                        &crate::tasks::contracts::POLICY_MIRROR,
+                        &crate::membership::contracts::POLICY_MIRROR,
                         crate::tasks::contracts::ContractRole::Provider,
                     )
                     .task(
-                        &crate::tasks::contracts::DECISIONS_SHIP,
+                        &crate::membership::contracts::DECISIONS_SHIP,
                         crate::tasks::contracts::ContractRole::Consumer,
                     ),
             )
             .expect("registers");
         assert_eq!(
             control
-                .member_named(TaskType::DECISIONS_SHIP, &HostId::from_bytes([7; 16]))
+                .member_named(DECISIONS_SHIP.task_type, &HostId::from_bytes([7; 16]))
                 .map(|named| named.name),
             Some("edge-1".to_owned())
         );
         assert!(
             control
-                .member_named(TaskType::DECISIONS_SHIP, &HostId::from_bytes([8; 16]))
+                .member_named(DECISIONS_SHIP.task_type, &HostId::from_bytes([8; 16]))
                 .is_none()
         );
         assert!(
             control
-                .member_named(TaskType::EVENTS_SHIP, &HostId::from_bytes([7; 16]))
+                .member_named(EVENTS_SHIP.task_type, &HostId::from_bytes([7; 16]))
                 .is_none(),
             "a task the Plane did not declare names no member"
         );
@@ -5045,17 +5061,20 @@ mod tests {
             }
         }
 
-        let host = Host::builder().member_tasks(Arc::new(NoTasks)).build();
+        let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
+            .member_tasks(Arc::new(NoTasks))
+            .build();
         let consumer = host
             .register(Declaration::new("data").task(
-                &crate::tasks::contracts::POLICY_MIRROR,
+                &crate::membership::contracts::POLICY_MIRROR,
                 crate::tasks::contracts::ContractRole::Consumer,
             ))
             .expect("registers");
         assert!(consumer.member_tasks().is_some());
         let provider = host
             .register(Declaration::new("control").task(
-                &crate::tasks::contracts::POLICY_MIRROR,
+                &crate::membership::contracts::POLICY_MIRROR,
                 crate::tasks::contracts::ContractRole::Provider,
             ))
             .expect("registers");
@@ -5065,15 +5084,16 @@ mod tests {
         );
         let bystander = host
             .register(Declaration::new("other").task(
-                &crate::tasks::contracts::DECISIONS_SHIP,
+                &crate::membership::contracts::DECISIONS_SHIP,
                 crate::tasks::contracts::ContractRole::Consumer,
             ))
             .expect("registers");
         assert!(bystander.member_tasks().is_none());
         let unconsumed = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .build()
             .register(Declaration::new("data").task(
-                &crate::tasks::contracts::POLICY_MIRROR,
+                &crate::membership::contracts::POLICY_MIRROR,
                 crate::tasks::contracts::ContractRole::Consumer,
             ))
             .expect("registers");
@@ -5088,24 +5108,26 @@ mod tests {
     #[test]
     fn hints_reach_the_watches_of_a_task_the_plane_provides() {
         use crate::tasks::watch::WatchHint;
-        use permguard_host_core::manifest::TaskType;
 
         let hub = Arc::new(Hub::default());
-        let host = Host::builder().watch_hub(Arc::clone(&hub)).build();
+        let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
+            .watch_hub(Arc::clone(&hub))
+            .build();
         let provider = host
             .register(Declaration::new("control").task(
-                &crate::tasks::contracts::POLICY_MIRROR,
+                &crate::membership::contracts::POLICY_MIRROR,
                 crate::tasks::contracts::ContractRole::Provider,
             ))
             .expect("registers");
         let other = host
             .register(Declaration::new("data").task(
-                &crate::tasks::contracts::EVENTS_SHIP,
+                &crate::membership::contracts::EVENTS_SHIP,
                 crate::tasks::contracts::ContractRole::Provider,
             ))
             .expect("registers");
         let queue = hub.subscribe(
-            TaskType::POLICY_MIRROR,
+            POLICY_MIRROR.task_type,
             permguard_core::authz::Selector::parse("plane/control/*").expect("a selector"),
             permguard_core::authz::Resource::parse(
                 "plane/control/tenant/platform/profile/native/zone/z",
@@ -5125,16 +5147,16 @@ mod tests {
         other
             .hints()
             .expect("hints")
-            .publish(TaskType::POLICY_MIRROR, &resource, &hint(1));
+            .publish(POLICY_MIRROR.task_type, &resource, &hint(1));
         assert_eq!(
             queue.take(),
             Some(Vec::new()),
             "another Plane's task reaches no one"
         );
         let hints = provider.hints().expect("hints");
-        hints.publish(TaskType::POLICY_MIRROR, &resource, &hint(1));
-        hints.publish(TaskType::POLICY_MIRROR, &resource, &hint(3));
-        hints.publish(TaskType::POLICY_MIRROR, &resource, &hint(2));
+        hints.publish(POLICY_MIRROR.task_type, &resource, &hint(1));
+        hints.publish(POLICY_MIRROR.task_type, &resource, &hint(3));
+        hints.publish(POLICY_MIRROR.task_type, &resource, &hint(2));
         assert_eq!(
             queue.take(),
             Some(vec![hint(3)]),
@@ -5143,9 +5165,10 @@ mod tests {
 
         assert!(
             Host::builder()
+                .contracts(crate::membership::contracts::contracts())
                 .build()
                 .register(Declaration::new("control").task(
-                    &crate::tasks::contracts::POLICY_MIRROR,
+                    &crate::membership::contracts::POLICY_MIRROR,
                     crate::tasks::contracts::ContractRole::Provider
                 ))
                 .expect("registers")
@@ -5172,6 +5195,7 @@ mod tests {
         };
         let signer = |moving| {
             Host::builder()
+                .contracts(crate::membership::contracts::contracts())
                 .ring(
                     CONTROL_ATTEST,
                     Arc::new(EpochRing {
@@ -5287,8 +5311,6 @@ mod tests {
     /// Host's or another space's.
     #[test]
     fn sec_018_each_space_is_given_its_own_side_of_its_memberships() {
-        use permguard_host_core::manifest::TaskType;
-
         struct Tasks;
 
         impl MemberTasks for Tasks {
@@ -5346,12 +5368,13 @@ mod tests {
         };
         let tasks: [Arc<dyn MemberTasks>; 3] = [Arc::new(Tasks), Arc::new(Tasks), Arc::new(Tasks)];
         let slot = || SpaceMembers {
-            task_slots: [((TaskType::POLICY_MIRROR, 1), Arc::new(Deferred::default()))]
+            task_slots: [((POLICY_MIRROR.task_type, 1), Arc::new(Deferred::default()))]
                 .into_iter()
                 .collect(),
             ..SpaceMembers::default()
         };
         let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             // The Host's own handles, which no space of a kind it runs several of is given.
             .member_tasks(Arc::clone(&tasks[2]))
             .space(key("data", &billing_dp), billing_dp.clone())
@@ -5378,7 +5401,7 @@ mod tests {
 
         let data = || {
             Declaration::new("data").task(
-                &crate::tasks::contracts::POLICY_MIRROR,
+                &crate::membership::contracts::POLICY_MIRROR,
                 crate::tasks::contracts::ContractRole::Consumer,
             )
         };
@@ -5405,7 +5428,7 @@ mod tests {
         // Each Control Plane fills its own space's slot, once; the other's stays its own.
         let control = || {
             Declaration::new("control").task(
-                &crate::tasks::contracts::POLICY_MIRROR,
+                &crate::membership::contracts::POLICY_MIRROR,
                 crate::tasks::contracts::ContractRole::Provider,
             )
         };
@@ -5416,17 +5439,17 @@ mod tests {
             .register_in(key("control", &payments), control())
             .expect("payments' Control Plane");
         assert_eq!(
-            billing.serve_task(TaskType::POLICY_MIRROR, 1, Arc::new(Echo)),
+            billing.serve_task(POLICY_MIRROR.task_type, 1, Arc::new(Echo)),
             Ok(true)
         );
         assert!(
             billing
-                .serve_task(TaskType::POLICY_MIRROR, 1, Arc::new(Echo))
+                .serve_task(POLICY_MIRROR.task_type, 1, Arc::new(Echo))
                 .is_err(),
             "billing's slot is filled once"
         );
         assert_eq!(
-            payments.serve_task(TaskType::POLICY_MIRROR, 1, Arc::new(Echo)),
+            payments.serve_task(POLICY_MIRROR.task_type, 1, Arc::new(Echo)),
             Ok(true),
             "payments' slot is its own"
         );
@@ -5495,6 +5518,7 @@ mod tests {
         );
         let billing_slot = billing_side.revoked_hosts.clone().expect("a slot");
         let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .space(key("control", &billing), billing.clone())
             .space(key("control", &payments), payments.clone())
             .space(key("data", &billing_dp), billing_dp.clone())
@@ -5590,6 +5614,7 @@ mod tests {
         let billing_key = crate::spaces::qualified("control", billing.plane_id());
         let payments_key = crate::spaces::qualified("control", payments.plane_id());
         let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .ring(CONTROL_ATTEST, Arc::new(TaggedRing("control")))
             .space(billing_key, billing.clone())
             .space(payments_key, payments.clone())
@@ -5736,6 +5761,7 @@ mod tests {
         let (billing, payments) = (space_of(1, BILLING), space_of(2, PAYMENTS));
         let engine = Arc::new(Journaled::default());
         let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .mutations(Arc::clone(&engine) as Arc<dyn crate::operations::mutation::Engine>)
             .space("control/billing", billing.clone())
             .space("control/payments", payments.clone())
@@ -5776,6 +5802,7 @@ mod tests {
 
         let unspaced = Arc::new(Journaled::default());
         Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .mutations(Arc::clone(&unspaced) as Arc<dyn crate::operations::mutation::Engine>)
             .build()
             .register(Declaration::new("control").mutates("catalog"))
@@ -5793,6 +5820,7 @@ mod tests {
 
     fn host() -> Host {
         Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .ring(CONTROL_ATTEST, Arc::new(TaggedRing("control")))
             .ring(DATA_ATTEST, Arc::new(TaggedRing("data")))
             .ring(HOST_OPERATIONS, Arc::new(TaggedRing("operations")))
@@ -5940,6 +5968,7 @@ mod tests {
             std::time::Duration::from_secs(30),
         ));
         let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .ring(CONTROL_ATTEST, Arc::new(TaggedRing("control")))
             .ring(DATA_ATTEST, Arc::new(TaggedRing("data")))
             .time(time)
@@ -5996,6 +6025,7 @@ mod tests {
             std::time::Duration::from_secs(30),
         ));
         let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .ring(DATA_ATTEST, Arc::new(TaggedRing("data")))
             .time(time)
             .build();
@@ -6049,7 +6079,7 @@ mod tests {
             Declaration::new("control")
                 .stream(produced("permguard.decisions"))
                 .task(
-                    &crate::tasks::contracts::POLICY_MIRROR,
+                    &crate::membership::contracts::POLICY_MIRROR,
                     crate::tasks::contracts::ContractRole::Provider,
                 )
                 .owns_scope_schema("zone")
@@ -6063,7 +6093,7 @@ mod tests {
             ),
             (
                 Declaration::new("data").task(
-                    &crate::tasks::contracts::testing::POLICY_MIRROR_2,
+                    &crate::membership::contracts::testing::POLICY_MIRROR_2,
                     crate::tasks::contracts::ContractRole::Provider,
                 ),
                 "task contract",
@@ -6103,7 +6133,10 @@ mod tests {
     #[tokio::test]
     async fn an_audit_handle_records_only_its_schemas_actions() {
         let recorder = AuditRecorder::new(Arc::new(Discard));
-        let host = Host::builder().audit(recorder).build();
+        let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
+            .audit(recorder)
+            .build();
         let control = host
             .register(Declaration::new("control").audits::<CatalogActions>())
             .expect("registers");
@@ -6156,7 +6189,10 @@ mod tests {
         };
         let engine = Arc::new(Engine::open(&volume, stamp, time, None).expect("opens"));
         let sink = Arc::new(HostAuditSink::new(Arc::clone(&engine), None));
-        let host = Host::builder().audit(AuditRecorder::new(sink)).build();
+        let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
+            .audit(AuditRecorder::new(sink))
+            .build();
         let audit = host
             .register(Declaration::new("control").audits::<CatalogActions>())
             .expect("registers")
@@ -6201,28 +6237,27 @@ mod tests {
     #[test]
     fn a_task_contract_is_declared_by_one_plane_alone() {
         use crate::tasks::contracts::ContractRole;
-        use permguard_host_core::manifest::TaskType;
 
         let host = self::host();
         let control = Declaration::new("control")
             .task(
-                &crate::tasks::contracts::POLICY_MIRROR,
+                &crate::membership::contracts::POLICY_MIRROR,
                 crate::tasks::contracts::ContractRole::Provider,
             )
             .task(
-                &crate::tasks::contracts::testing::POLICY_MIRROR_2,
+                &crate::membership::contracts::testing::POLICY_MIRROR_2,
                 ContractRole::Provider,
             )
             .task(
-                &crate::tasks::contracts::DECISIONS_SHIP,
+                &crate::membership::contracts::DECISIONS_SHIP,
                 crate::tasks::contracts::ContractRole::Consumer,
             );
         assert_eq!(
             control.answered_tasks(),
             [
-                (TaskType::POLICY_MIRROR, 1),
-                (TaskType::POLICY_MIRROR, 2),
-                (TaskType::DECISIONS_SHIP, 1),
+                (POLICY_MIRROR.task_type, 1),
+                (POLICY_MIRROR.task_type, 2),
+                (DECISIONS_SHIP.task_type, 1),
             ],
             "the coordinator answers what it provides and what its members ship"
         );
@@ -6231,18 +6266,18 @@ mod tests {
         host.register(
             Declaration::new("data")
                 .task(
-                    &crate::tasks::contracts::POLICY_MIRROR,
+                    &crate::membership::contracts::POLICY_MIRROR,
                     crate::tasks::contracts::ContractRole::Consumer,
                 )
                 .task(
-                    &crate::tasks::contracts::DECISIONS_SHIP,
+                    &crate::membership::contracts::DECISIONS_SHIP,
                     crate::tasks::contracts::ContractRole::Provider,
                 ),
         )
         .expect("the other sides");
         let refused = host
             .register(Declaration::new("audit").task(
-                &crate::tasks::contracts::testing::POLICY_MIRROR_2,
+                &crate::membership::contracts::testing::POLICY_MIRROR_2,
                 ContractRole::Provider,
             ))
             .expect_err("a second provider");
@@ -6256,8 +6291,9 @@ mod tests {
     /// own under its name; anything else is refused naming the task, and registers nothing.
     #[test]
     fn a_plane_brings_the_contracts_of_its_own_tasks_alone() {
+        use crate::membership::contracts::POLICY_MIRROR;
+        use crate::tasks::contracts::Contract;
         use crate::tasks::contracts::ContractRole;
-        use crate::tasks::contracts::{Contract, POLICY_MIRROR};
         use permguard_host_core::manifest::{Role, TaskType};
 
         static REPORT: Contract = Contract {
@@ -6265,7 +6301,6 @@ mod tests {
             version: 1,
             provider: Role::Member,
             kind: None,
-            ring: RingId::new("fixture.attest"),
             messages: "this test",
         };
         static REPORT_TURNED: Contract = Contract {
@@ -6354,6 +6389,7 @@ mod tests {
             }
         }
         let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .plane_streams("data", Arc::new(Engine))
             .build();
         let registration = host
@@ -6378,6 +6414,7 @@ mod tests {
         ));
         // Another Plane naming the Data Plane's stream reaches nothing.
         let other = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .plane_streams("control", Arc::new(Engine))
             .build()
             .register(Declaration::new("control").stream(produced("data/decisions")))
@@ -6452,6 +6489,7 @@ mod tests {
             }
         }
         let registration = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .plane_streams("control", Arc::new(Engine))
             .build()
             .register(Declaration::new("control").reads_stream("data/decisions"))
@@ -6478,6 +6516,7 @@ mod tests {
         ));
         assert!(matches!(
             Host::builder()
+                .contracts(crate::membership::contracts::contracts())
                 .plane_streams("control", Arc::new(Engine))
                 .build()
                 .register(Declaration::new("control"))
@@ -6487,6 +6526,7 @@ mod tests {
         ));
         // What another Plane that runs in no space keeps is never this one's to read.
         let other = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .plane_streams("fixture", Arc::new(Engine))
             .build()
             .register(Declaration::new("control").reads_stream("data/decisions"))
@@ -6514,20 +6554,20 @@ mod tests {
         let host = self::host();
         for declaration in [
             Declaration::new("data").task(
-                &crate::tasks::contracts::ZONE_SECRETS,
+                &crate::membership::contracts::ZONE_SECRETS,
                 crate::tasks::contracts::ContractRole::Consumer,
             ),
             Declaration::new("data").task(
-                &crate::tasks::contracts::ZONE_SECRETS,
+                &crate::membership::contracts::ZONE_SECRETS,
                 crate::tasks::contracts::ContractRole::Provider,
             ),
             Declaration::new("data")
                 .task(
-                    &crate::tasks::contracts::DECISIONS_SHIP,
+                    &crate::membership::contracts::DECISIONS_SHIP,
                     crate::tasks::contracts::ContractRole::Provider,
                 )
                 .task(
-                    &crate::tasks::contracts::ZONE_SECRETS,
+                    &crate::membership::contracts::ZONE_SECRETS,
                     crate::tasks::contracts::ContractRole::Consumer,
                 ),
         ] {
@@ -6539,7 +6579,7 @@ mod tests {
         }
         // Nothing was claimed: the Plane registers its own sides afterwards.
         host.register(Declaration::new("data").task(
-            &crate::tasks::contracts::DECISIONS_SHIP,
+            &crate::membership::contracts::DECISIONS_SHIP,
             crate::tasks::contracts::ContractRole::Provider,
         ))
         .expect("the Plane's own side");
@@ -6568,7 +6608,9 @@ mod tests {
     /// would declare it and never be given it.
     #[test]
     fn a_plane_in_no_space_declares_nothing_the_host_holds_in_one() {
-        let host = Host::builder().build();
+        let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
+            .build();
         let rules = crate::spaces::rules::StorageRules::default();
         for (declaration, what) in [
             (Declaration::new("other").storage(rules), "storage rules"),
@@ -6600,7 +6642,10 @@ mod tests {
     #[test]
     fn a_gc_job_is_provided_once_by_the_plane_that_declared_it() {
         let jobs = Arc::new(crate::gc::Jobs::default());
-        let host = Host::builder().gc_jobs(Arc::clone(&jobs)).build();
+        let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
+            .gc_jobs(Arc::clone(&jobs))
+            .build();
         let refused = host
             .register(Declaration::new("other").provides_gc_job("everything"))
             .expect_err("not a job the Host serves");
@@ -6652,7 +6697,9 @@ mod tests {
             Err(CompositionError::Undeclared { .. })
         ));
         // A Host without an Operations API serves no job, and says so.
-        let bare = Host::builder().build();
+        let bare = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
+            .build();
         let control = bare
             .register(Declaration::new("control").provides_gc_job(crate::gc::OBJECTS))
             .expect("registered");
@@ -6719,6 +6766,7 @@ mod tests {
         let declaration = Declaration::new("edge").audits::<EdgeAudit>();
         assert_eq!(declaration.own_actions(), EdgeAudit::RECORDS);
         Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .build()
             .register(declaration)
             .expect("its own actions register");
@@ -6731,7 +6779,11 @@ mod tests {
     #[test]
     fn a_plane_may_not_register_or_list_an_action_that_is_not_its_own() {
         fn refused(declaration: Declaration) -> String {
-            match Host::builder().build().register(declaration) {
+            match Host::builder()
+                .contracts(crate::membership::contracts::contracts())
+                .build()
+                .register(declaration)
+            {
                 Err(CompositionError::ForeignAction { action, .. }) => action,
                 other => panic!("expected a foreign action, got {other:?}"),
             }
@@ -6789,6 +6841,7 @@ mod tests {
         let declaration = Declaration::new("edge").authorizes(&[EDGE_WRITE]);
         assert_eq!(declaration.own_operations(), &[EDGE_WRITE]);
         Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .build()
             .register(declaration)
             .expect("its own operations register");
@@ -6796,7 +6849,11 @@ mod tests {
         fn refused(plane: &str, operation: &'static str) -> String {
             let declaration =
                 Declaration::new(plane).authorizes(&[PlaneOperation::new(operation, Class::Read)]);
-            match Host::builder().build().register(declaration) {
+            match Host::builder()
+                .contracts(crate::membership::contracts::contracts())
+                .build()
+                .register(declaration)
+            {
                 Err(CompositionError::ForeignOperation { operation, .. }) => operation,
                 other => panic!("expected a foreign operation, got {other:?}"),
             }
@@ -6891,7 +6948,11 @@ mod tests {
         // where the runtime opens its rings and where it registers.
         let off = || signed().turns_ring_off(attest);
         assert_eq!(off().kept_rings().expect("none"), Vec::new());
-        let registration = Host::builder().build().register(off()).expect("registers");
+        let registration = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
+            .build()
+            .register(off())
+            .expect("registers");
         assert!(
             registration
                 .signer::<EdgeReceiptV1>()
@@ -6901,6 +6962,7 @@ mod tests {
         for refused in [
             signed().kept_rings().expect_err("forgotten"),
             Host::builder()
+                .contracts(crate::membership::contracts::contracts())
                 .build()
                 .register(signed())
                 .expect_err("forgotten"),
@@ -6946,6 +7008,7 @@ mod tests {
             for refused in [
                 declaration().kept_rings().expect_err("not its own"),
                 Host::builder()
+                    .contracts(crate::membership::contracts::contracts())
                     .build()
                     .register(declaration())
                     .expect_err("not its own"),
@@ -6977,6 +7040,7 @@ mod tests {
     fn a_ring_of_its_own_is_refused_unless_it_is_named_under_the_plane() {
         fn refused<T: Artifact>(plane: &str) -> CompositionError {
             Host::builder()
+                .contracts(crate::membership::contracts::contracts())
                 .build()
                 .register(Declaration::new(plane).signs::<T>())
                 .expect_err("a ring not named under the plane")
@@ -7020,6 +7084,7 @@ mod tests {
         use permguard_core::keys::PublicSet as _;
 
         let registration = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .ring(RingId::new("edge.attest"), Arc::new(TaggedRing("edge-1")))
             .build()
             .register(
@@ -7054,7 +7119,9 @@ mod tests {
     /// HX-3: two Planes never share a ring of their own.
     #[test]
     fn a_plane_cannot_sign_under_another_plane_s_ring() {
-        let host = Host::builder().build();
+        let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
+            .build();
         host.register(
             Declaration::new("edge")
                 .keeps_ring(RingId::new("edge.attest"), RingCustody::Default)
@@ -7089,6 +7156,7 @@ mod tests {
     #[test]
     fn a_plane_presents_the_ring_it_signs_under() {
         let registration = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .presenter(Arc::new(Fixed))
             .build()
             .register(
@@ -7109,6 +7177,7 @@ mod tests {
 
         // Declared, with no presenter composed: nothing to present, not a refusal.
         let registration = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
             .build()
             .register(
                 Declaration::new("control")
@@ -7129,7 +7198,10 @@ mod tests {
     /// never a ring it did not declare.
     #[test]
     fn a_plane_presents_no_ring_it_does_not_sign_under() {
-        let host = Host::builder().presenter(Arc::new(Fixed)).build();
+        let host = Host::builder()
+            .contracts(crate::membership::contracts::contracts())
+            .presenter(Arc::new(Fixed))
+            .build();
         for ring in [DATA_ATTEST, HOST_IDENTITY, HOST_OPERATIONS] {
             assert!(
                 matches!(

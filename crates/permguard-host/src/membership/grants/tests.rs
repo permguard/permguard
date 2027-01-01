@@ -4,12 +4,13 @@
 #![allow(clippy::expect_used)]
 
 use super::*;
+use crate::membership::contracts::POLICY_MIRROR;
 use crate::membership::record::Admits;
 use crate::membership::tests::{
     Host, decisions, enroll, enrolling, grant_with, maker, new_grant, request,
 };
 use permguard_core::authz::Selector;
-use permguard_host_core::manifest::{Task, TaskType};
+use permguard_host_core::manifest::Task;
 
 const DAY: u64 = 86_400;
 
@@ -108,7 +109,7 @@ fn sec_005_a_grant_under_another_keeps_within_it_on_every_dimension() {
             NewGrant {
                 selector: Selector::parse("plane/control/*").expect("a selector"),
                 tasks: vec![Task {
-                    task_type: TaskType::POLICY_MIRROR,
+                    task_type: POLICY_MIRROR.task_type,
                     provider: Role::Coordinator,
                     ..decisions("plane/control/*")
                 }],
@@ -344,7 +345,7 @@ fn sec_005_a_membership_never_outlives_or_exceeds_the_grants_above_it() {
     let reopened = Store::open(
         c.volume(),
         crate::membership::sides::testing::SPACE,
-        std::sync::Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("reopens");
     assert_eq!(reopened.grants(), c.store.grants());

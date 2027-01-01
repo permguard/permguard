@@ -295,8 +295,7 @@ pub const MAX_RECORD_BYTES: u32 = 1 << 20;
 
 impl Descriptor {
     /// Validates the descriptor (registration): lowercase names, versions of at least 1, the
-    /// domains, the ring and the task its Plane may name, the ring its task's provider signs with,
-    /// bounds.
+    /// domains, the ring and the task its Plane may name, and bounds.
     ///
     /// A Plane of Permguard names what this repository registers. A Plane of another repository names
     /// all four under itself, so nothing of it is ever read as Permguard's or as another Plane's.
@@ -331,15 +330,6 @@ impl Descriptor {
         {
             return refused(format!(
                 "a record of 1 to {MAX_RECORD_BYTES} bytes and a batch of at least one record"
-            ));
-        }
-        if let Some(contract) = self.task
-            && contract.ring.as_str() != self.ring
-        {
-            return refused(format!(
-                "the `{}` task is not signed with `{}`",
-                contract.task_type.as_str(),
-                self.ring
             ));
         }
         Ok(())

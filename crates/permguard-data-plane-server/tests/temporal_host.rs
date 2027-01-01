@@ -133,6 +133,7 @@ impl HostVolume {
     /// The plane's streams over `producer`, as the temporal interface composes them.
     fn streams(&self, producer: &Arc<EngineProducer<Codec>>) -> Streams {
         let registration = Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts())
             .plane_streams(
                 "data",
                 Arc::new(Served::default().with(STREAM, Arc::clone(producer) as _)),

@@ -3,6 +3,7 @@
 
 #![allow(clippy::expect_used)]
 
+use crate::membership::contracts::DECISIONS_SHIP;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +15,7 @@ use permguard_objects::digest::Digest;
 use super::*;
 use permguard_host_core::manifest::{
     AssuranceBinding, LeasePolicy, Limits, Manifest, MemberRecord, Role, SpaceRef, Status, Task,
-    TaskType, Verdict, result_digest,
+    Verdict, result_digest,
 };
 
 /// The id the test verifier is registered under.
@@ -108,7 +109,7 @@ fn task(id: &str, requirements: &[Control]) -> Task {
     Task {
         version: 1,
         task_id: id.to_owned(),
-        task_type: TaskType::DECISIONS_SHIP,
+        task_type: DECISIONS_SHIP.task_type,
         provider: Role::Member,
         selector: Selector::parse("plane/data/*").expect("a selector"),
         resource_types: vec!["decision".to_owned()],

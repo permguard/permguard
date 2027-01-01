@@ -30,6 +30,7 @@
 //! (WP-4.2): `approve` and `appraise` take the operator's approvals and the evidence; the member
 //! view shows the binding and, while one is wanted, the appraisal state and its nonce.
 
+use crate::membership::contracts::{EVENTS_SHIP, POLICY_MIRROR};
 use crate::tasks::import::{Origin, OriginSet};
 use crate::tasks::local::LOCAL_MEMBERSHIP;
 use crate::tasks::member::MemberTasks;
@@ -269,7 +270,7 @@ impl TaskView {
 /// healthy and ship nothing. Asked of a grant and an approval, never of a manifest already
 /// signed.
 fn check_ship_floor(task: &Task) -> Result<(), Refusal> {
-    let Some(floor) = crate::tasks::shipping::ship_floor(task.task_type) else {
+    let Some(floor) = crate::membership::contracts::smallest_body(task.task_type) else {
         return Ok(());
     };
     if task.limits.max_body_bytes >= floor {
@@ -1861,7 +1862,7 @@ impl HostApi {
                 || held.status != Status::Active
                 || held.held_epoch.is_some()
                 || !manifest.tasks.iter().any(|task| {
-                    task.task_type == TaskType::EVENTS_SHIP && task.selector.contains(resource)
+                    task.task_type == EVENTS_SHIP.task_type && task.selector.contains(resource)
                 })
             {
                 continue;
@@ -1938,7 +1939,7 @@ impl HostApi {
                 .observed(manifest, viewing.now)
                 .unwrap_or_default();
             for task in manifest.tasks.iter().filter(|task| {
-                task.task_type == TaskType::POLICY_MIRROR && task.selector.contains(resource)
+                task.task_type == POLICY_MIRROR.task_type && task.selector.contains(resource)
             }) {
                 let observed = observed_all
                     .iter()
@@ -3361,7 +3362,7 @@ impl HostApi {
                 continue;
             };
             for task in &manifest.tasks {
-                if task.task_type != TaskType::POLICY_MIRROR {
+                if task.task_type != POLICY_MIRROR.task_type {
                     continue;
                 }
                 // A mirror runs over the zone or the ledger its selector names.

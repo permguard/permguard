@@ -6,6 +6,8 @@
 
 #![allow(clippy::expect_used)]
 
+use crate::membership::contracts::{DECISIONS_SHIP, EVENTS_IMPORT, EVENTS_SHIP};
+use permguard_host_core::manifest::TaskType;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -257,14 +259,14 @@ async fn world_of(tag: &str) -> World {
         Arc::new(TimeGuard::system(Duration::from_secs(30))),
         move |_, _| {
             TaskHandlers::default()
-                .register(TaskType::EVENTS_IMPORT, 1, provider)
+                .register(EVENTS_IMPORT.task_type, 1, provider)
                 .expect("one handler")
         },
     );
     let m = Side::new(&format!("{tag}-m"), false);
     let o = Side::new(&format!("{tag}-o"), false);
-    let import_id = active_with(&c, &m, task(TaskType::EVENTS_IMPORT, "import"), &[], &[]).await;
-    let ship_id = active_with(&c, &o, task(TaskType::EVENTS_SHIP, "events"), &[], &[]).await;
+    let import_id = active_with(&c, &m, task(EVENTS_IMPORT.task_type, "import"), &[], &[]).await;
+    let ship_id = active_with(&c, &o, task(EVENTS_SHIP.task_type, "events"), &[], &[]).await;
     let (_, envelope, _) = c
         .host
         .store
@@ -659,7 +661,7 @@ async fn an_origin_whose_manifest_is_not_its_own_shipping_one_is_left_out() {
     let decisions_id = active_with(
         &world.c,
         &decisions_host,
-        task(TaskType::DECISIONS_SHIP, "decisions"),
+        task(DECISIONS_SHIP.task_type, "decisions"),
         &[],
         &[],
     )
@@ -789,7 +791,7 @@ async fn a_ledger_two_memberships_import_or_full_of_gaps_is_not_imported() {
     active_with(
         &world.c,
         &world.m,
-        task(TaskType::EVENTS_IMPORT, "import"),
+        task(EVENTS_IMPORT.task_type, "import"),
         &[],
         &[],
     )

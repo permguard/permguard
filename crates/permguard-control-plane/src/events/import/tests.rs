@@ -5,6 +5,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use permguard_events::stream::EVENTS_IMPORT;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -12,7 +13,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 use permguard_host::composition::{ConsumedPage, ConsumedRun, StreamConsumerReads};
 use permguard_host::tasks::import::{Checkpoint, Origin};
-use permguard_host_core::manifest::{Limits, TaskType};
+use permguard_host_core::manifest::Limits;
 use permguard_objects::cose::Sign1;
 use permguard_stream::engine::batch::{Jws, SealedBatch};
 
@@ -253,7 +254,7 @@ fn context(resource: &str) -> TaskContext {
         selector: permguard_core::authz::Selector::under(permguard_core::authz::Resource::host()),
         membership_id: [0x19; 16],
         task_id: "import".to_owned(),
-        task_type: TaskType::EVENTS_IMPORT,
+        task_type: EVENTS_IMPORT.task_type,
         version: VERSION,
         epoch: 1,
         resource: resource.to_owned(),

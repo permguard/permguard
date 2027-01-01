@@ -10,20 +10,20 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Selector;
 use permguard_core::domains::protected;
 use permguard_core::identifier::{HostId, Uuid, ZoneId};
+use permguard_host::membership::contracts::DECISIONS_SHIP;
 use permguard_host::membership::record::MessageKind;
 use permguard_host::membership::record::{
     Admits, Approval, EnrollAnswer, EnrollRequest, Entry, Grant, Joined, Kind, Pending, chain,
 };
 use permguard_host::tasks::contracts::{Capability, ContractRole};
 use permguard_host_core::manifest::{
-    LeasePolicy, Limits, Manifest, MemberRecord, Role, SpaceRef, Status, Task, TaskType,
-    manifest_digest,
+    LeasePolicy, Limits, Manifest, MemberRecord, Role, SpaceRef, Status, Task, manifest_digest,
 };
 
 /// The member's one contract: the provider of `decisions.ship`, version 1 (WP-4.4).
 fn capability() -> Capability {
     Capability {
-        task_type: TaskType::DECISIONS_SHIP,
+        task_type: DECISIONS_SHIP.task_type,
         version: 1,
         role: ContractRole::Provider,
     }
@@ -88,7 +88,7 @@ fn task() -> Task {
     Task {
         version: 1,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DECISIONS_SHIP,
+        task_type: DECISIONS_SHIP.task_type,
         provider: Role::Member,
         selector: Selector::parse("plane/data/*").expect("a selector"),
         resource_types: vec!["decision".to_owned()],

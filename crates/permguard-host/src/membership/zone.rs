@@ -32,6 +32,7 @@
 //! nonce is the channel binding of the session's lease, so a confirmation answers one connection
 //! alone. The transcript digest covers the tuples, the nonce and the MACs, never a key.
 
+use crate::membership::contracts::ZONE_SECRETS;
 use std::sync::Arc;
 
 use hmac::{Hmac, KeyInit, Mac as _};
@@ -52,7 +53,7 @@ use crate::refusal::Refusal;
 use crate::secrets::{self, KeyVersion, ZoneKeys, ZonePurpose, ZoneTuple};
 use crate::tasks::handler::{TaskContext, TaskHandler};
 use crate::time::TimeGuard;
-use permguard_host_core::manifest::{Role, Status, Task, TaskType};
+use permguard_host_core::manifest::{Role, Status, Task};
 use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 
 /// The contract version this module speaks.
@@ -266,7 +267,7 @@ impl Current {
 /// ledger by ids, and its `resource_types` name exactly the purpose that resource takes; `*` is
 /// refused, so a grant's scope reads as what it grants. Any other task type passes.
 pub fn check_offer(task: &Task) -> Result<(), String> {
-    if task.task_type != TaskType::ZONE_SECRETS {
+    if task.task_type != ZONE_SECRETS.task_type {
         return Ok(());
     }
     let resource = task.selector.resource();
@@ -440,7 +441,7 @@ pub fn grant(task: &Task, resource: &Resource, version: u64) -> Result<Vec<Tuple
         ),
         _ => return Err("a zone key is granted over a zone or a ledger".to_owned()),
     };
-    if task.task_type != TaskType::ZONE_SECRETS {
+    if task.task_type != ZONE_SECRETS.task_type {
         return Err("only a `zone.secrets` task grants zone keys".to_owned());
     }
     if !task
@@ -692,7 +693,7 @@ impl Store {
             for task in manifest
                 .tasks
                 .iter()
-                .filter(|task| task.task_type == TaskType::ZONE_SECRETS)
+                .filter(|task| task.task_type == ZONE_SECRETS.task_type)
             {
                 for receipt in self.zone_receipts(&id, &task.task_id)? {
                     for tuple in receipt.tuples {
@@ -758,7 +759,7 @@ impl ZoneSecrets {
         self,
         handlers: super::task::TaskHandlers,
     ) -> Result<super::task::TaskHandlers, MembershipError> {
-        handlers.register(TaskType::ZONE_SECRETS, VERSION, Arc::new(self))
+        handlers.register(ZONE_SECRETS.task_type, VERSION, Arc::new(self))
     }
 }
 
@@ -1052,7 +1053,7 @@ impl Member<'_> {
             for task in manifest
                 .tasks
                 .iter()
-                .filter(|task| task.task_type == TaskType::ZONE_SECRETS)
+                .filter(|task| task.task_type == ZONE_SECRETS.task_type)
             {
                 let Some(resource) = task.selector.resource().filter(|resource| {
                     matches!(resource, Resource::Zone { .. } | Resource::Ledger { .. })

@@ -12,6 +12,7 @@
 
 pub mod mirror;
 
+use crate::handles::POLICY_MIRROR;
 use permguard_core::keys::PublicSet as _;
 use std::sync::Arc;
 
@@ -657,7 +658,7 @@ impl NotpFacade {
     ) {
         if let Some(hints) = &self.hints {
             hints.publish(
-                permguard_host_core::manifest::TaskType::POLICY_MIRROR,
+                POLICY_MIRROR.task_type,
                 &permguard_core::authz::Resource::ledger(crate::PLANE, tenant, zone_id, ledger_id),
                 &permguard_host::tasks::watch::WatchHint {
                     key: format!("{zone_id}/{ledger_id}/{name}"),
@@ -1054,6 +1055,7 @@ mod tests {
             Duration::from_secs(30),
         ));
         let signer = Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts())
             .ring(CONTROL_ATTEST, Arc::new(Ring))
             .time(time)
             .build()

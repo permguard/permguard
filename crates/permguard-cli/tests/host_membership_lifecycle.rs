@@ -8,6 +8,7 @@
 #[path = "../../permguard-server/tests/support/members.rs"]
 mod members;
 
+use permguard_host::membership::contracts::DECISIONS_SHIP;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -36,7 +37,7 @@ use permguard_host::session::Context;
 use permguard_host::spaces::Space;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;
-use permguard_host_core::manifest::{Role, SpaceRef, TaskType};
+use permguard_host_core::manifest::{Role, SpaceRef};
 use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 use permguard_transport::Surface;
@@ -351,16 +352,16 @@ fn launch_host(
             let members = Store::open(
                 &volume,
                 permguard_host::membership::sides::testing::SPACE,
-                Arc::default(),
+                Arc::new(permguard_host::membership::contracts::testing::known()),
             )
             .expect("the membership store opens");
-            let contracts = Arc::new(permguard_host::tasks::contracts::testing::acting([(
-                TaskType::DECISIONS_SHIP,
+            let contracts = Arc::new(permguard_host::membership::contracts::testing::acting([(
+                DECISIONS_SHIP.task_type,
                 role,
             )]));
             let tasks = Arc::new(permguard_host::membership::task::Tasks {
                 handlers: permguard_host::membership::task::TaskHandlers::default()
-                    .register(TaskType::DECISIONS_SHIP, 1, Arc::new(Echo))
+                    .register(DECISIONS_SHIP.task_type, 1, Arc::new(Echo))
                     .expect("the task handler registers"),
                 ..permguard_host::membership::task::Tasks::default()
             });

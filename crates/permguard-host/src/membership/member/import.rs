@@ -19,6 +19,7 @@
 //! Imported records keep their origin's bytes, signer, host, run and sequence; this Host signs
 //! none of them and ships none of them: they live in its consumer, never in its producer.
 
+use crate::membership::contracts::EVENTS_IMPORT;
 use permguard_core::encoding::hex;
 use permguard_core::identifier::{HostId, Uuid};
 use std::sync::Arc;
@@ -32,7 +33,7 @@ use crate::membership::MembershipError;
 use crate::membership::import::{Origins, Request, verify_origins};
 use crate::operations::journal::Initiator;
 use crate::tasks::import::{Checkpoint, FORK, Gap, MAX_GAPS, RETENTION, State, UNVERIFIABLE};
-use permguard_host_core::manifest::{Role, Status, TaskType};
+use permguard_host_core::manifest::{Role, Status};
 
 /// The most batches one pass imports of one ledger: a member far behind catches up over several
 /// passes.
@@ -79,7 +80,7 @@ impl Member<'_> {
                     held.manifest.as_ref().is_some_and(|(manifest, ..)| {
                         manifest.selector.contains(ledger)
                             && manifest.tasks.iter().any(|task| {
-                                task.task_type == TaskType::EVENTS_IMPORT
+                                task.task_type == EVENTS_IMPORT.task_type
                                     && task.selector.contains(ledger)
                             })
                     })
@@ -97,7 +98,7 @@ impl Member<'_> {
             for task in manifest
                 .tasks
                 .iter()
-                .filter(|task| task.task_type == TaskType::EVENTS_IMPORT)
+                .filter(|task| task.task_type == EVENTS_IMPORT.task_type)
             {
                 for ledger in importing.ledgers.iter().filter(|ledger| {
                     manifest.selector.contains(ledger) && task.selector.contains(ledger)

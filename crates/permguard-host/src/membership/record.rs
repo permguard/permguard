@@ -36,6 +36,7 @@
 //! and the records it is made of, a space, a task and its limits among them, are
 //! [`permguard_host_core::manifest`]'s, which a program that keeps no membership reads as well.
 
+use crate::membership::contracts::PERMGUARD;
 use crate::tasks::MAX_BODY_BYTES;
 use crate::tasks::contracts::Capability;
 use crate::tasks::progress::{MAX_PROGRESS_RESOURCES, ProgressResource};
@@ -100,6 +101,15 @@ fn read_capability(value: Value) -> Result<Capability, RecordError> {
     Ok(capability)
 }
 
+/// Where a capability stands in a signed list, which a reader refuses out of order: those of
+/// Permguard's own tasks first, in the order every list in force has them, then the others by name.
+pub(super) fn place(capability: &Capability) -> (usize, Capability) {
+    let own = PERMGUARD
+        .iter()
+        .position(|contract| contract.task_type == capability.task_type);
+    (own.unwrap_or(PERMGUARD.len()), *capability)
+}
+
 /// Reads a Host's capabilities: at most [`MAX_CAPABILITIES`], in order, each once.
 fn read_capabilities(values: Vec<Value>) -> Result<Vec<Capability>, RecordError> {
     if values.len() > MAX_CAPABILITIES {
@@ -111,7 +121,7 @@ fn read_capabilities(values: Vec<Value>) -> Result<Vec<Capability>, RecordError>
         .into_iter()
         .map(read_capability)
         .collect::<Result<_, _>>()?;
-    if !sorted_unique(&capabilities) {
+    if !sorted_unique(&capabilities.iter().map(place).collect::<Vec<_>>()) {
         return Err(RecordError(
             "capabilities are listed in order, each once".to_owned(),
         ));
@@ -121,7 +131,7 @@ fn read_capabilities(values: Vec<Value>) -> Result<Vec<Capability>, RecordError>
 
 fn capabilities_value(capabilities: &[Capability]) -> Result<Value, RecordError> {
     let mut sorted = capabilities.to_vec();
-    sorted.sort_unstable();
+    sorted.sort_unstable_by_key(place);
     sorted.dedup();
     Ok(Value::Array(
         sorted

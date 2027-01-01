@@ -644,7 +644,7 @@ mod tests {
         let composition = host.composition().with_plane_declaration(|config| {
             let declaration = Declaration::new("data")
                 .task(
-                    &permguard_host::tasks::contracts::POLICY_MIRROR,
+                    &permguard_host::membership::contracts::POLICY_MIRROR,
                     permguard_host::tasks::contracts::ContractRole::Consumer,
                 )
                 .spools(permguard_host::composition::Spool {

@@ -33,6 +33,18 @@ pub mod task;
 // The layout, the verified state and the reap candidacy of a mirror are `permguard-mirror`'s.
 pub use permguard_mirror::{layout, state, tombstone};
 
+use permguard_host::tasks::contracts::{Contract, MembershipKind};
+use permguard_host_core::manifest::{Role, TaskType};
+
+/// The task the mirrors are fed by, as the Data Plane that follows a Control Plane declares it.
+pub static POLICY_MIRROR: Contract = Contract {
+    task_type: TaskType::named("policy.mirror"),
+    version: 1,
+    provider: Role::Coordinator,
+    kind: Some(MembershipKind::PERMGUARD),
+    messages: "7-contracts/6-contract-ledger-notp.md: the NOTP pull messages and WatchRefs",
+};
+
 /// What warming one mirror concluded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Warmed {

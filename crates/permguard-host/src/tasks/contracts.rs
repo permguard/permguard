@@ -1,35 +1,22 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The task contracts of a Host (WP-4.7; owner decision of 2026-10-12; ISO-007).
-//!
-//! | Task type        | Provider    | Consumer    | Bodies            |
-//! | ---------------- | ----------- | ----------- | ----------------- |
-//! | `policy.mirror`  | coordinator | member      | WP-7.x            |
-//! | `decisions.ship` | member      | coordinator | WP-5.x            |
-//! | `events.ship`    | member      | coordinator | WP-5.x            |
-//! | `events.import`  | coordinator | member      | [`crate::membership::import`] |
-//! | `zone.secrets`   | coordinator | member      | [`crate::membership::zone`]   |
+//! The task contracts of a Host (WP-4.7; owner decision of 2026-10-12; ISO-007): what a contract
+//! is, and the ones a Host knows with the sides of them it takes.
 //!
 //! A contract says what a task is: its name and version, the role that provides it, the kind of
-//! membership a grant of it makes, the key set its provider signs under, and where its messages are
-//! defined. Which side of it this Host
-//! takes is said by who takes it: the Host for `zone.secrets` and for the member's side of
-//! `events.import`, a Plane's declaration for the rest
-//! ([`crate::composition::Declaration::task`]). [`Contracts`] holds both, built once by the
-//! composition.
+//! membership a grant of it makes, and where its messages are defined. What its provider signs under
+//! is not said here: a stream names its ring, and a Plane declares the ones it keeps. The capability that serves a task states it, and declares the side it takes with
+//! [`crate::composition::Declaration::task`]; the memberships state those they read in a grant
+//! ([`crate::membership::contracts`]). None is named here.
 //!
-//! The five above are Permguard's own, so every Host reads the memberships that grant them, also
-//! one whose build takes no side of some. A Plane of another repository brings a contract of its
-//! own with the side it takes. A task no contract states is refused where it enters, naming it
-//! ([`Contracts::known`]): a grant, an approval, a join, and the manifest in force a member is
-//! given.
+//! [`Contracts`] holds both, built once by the composition. A task no contract states is refused
+//! where it enters, naming it ([`Contracts::known`]): a grant, an approval, a join, and the
+//! manifest in force a member is given.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
-
-use crate::composition::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, RingId};
 
 use permguard_host_core::manifest::{Role, Task, TaskType};
 use permguard_host_core::records::RecordError;
@@ -121,9 +108,6 @@ pub struct Contract {
     /// The kind of membership a grant of the task makes (iteration 05, decision C1); `None` for a
     /// task that makes none. The same at every version.
     pub kind: Option<MembershipKind>,
-    /// The key set the provider signs what it sends under, by its kind; the Host's own ring for a
-    /// provider that keeps none for its evidence.
-    pub ring: RingId,
     /// The document or module defining its message bodies.
     pub messages: &'static str,
 }
@@ -141,76 +125,6 @@ impl Contract {
             ContractRole::Consumer => self.provider.other(),
         }
     }
-}
-
-pub static POLICY_MIRROR: Contract = Contract {
-    task_type: TaskType::POLICY_MIRROR,
-    version: 1,
-    provider: Role::Coordinator,
-    kind: Some(MembershipKind::PERMGUARD),
-    ring: CONTROL_ATTEST,
-    messages: "7-contracts/6-contract-ledger-notp.md: the NOTP pull messages and WatchRefs",
-};
-
-pub static DECISIONS_SHIP: Contract = Contract {
-    task_type: TaskType::DECISIONS_SHIP,
-    version: 1,
-    provider: Role::Member,
-    kind: Some(MembershipKind::PERMGUARD),
-    ring: DATA_ATTEST,
-    messages: "7-contracts/3-contract-evidence-decisions.md: decision evidence batches",
-};
-
-pub static EVENTS_SHIP: Contract = Contract {
-    task_type: TaskType::EVENTS_SHIP,
-    version: 1,
-    provider: Role::Member,
-    kind: Some(MembershipKind::PERMGUARD),
-    ring: DATA_ATTEST,
-    messages: "7-contracts/4-contract-evidence-events.md: event evidence batches",
-};
-
-pub static EVENTS_IMPORT: Contract = Contract {
-    task_type: TaskType::EVENTS_IMPORT,
-    version: crate::membership::import::VERSION,
-    provider: Role::Coordinator,
-    kind: Some(MembershipKind::PERMGUARD),
-    ring: CONTROL_ATTEST,
-    messages: "permguard_host::membership::import: origins with their checkpoint, and batches as the origins shipped them",
-};
-
-pub static ZONE_SECRETS: Contract = Contract {
-    task_type: TaskType::ZONE_SECRETS,
-    version: crate::membership::zone::VERSION,
-    provider: Role::Coordinator,
-    kind: Some(MembershipKind::PERMGUARD),
-    ring: HOST_OPERATIONS,
-    messages: "permguard_host::membership::zone: request, delivery, confirmation, receipt",
-};
-
-/// Permguard's own contracts, in the order of their types.
-pub static PERMGUARD: [&Contract; 5] = [
-    &POLICY_MIRROR,
-    &DECISIONS_SHIP,
-    &EVENTS_SHIP,
-    &EVENTS_IMPORT,
-    &ZONE_SECRETS,
-];
-
-/// The sides the Host takes itself, whatever Planes it runs: both of `zone.secrets`, and the
-/// member's of `events.import`, whose batches it ingests into its own consumer (owner decision of
-/// 2026-10-19). No Plane may claim one.
-const OF_THE_HOST: [(&Contract, ContractRole); 3] = [
-    (&ZONE_SECRETS, ContractRole::Provider),
-    (&ZONE_SECRETS, ContractRole::Consumer),
-    (&EVENTS_IMPORT, ContractRole::Consumer),
-];
-
-/// Whether the Host takes `side` of `task` itself, at any version.
-pub fn of_the_host(task: TaskType, side: ContractRole) -> bool {
-    OF_THE_HOST
-        .iter()
-        .any(|(contract, taken)| contract.task_type == task && *taken == side)
 }
 
 /// Two contracts that state one task differently: a version stated twice, or two versions whose
@@ -236,34 +150,38 @@ impl std::error::Error for Conflict {}
 
 /// The task contracts one Host speaks, and the sides of them it takes (WP-4.4, owner decisions of
 /// 2026-10-11). Approval refuses a task unless the coordinator takes its side of the task's exact
-/// version and the member declared the other in its request (the task-capability invariant).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// version and the member declared the other in its request (the task-capability invariant). By
+/// default no task is known and no side is taken.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Contracts {
     known: BTreeMap<(TaskType, u64), &'static Contract>,
     taken: BTreeSet<Capability>,
 }
 
-impl Default for Contracts {
-    /// Permguard's own contracts, no side of any taken.
-    fn default() -> Self {
+impl Contracts {
+    /// These contracts, each task stated once, with no side of any taken.
+    pub fn knowing(contracts: impl IntoIterator<Item = &'static Contract>) -> Self {
         Self {
-            known: PERMGUARD
-                .iter()
-                .map(|contract| ((contract.task_type, contract.version), *contract))
+            known: contracts
+                .into_iter()
+                .map(|contract| ((contract.task_type, contract.version), contract))
                 .collect(),
             taken: BTreeSet::new(),
         }
     }
-}
 
-impl Contracts {
-    /// Those of a Host with no Plane: Permguard's own, with the sides the Host takes itself.
-    pub fn of_the_host() -> Self {
-        let mut contracts = Self::default();
-        for (contract, side) in OF_THE_HOST {
-            contracts.taken.insert(capability(contract, side));
-        }
-        contracts
+    /// These, with each of `sides` of a contract known here taken: what a part of the Host takes
+    /// itself, whatever Planes it runs, and no Plane may claim.
+    pub fn taking(
+        mut self,
+        sides: impl IntoIterator<Item = (&'static Contract, ContractRole)>,
+    ) -> Self {
+        self.taken.extend(
+            sides
+                .into_iter()
+                .map(|(contract, side)| capability(contract, side)),
+        );
+        self
     }
 
     /// These and the contracts `declaration` brings, each with the side its Plane takes.
@@ -302,12 +220,22 @@ impl Contracts {
         Ok(self)
     }
 
-    /// The same contracts without the provider's side of `zone.secrets`: those of a Host no space
-    /// of which derives zone keys (BUG-0096).
-    pub fn without_zone_keys(mut self) -> Self {
-        self.taken
-            .remove(&capability(&ZONE_SECRETS, ContractRole::Provider));
+    /// These without `side` of `contract`: a side nothing of this Host can serve.
+    pub fn without(mut self, contract: &Contract, side: ContractRole) -> Self {
+        self.taken.remove(&capability(contract, side));
         self
+    }
+
+    /// Whether a contract here states `task`, at any version.
+    pub fn states(&self, task: TaskType) -> bool {
+        self.of_type(task).next().is_some()
+    }
+
+    /// Whether `side` of `task` is taken here, at any version.
+    pub fn takes(&self, task: TaskType, side: ContractRole) -> bool {
+        self.taken
+            .iter()
+            .any(|taken| taken.task_type == task && taken.role == side)
     }
 
     fn of_type(&self, task: TaskType) -> impl Iterator<Item = &'static Contract> + '_ {
@@ -382,51 +310,6 @@ pub fn unserved(task: TaskType, version: u64) -> String {
         "this Host does not serve `{}` version {version}: no Plane of it brings the task's contract",
         task.as_str()
     )
-}
-
-/// The contracts of the tests: those a composition builds from the declarations of its Planes.
-#[cfg(any(test, feature = "test-support"))]
-pub mod testing {
-    use super::{Contract, Contracts, DECISIONS_SHIP, PERMGUARD, POLICY_MIRROR, Role, TaskType};
-
-    /// A version Permguard does not ship: what a test of versions declares.
-    pub static POLICY_MIRROR_2: Contract = Contract {
-        version: 2,
-        ..POLICY_MIRROR
-    };
-    /// A version Permguard does not ship: what a test of versions declares.
-    pub static DECISIONS_SHIP_2: Contract = Contract {
-        version: 2,
-        ..DECISIONS_SHIP
-    };
-
-    /// Permguard's own contracts, with the side each of `sides` takes in its task.
-    pub fn acting(sides: impl IntoIterator<Item = (TaskType, Role)>) -> Contracts {
-        sides
-            .into_iter()
-            .fold(Contracts::default(), |contracts, (task, role)| {
-                and_acting(contracts, task, role)
-            })
-    }
-
-    /// `contracts`, with the side `role` takes in `task` as well.
-    #[allow(clippy::expect_used)]
-    pub fn and_acting(contracts: Contracts, task: TaskType, role: Role) -> Contracts {
-        let contract = PERMGUARD
-            .iter()
-            .find(|contract| contract.task_type == task)
-            .expect("one of Permguard's own tasks");
-        contracts
-            .with(contract, contract.side_of(role))
-            .expect("Permguard's own contract")
-    }
-
-    /// Both sides of every contract of Permguard.
-    pub fn all() -> Contracts {
-        acting(PERMGUARD.iter().flat_map(|contract| {
-            [Role::Coordinator, Role::Member].map(|role| (contract.task_type, role))
-        }))
-    }
 }
 
 #[cfg(test)]

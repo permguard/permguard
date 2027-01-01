@@ -24,6 +24,7 @@
 //! another digest is equivocation.
 
 pub mod appraisal;
+pub mod contracts;
 pub mod dormancy;
 pub mod files;
 pub mod grants;
@@ -79,7 +80,7 @@ use store::{Doc, MemberStore};
 use crate::tasks::contracts::Contracts;
 use permguard_host_core::manifest::{
     LeasePolicy, MAX_TASKS, Manifest, MemberRecord, REANCHOR_EPOCHS, RestoreAnchor, Role, SpaceRef,
-    Status, Task, TaskType, Verdict, manifest_digest, member_groups, member_name,
+    Status, Task, Verdict, manifest_digest, member_groups, member_name,
 };
 use record::{Entry, Kind, OperatorApproval, Pending, chain};
 
@@ -1928,12 +1929,7 @@ impl Store {
                 let ships: Vec<String> = held
                     .granted()
                     .iter()
-                    .filter(|task| {
-                        matches!(
-                            task.task_type,
-                            TaskType::DECISIONS_SHIP | TaskType::EVENTS_SHIP
-                        )
-                    })
+                    .filter(|task| contracts::ships(task.task_type))
                     .map(|task| task.task_id.clone())
                     .collect();
                 (live && !ships.is_empty()).then_some((id, ships))

@@ -120,6 +120,9 @@ tower.workspace = true
 # served coordinator (`tests/embedded_member.rs`), with the repository's examples as its mirror.
 permguard-data-plane = { workspace = true, features = ["sync", "decision-evidence", "event-evidence"] }
 permguard-embedded = { workspace = true, features = ["authority-refresh", "cedar", "rego", "membership", "shared-planes", "sync", "decision-evidence", "event-evidence"] }
+# What states the contract of a task, each capability its own (`tests/task_contracts.rs`).
+permguard-control-plane.workspace = true
+permguard-sync.workspace = true
 permguard-decisions = { workspace = true, features = ["stream"] }
 permguard-events = { workspace = true, features = ["stream"] }
 permguard-stream.workspace = true

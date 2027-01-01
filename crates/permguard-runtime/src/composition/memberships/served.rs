@@ -4,6 +4,8 @@
 //! What a Host serves of its memberships: the sessions its members open, and the Operations API it
 //! is administered by.
 
+use permguard_host::membership::contracts::ZONE_SECRETS;
+use permguard_host::tasks::contracts::ContractRole;
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -227,7 +229,11 @@ fn operations_api(
     // coordinator's side of `zone.secrets`, so an approval naming it is refused
     // `task_unserved` instead of signing a task nothing can deliver (BUG-0096).
     let contracts = if memberships.coordinators.is_empty() {
-        Arc::new((*memberships.contracts).clone().without_zone_keys())
+        Arc::new(
+            (*memberships.contracts)
+                .clone()
+                .without(&ZONE_SECRETS, ContractRole::Provider),
+        )
     } else {
         Arc::clone(&memberships.contracts)
     };
@@ -589,7 +595,7 @@ fn coordinated(
 
 /// A Host running one coordinating space and one that follows ships the streams of the
 /// second to the consumers of the first through local tasks, verified under the ring the
-/// tasks' contracts name, the second's own: what the first's public reads answer from,
+/// streams are signed under, the second's own: what the first's public reads answer from,
 /// with no membership. A space beside several coordinating ones follows one of them
 /// through a membership of its own, never a local task.
 fn local_shipping(
@@ -618,8 +624,8 @@ fn local_shipping(
         .collect();
     let ring = shipped
         .iter()
-        .find_map(|((task, version), _)| contracts.known(*task, *version))
-        .and_then(|contract| capabilities.rings.kept(contract.ring))?;
+        .find(|((task, version), _)| contracts.known(*task, *version).is_some())
+        .and_then(|(_, consumer)| capabilities.rings.kept(consumer.ring()))?;
     let keys: Arc<dyn permguard_host::composition::MemberKeys> = Arc::new(LocalKeys {
         ring: Arc::clone(&ring),
     });
@@ -660,6 +666,7 @@ fn followed_of(identified: &Identified, space: &Space) -> Result<Option<Followed
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use permguard_host::membership::contracts::POLICY_MIRROR;
     use std::sync::{Mutex, Weak};
 
     use permguard_core::authz::Resource;
@@ -747,7 +754,7 @@ mod tests {
         );
 
         hub.publish(
-            TaskType::POLICY_MIRROR,
+            POLICY_MIRROR.task_type,
             &Resource::parse("plane/control/tenant/platform/profile/native/zone/z1")
                 .expect("a resource"),
             &WatchHint {

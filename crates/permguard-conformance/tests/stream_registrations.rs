@@ -6,6 +6,7 @@
 //! type, retention class, provider task and producer identity. A value that drifts from the
 //! contract fails here, not in a reader that trusted it.
 
+use permguard_host::membership::contracts::{DECISIONS_SHIP, EVENTS_SHIP};
 use permguard_host_core::manifest::TaskType;
 use permguard_stream::engine::{Descriptor, ResourceShape, Retention};
 
@@ -28,7 +29,7 @@ fn registrations() -> [Registration; 2] {
             record_domain: "permguard.decision.v1\n",
             batch_typ: "permguard.decision.batch.v1",
             retention: Retention::Evidence,
-            task: TaskType::DECISIONS_SHIP,
+            task: DECISIONS_SHIP.task_type,
             task_name: "decisions.ship",
         },
         Registration {
@@ -37,7 +38,7 @@ fn registrations() -> [Registration; 2] {
             record_domain: "permguard.event.record.v1\n",
             batch_typ: "permguard.event.batch.v1",
             retention: Retention::History,
-            task: TaskType::EVENTS_SHIP,
+            task: EVENTS_SHIP.task_type,
             task_name: "events.ship",
         },
     ]

@@ -12,6 +12,7 @@
 
 #![allow(clippy::expect_used)]
 
+use permguard_host::membership::contracts::DECISIONS_SHIP;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,9 +26,7 @@ use permguard_host::membership::{self, Coordinator, Enrolling, Offered, Store};
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{Applied, Applying, Begin, Engine, Failure};
 use permguard_host::restore::{Marker, Mode, RestoreStore as _};
-use permguard_host_core::manifest::{
-    Limits, REANCHOR_EPOCHS, Role, SpaceRef, Status, Task, TaskType,
-};
+use permguard_host_core::manifest::{Limits, REANCHOR_EPOCHS, Role, SpaceRef, Status, Task};
 use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_postgres::members::PostgresMembers;
@@ -147,7 +146,7 @@ fn decisions() -> Task {
     Task {
         version: 1,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DECISIONS_SHIP,
+        task_type: DECISIONS_SHIP.task_type,
         provider: Role::Member,
         selector: Selector::parse("plane/data/*").expect("a selector"),
         resource_types: vec!["decision".to_owned()],
@@ -206,7 +205,7 @@ fn side(database: &Database) -> Arc<Store> {
             database.clone(),
             permguard_host::membership::sides::testing::SPACE,
         )),
-        std::sync::Arc::default(),
+        std::sync::Arc::new(permguard_host::membership::contracts::testing::known()),
         anchor,
     )
     .expect("the side opens")
@@ -266,8 +265,8 @@ fn approved(engine: &dyn Engine, store: &Store, c: &Host, m: &Host, now: u64) ->
     }
     .encode()
     .expect("a presentation");
-    let contracts = permguard_host::tasks::contracts::testing::acting([(
-        TaskType::DECISIONS_SHIP,
+    let contracts = permguard_host::membership::contracts::testing::acting([(
+        DECISIONS_SHIP.task_type,
         Role::Coordinator,
     )]);
     let (pending, _) = store
@@ -282,7 +281,7 @@ fn approved(engine: &dyn Engine, store: &Store, c: &Host, m: &Host, now: u64) ->
             },
             &EnrollRequest {
                 endpoints: None,
-                capabilities: permguard_host::tasks::contracts::testing::all().taken(),
+                capabilities: permguard_host::membership::contracts::testing::all().taken(),
                 member: m.space_ref(),
                 authority: None,
             },
@@ -504,7 +503,7 @@ fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_a
     let restored = || {
         Store::open_in(
             Arc::new(PostgresMembers::new(database.clone(), SNAPSHOT)),
-            std::sync::Arc::default(),
+            std::sync::Arc::new(permguard_host::membership::contracts::testing::known()),
             None,
         )
         .expect("the snapshot opens")

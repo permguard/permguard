@@ -124,8 +124,8 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use permguard_host::membership::contracts::POLICY_MIRROR;
     use permguard_host::tasks::watch::WatchHint;
-    use permguard_host_core::manifest::TaskType;
 
     /// A hint read back as it was sent, by another instance; the one that sent it reads nothing.
     #[test]
@@ -139,10 +139,10 @@ mod tests {
             head: "sha256:ab".to_owned(),
             counter: 7,
         };
-        let payload = hint_payload("one", TaskType::POLICY_MIRROR, &resource, &hint);
+        let payload = hint_payload("one", POLICY_MIRROR.task_type, &resource, &hint);
         assert_eq!(
             hint_of(&payload, "other"),
-            Some((TaskType::POLICY_MIRROR, resource, hint))
+            Some((POLICY_MIRROR.task_type, resource, hint))
         );
         assert_eq!(hint_of(&payload, "one"), None);
         assert_eq!(hint_of("not json", "other"), None);

@@ -75,7 +75,7 @@ pub fn descriptor() -> Descriptor {
         retention: Retention::Evidence,
         subscription_required: true,
         ring: DATA_ATTEST,
-        task: Some(&permguard_host::tasks::contracts::DECISIONS_SHIP),
+        task: Some(&permguard_host::membership::contracts::DECISIONS_SHIP),
     }
 }
 

@@ -75,6 +75,7 @@ fn config(settings: &[(&str, &str)]) -> Config {
 
 fn host() -> Host {
     Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .ring(CONTROL_ATTEST, Arc::new(Ring("control")))
         .ring(DATA_ATTEST, Arc::new(Ring("data")))
         .build()
@@ -146,6 +147,7 @@ fn the_zone_keys_are_held_by_the_host_and_never_shown() {
         HostId::from_bytes([1; 16]),
     );
     let registration = Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .ring(DATA_ATTEST, Arc::new(Ring("data")))
         .zone_key(ZoneHandle::coordinated(
             ZonePurpose::DecisionCommitment,
@@ -253,6 +255,7 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
     ]);
     let keyring = Arc::new(ZoneKeyring::default());
     let registration = Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .ring(DATA_ATTEST, Arc::new(Ring("data")))
         .zone_keyring(Arc::clone(&keyring))
         .build()
@@ -331,6 +334,7 @@ fn a_clock_anomaly_leaves_the_data_planes_evidence_signing() {
         std::time::Duration::from_secs(30),
     ));
     let registration = Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .ring(DATA_ATTEST, Arc::new(Ring("data")))
         .time(Arc::clone(&time))
         .build()
@@ -546,6 +550,7 @@ fn a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane() 
     )
     .expect("the volume");
     let registration = Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .space_streams(space.plane_id(), Arc::new(MemoryEngine(Arc::default())))
         .host_id(HostId::from_bytes([1; 16]))
         .volume(&volume)

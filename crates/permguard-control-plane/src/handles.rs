@@ -16,6 +16,10 @@
 //!
 //! The plane never sees a key manager, the audit recorder or the secret store: only these.
 
+use permguard_decisions::stream::DECISIONS_SHIP;
+use permguard_events::stream::{EVENTS_IMPORT, EVENTS_SHIP};
+use permguard_host::tasks::contracts::{Contract, MembershipKind};
+use permguard_host_core::manifest::{Role, TaskType};
 use std::sync::Arc;
 
 use permguard_core::PlaneContext;
@@ -82,10 +86,18 @@ pub const STORAGE: StorageRules = StorageRules {
     awaits_reconcile: true,
 };
 
+/// The task that feeds the mirrors of the Data Planes that follow this Plane.
+pub static POLICY_MIRROR: Contract = Contract {
+    task_type: TaskType::named("policy.mirror"),
+    version: 1,
+    provider: Role::Coordinator,
+    kind: Some(MembershipKind::PERMGUARD),
+    messages: "7-contracts/6-contract-ledger-notp.md: the NOTP pull messages and WatchRefs",
+};
+
 /// What this plane declares to the Host under `config`: the ring its head statements verify under is
 /// kept only when the configuration enables it.
 pub fn declaration(config: &permguard_core::Config) -> Declaration {
-    use permguard_host::tasks::contracts;
     use permguard_host::tasks::contracts::ContractRole;
 
     // The task contracts this plane serves at the Host's listener (WP-4.4, owner decision): their
@@ -144,10 +156,11 @@ pub fn declaration(config: &permguard_core::Config) -> Declaration {
         .coordinates_registrations()
         .storage(STORAGE)
         .holds_tenants(TenantsHeld::WithZones)
-        .task(&contracts::POLICY_MIRROR, ContractRole::Provider)
-        .task(&contracts::EVENTS_IMPORT, ContractRole::Provider)
-        .task(&contracts::DECISIONS_SHIP, ContractRole::Consumer)
-        .task(&contracts::EVENTS_SHIP, ContractRole::Consumer)
+        // In the order its discovery document names them.
+        .task(&POLICY_MIRROR, ContractRole::Provider)
+        .task(&DECISIONS_SHIP, ContractRole::Consumer)
+        .task(&EVENTS_SHIP, ContractRole::Consumer)
+        .task(&EVENTS_IMPORT, ContractRole::Provider)
 }
 
 pub fn registration(context: &PlaneContext<'_>) -> Option<Arc<Registration>> {
@@ -406,6 +419,7 @@ impl permguard_core::KeyManager for EpochOne {
 pub fn head_signer_for_tests(keys: TestRing) -> Signer<HeadStatementV1> {
     let keys: TestRing = Arc::new(EpochOne(keys));
     permguard_host::composition::Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .ring(permguard_host::composition::CONTROL_ATTEST, keys)
         .build()
         .register(
@@ -432,6 +446,7 @@ pub fn ring_for_tests() -> TestRing {
 pub fn export_signer_for_tests(keys: TestRing) -> Signer<LedgerExportV1> {
     let keys: TestRing = Arc::new(EpochOne(keys));
     permguard_host::composition::Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .ring(permguard_host::composition::HOST_OPERATIONS, keys)
         .build()
         .register(Declaration::new(PLANE).signs::<LedgerExportV1>())
@@ -445,6 +460,7 @@ pub fn export_signer_for_tests(keys: TestRing) -> Signer<LedgerExportV1> {
 pub(crate) fn import_signer_for_tests(keys: TestRing) -> Signer<ImportCheckpointV1> {
     let keys: TestRing = Arc::new(EpochOne(keys));
     permguard_host::composition::Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .ring(permguard_host::composition::CONTROL_ATTEST, keys)
         .build()
         .register(
@@ -481,6 +497,7 @@ pub fn own_public_keys(context: &PlaneContext<'_>) -> Option<Arc<dyn PublicSet>>
 #[cfg(test)]
 pub fn audit_for_tests(recorder: permguard_core::AuditRecorder) -> Audit {
     permguard_host::composition::Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .audit(recorder)
         .build()
         .register(Declaration::new(PLANE).audits::<ControlPlaneAudit>())
@@ -513,6 +530,9 @@ mod tests {
 mod task_contract_tests {
     #![allow(clippy::expect_used)]
 
+    use crate::handles::POLICY_MIRROR;
+    use permguard_decisions::stream::DECISIONS_SHIP;
+    use permguard_events::stream::{EVENTS_IMPORT, EVENTS_SHIP};
     use permguard_host::tasks::contracts::ContractRole;
     use permguard_host_core::manifest::TaskType;
 
@@ -541,10 +561,10 @@ mod task_contract_tests {
         assert_eq!(
             contracts,
             vec![
-                (TaskType::POLICY_MIRROR, ContractRole::Provider),
-                (TaskType::EVENTS_IMPORT, ContractRole::Provider),
-                (TaskType::DECISIONS_SHIP, ContractRole::Consumer),
-                (TaskType::EVENTS_SHIP, ContractRole::Consumer),
+                (POLICY_MIRROR.task_type, ContractRole::Provider),
+                (DECISIONS_SHIP.task_type, ContractRole::Consumer),
+                (EVENTS_SHIP.task_type, ContractRole::Consumer),
+                (EVENTS_IMPORT.task_type, ContractRole::Provider),
             ]
         );
     }
@@ -574,6 +594,7 @@ mod task_contract_tests {
     fn the_plane_provides_the_object_sweep() {
         let jobs = std::sync::Arc::new(permguard_host::gc::Jobs::default());
         let host = permguard_host::composition::Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts())
             .gc_jobs(std::sync::Arc::clone(&jobs))
             .build();
         let registration = host

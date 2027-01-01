@@ -12,7 +12,8 @@
 #[path = "support/peer.rs"]
 mod peer;
 
-use permguard_host::tasks::contracts::{ContractRole, Contracts, DECISIONS_SHIP, testing};
+use permguard_host::membership::contracts::{DECISIONS_SHIP, POLICY_MIRROR, testing};
+use permguard_host::tasks::contracts::{ContractRole, Contracts};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -116,11 +117,11 @@ async fn exchange(connection: &mut Connection, frames: Vec<Frame>, answers: usiz
 
 /// A side running a Control Plane and a Data Plane with no membership task of its own.
 fn contracts() -> Contracts {
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     testing::acting([
-        (TaskType::DECISIONS_SHIP, Role::Coordinator),
-        (TaskType::DECISIONS_SHIP, Role::Member),
+        (DECISIONS_SHIP.task_type, Role::Coordinator),
+        (DECISIONS_SHIP.task_type, Role::Member),
     ])
 }
 
@@ -725,7 +726,7 @@ async fn sec_008_a_session_whose_token_is_revoked_is_ended_at_its_next_frame() {
 /// endpoint is refused, never passed over; none reachable is said.
 #[tokio::test]
 async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_connect() {
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("endpoints");
     let trusted = Trusted::new();
@@ -734,7 +735,7 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
         &trusted,
         "coordinator",
         "host.operations",
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
         None,
     )
     .await;
@@ -743,7 +744,7 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -752,7 +753,7 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
         &trusted,
         "stranger",
         "host.operations",
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
         None,
     )
     .await;
@@ -854,7 +855,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
     use permguard_host::api::members::{
         ApproveMember, ChangeMember, PlanMemberRevoke, RunMemberRevoke, SyncMembership,
     };
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("membership");
     let trusted = Trusted::new();
@@ -863,7 +864,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
         &trusted,
         "coordinator",
         "host.operations",
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
         None,
     )
     .await;
@@ -872,7 +873,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -899,7 +900,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
         &trusted,
         "stranger",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -1020,7 +1021,7 @@ async fn a_member_joins_a_coordinator_over_mutual_tls_and_follows_its_manifests(
 async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
     use permguard_host::api::members::ApproveMember;
     use permguard_host::api::reset::{PlanIdentityReset, RunIdentityReset};
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("member-reset");
     let trusted = Trusted::new();
@@ -1029,7 +1030,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         &trusted,
         "coordinator",
         "host.operations",
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
         None,
     )
     .await;
@@ -1038,7 +1039,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -1178,7 +1179,7 @@ async fn a_members_normal_reset_is_acknowledged_by_its_coordinator() {
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -1268,10 +1269,10 @@ struct Acting<'a> {
 }
 
 fn acting(side: &Side) -> Acting<'_> {
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
     Acting {
         side,
-        contracts: testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        contracts: testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
     }
 }
 
@@ -1359,12 +1360,12 @@ async fn approved_pair(coordinator: &Side, member: &Side) -> String {
 /// and none past `max_instances`; a grant revoked revokes the memberships under it.
 #[tokio::test]
 async fn a_data_plane_joins_its_control_plane_at_start_inside_a_grant() {
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("join-at-start");
     let trusted = Trusted::new();
-    let coordinating = || testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]);
-    let following = || testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]);
+    let coordinating = || testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]);
+    let following = || testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]);
     let coordinator = side(
         &root.join("coordinator"),
         &trusted,
@@ -1576,7 +1577,7 @@ async fn a_data_plane_joins_its_control_plane_at_start_inside_a_grant() {
 #[tokio::test]
 async fn a_reset_under_way_neither_opens_nor_accepts_a_task_session() {
     use permguard_host::membership::MembershipError;
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("reset-fence");
     let trusted = Trusted::new();
@@ -1585,7 +1586,7 @@ async fn a_reset_under_way_neither_opens_nor_accepts_a_task_session() {
         &trusted,
         "coordinator",
         "host.operations",
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
         None,
     )
     .await;
@@ -1594,7 +1595,7 @@ async fn a_reset_under_way_neither_opens_nor_accepts_a_task_session() {
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -1648,7 +1649,7 @@ async fn a_reset_under_way_neither_opens_nor_accepts_a_task_session() {
 #[tokio::test]
 async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_emergency_one() {
     use permguard_host::api::reset::{PlanIdentityReset, RunIdentityReset};
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("reset-orphan");
     let trusted = Trusted::new();
@@ -1657,7 +1658,7 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
         &trusted,
         "coordinator",
         "host.operations",
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
         None,
     )
     .await;
@@ -1666,7 +1667,7 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -1754,7 +1755,7 @@ async fn an_unreachable_coordinator_refuses_a_normal_reset_and_is_named_by_an_em
 async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists_it() {
     use permguard_host::api::members::{ApproveMember, SyncMembership};
     use permguard_host::membership::member::Member;
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("task-session");
     let trusted = Trusted::new();
@@ -1763,7 +1764,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
         &trusted,
         "coordinator",
         "host.operations",
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
         None,
     )
     .await;
@@ -1772,7 +1773,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -1810,7 +1811,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
         .await
         .expect("synced");
 
-    let contracts = testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]);
+    let contracts = testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]);
     let acting = Member {
         space: &member.data,
         store: &member.members,
@@ -1915,7 +1916,7 @@ async fn a_member_opens_a_task_session_over_mutual_tls_and_the_coordinator_lists
     coordinator
         .tasks
         .hub
-        .publish(TaskType::DECISIONS_SHIP, &zone, &hint);
+        .publish(DECISIONS_SHIP.task_type, &zone, &hint);
     let event = watching.next_event().await.expect("pushed");
     assert_eq!(event.hints, vec![hint]);
     let quiet = watching.next_event().await.expect("a heartbeat");
@@ -1996,7 +1997,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
     use permguard_host::api::members::{ApproveMember, SyncMembership};
     use permguard_host::membership::MembershipError;
     use permguard_host::membership::member::Member;
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("expired-member");
     let trusted = Trusted::new();
@@ -2005,7 +2006,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
         &trusted,
         "coordinator",
         "host.operations",
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
         None,
     )
     .await;
@@ -2014,7 +2015,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -2051,7 +2052,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
         )
         .await
         .expect("synced");
-    let contracts = testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]);
+    let contracts = testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]);
     let acting = Member {
         space: &member.data,
         store: &member.members,
@@ -2170,7 +2171,7 @@ fn evidence_degraded(side: &Side) -> bool {
 /// ride the session kept open.
 #[tokio::test]
 async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pass() {
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("continuous");
     let trusted = Trusted::new();
@@ -2179,7 +2180,7 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
         &trusted,
         "coordinator",
         "host.operations",
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
         None,
     )
     .await;
@@ -2188,7 +2189,7 @@ async fn a_members_append_reaches_its_coordinator_within_the_linger_not_at_a_pas
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -2311,7 +2312,7 @@ async fn a_member_keeps_shipping_after_its_rotation_and_its_coordinators_restart
 /// says and the member ships a third record.
 async fn ships_across_rotations(after: CoordinatorAfter) {
     use permguard_host::api::identity::RotateIdentity;
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch(match after {
         CoordinatorAfter::Rotates => "rotations",
@@ -2323,7 +2324,7 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
         &trusted,
         "coordinator",
         "host.operations",
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
         None,
     )
     .await;
@@ -2332,7 +2333,7 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -2445,7 +2446,7 @@ async fn ships_across_rotations(after: CoordinatorAfter) {
                 &trusted,
                 "coordinator",
                 "host.operations",
-                testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+                testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
                 &address,
             )
             .await
@@ -2477,7 +2478,7 @@ fn producer_acked(
 #[tokio::test]
 async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
     use permguard_core::Drained;
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("drain-f28");
     let trusted = Trusted::new();
@@ -2486,7 +2487,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
         &trusted,
         "coordinator",
         "host.operations",
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
         None,
     )
     .await;
@@ -2495,7 +2496,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -2604,7 +2605,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -2657,7 +2658,7 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
 #[tokio::test]
 async fn records_past_one_frame_ship_in_batches_a_frame_carries() {
     use permguard_core::Drained;
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("ship-past-frame");
     let trusted = Trusted::new();
@@ -2666,7 +2667,7 @@ async fn records_past_one_frame_ship_in_batches_a_frame_carries() {
         &trusted,
         "coordinator",
         "host.operations",
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
         None,
     )
     .await;
@@ -2675,7 +2676,7 @@ async fn records_past_one_frame_ship_in_batches_a_frame_carries() {
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&coordinator),
     )
     .await;
@@ -2735,7 +2736,7 @@ async fn records_past_one_frame_ship_in_batches_a_frame_carries() {
 /// WP-5.8: a Host that ships no stream drains complete at once, whatever its deadline.
 #[tokio::test]
 async fn a_host_shipping_no_stream_drains_complete() {
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("drain-no-stream");
     let trusted = Trusted::new();
@@ -2744,7 +2745,7 @@ async fn a_host_shipping_no_stream_drains_complete() {
         &trusted,
         "alone",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         None,
     )
     .await;
@@ -2771,7 +2772,7 @@ async fn moved(
     follows: &Side,
     still: &Side,
 ) -> Side {
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     member.stop().await;
     let member = streaming_side(
@@ -2779,7 +2780,7 @@ async fn moved(
         trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(follows),
     )
     .await;
@@ -2826,11 +2827,11 @@ fn revocation_reasons(side: &Side) -> Vec<String> {
 /// not answer, the records stay in the trail, their count audited, and the new one is joined.
 #[tokio::test]
 async fn a_control_replace_changes_nothing_until_its_streams_drain() {
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("control-replace");
     let trusted = Trusted::new();
-    let coordinating = || testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]);
+    let coordinating = || testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]);
     let old = streaming_side(
         &root.join("old"),
         &trusted,
@@ -2854,7 +2855,7 @@ async fn a_control_replace_changes_nothing_until_its_streams_drain() {
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&old),
     )
     .await;
@@ -3006,11 +3007,11 @@ async fn a_control_replace_changes_nothing_until_its_streams_drain() {
 #[tokio::test]
 async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
     use permguard_host::api::members::{ApproveMember, ReleaseControl, SyncMembership};
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("control-release");
     let trusted = Trusted::new();
-    let coordinating = || testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]);
+    let coordinating = || testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]);
     let old = streaming_side(
         &root.join("old"),
         &trusted,
@@ -3034,7 +3035,7 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
         &trusted,
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Member)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Member)]),
         Some(&old),
     )
     .await;
@@ -3177,7 +3178,7 @@ async fn a_control_replace_drains_first_and_a_release_leaves_the_trail_whole() {
 #[tokio::test]
 async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
     use permguard_host::api::members::{ApproveMember, SyncMembership, TaskView};
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
 
     let root = scratch("mirror-tasks");
     let trusted = Trusted::new();
@@ -3189,8 +3190,8 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
         // statements under.
         permguard_host::keys::ring::testing::CONTROL_ATTEST,
         testing::acting([
-            (TaskType::POLICY_MIRROR, Role::Coordinator),
-            (TaskType::DECISIONS_SHIP, Role::Coordinator),
+            (POLICY_MIRROR.task_type, Role::Coordinator),
+            (DECISIONS_SHIP.task_type, Role::Coordinator),
         ]),
         None,
     )
@@ -3201,8 +3202,8 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
         "member",
         permguard_host::keys::ring::testing::DATA_ATTEST,
         testing::acting([
-            (TaskType::POLICY_MIRROR, Role::Member),
-            (TaskType::DECISIONS_SHIP, Role::Member),
+            (POLICY_MIRROR.task_type, Role::Member),
+            (DECISIONS_SHIP.task_type, Role::Member),
         ]),
         Some(&coordinator),
     )
@@ -3386,7 +3387,7 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
 async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to() {
     use permguard_core::{BoxFuture, BuildSettings, ProductIdentity, ServerContext};
     use permguard_host::composition::Declaration;
-    use permguard_host_core::manifest::{Role, TaskType};
+    use permguard_host_core::manifest::Role;
     use permguard_runtime::Composition;
     use permguard_server::plane::factories::{key_manager_for, secret_store_for};
 
@@ -3419,7 +3420,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         &trusted,
         "coordinator",
         "host.operations",
-        testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)]),
+        testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)]),
         None,
     )
     .await;

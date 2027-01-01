@@ -59,6 +59,7 @@ fn grpc_routes(tag: &str, profile: &str) -> axum::Router {
     let audit: &'static RecordingAuditSink = Box::leak(Box::new(RecordingAuditSink::new()));
     let module = permguard_data_plane_server::module();
     let registration = Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .authorization(Arc::new(Authorization::permissive()))
         .build()
         .register(module.declaration(config))

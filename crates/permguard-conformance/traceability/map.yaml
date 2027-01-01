@@ -437,9 +437,10 @@ sections:
       - crates/permguard-host-core/src/manifest.rs
       - crates/permguard-host/src/tasks/contracts.rs
       - crates/permguard-host/src/composition.rs
+      - crates/permguard-host/src/membership/contracts.rs
     tests:
       - crates/permguard-host-core/src/manifest/tests.rs::a_task_type_is_a_name_and_what_is_none_is_refused
-      - crates/permguard-host/src/tasks/contracts/tests.rs::every_task_of_permguard_has_one_contract_with_its_provider_and_kind
+      - crates/permguard-host/src/membership/contracts/tests.rs::every_task_of_permguard_has_one_contract_with_its_provider_and_kind
       - crates/permguard-host/src/composition.rs::a_task_contract_is_declared_by_one_plane_alone
       - crates/permguard-host/src/composition.rs::no_plane_claims_a_contract_the_host_serves
       - crates/permguard-host/src/membership/tests.rs::the_lifecycle_between_two_hosts
@@ -5354,8 +5355,9 @@ sections:
     paths:
       - crates/permguard-host/src/tasks/shipping.rs
       - crates/permguard-host/src/api/members.rs
+      - crates/permguard-host/src/membership/contracts.rs
     tests:
-      - crates/permguard-host/src/tasks/shipping.rs::a_ship_tasks_floor_is_the_one_the_contract_states
+      - crates/permguard-host/src/membership/contracts/tests.rs::a_ship_tasks_floor_is_the_one_the_contract_states
       - crates/permguard-host/src/api/members/tests.rs::a_ship_task_that_cannot_carry_one_batch_is_refused_at_grant_and_approval
       - crates/permguard-stream/src/engine/tests.rs::a_batch_over_a_subscriptions_bound_stops_it_as_unshippable
   "3-control-plane/3-control-plane-evidence-stores.md#what-a-decision-store-accepts-in-clear":

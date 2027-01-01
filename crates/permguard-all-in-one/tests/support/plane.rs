@@ -85,6 +85,7 @@ pub async fn start(volume: &Path) -> Plane {
         })
         .expect("the control plane opens what it keeps");
     let registration = permguard_host::composition::Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .volume(&held)
         .space_ring(
             space.plane_id(),

@@ -66,6 +66,7 @@ pub fn config() -> Config {
 /// A Host holding the rings the Control and the Data Plane name, and its operations'.
 pub fn host() -> Host {
     Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .ring(
             permguard_host::composition::CONTROL_ATTEST,
             Arc::new(Ring("control")),

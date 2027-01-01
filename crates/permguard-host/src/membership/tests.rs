@@ -4,6 +4,7 @@
 #![allow(clippy::expect_used)]
 
 use crate::keys::ring::statement_of;
+use crate::membership::contracts::DECISIONS_SHIP;
 use crate::tasks::contracts::Capability;
 use crate::tasks::handler::{Incidents, TaskContext, TaskHandler};
 use permguard_core::encoding::hex;
@@ -16,7 +17,8 @@ use super::record::{Action, EnrollRequest, MembershipAnswer, MembershipRequest};
 use super::*;
 use crate::identity;
 use crate::keys::ring::Policy;
-use crate::tasks::contracts::{Contract, ContractRole, Contracts, POLICY_MIRROR, testing};
+use crate::membership::contracts::{POLICY_MIRROR, testing};
+use crate::tasks::contracts::{Contract, ContractRole, Contracts};
 use crate::time::TimeGuard;
 use permguard_host_core::manifest::{
     Limits, REANCHOR_EPOCHS, TaskType, manifest_digest, reanchored_since,
@@ -159,7 +161,7 @@ impl Host {
         let store = Store::open(
             &volume,
             crate::membership::sides::testing::SPACE,
-            Arc::default(),
+            std::sync::Arc::new(crate::membership::contracts::testing::known()),
         )
         .expect("the store opens");
         let control = control.unwrap_or_else(|| control_space_of(&identity.host_id()));
@@ -303,7 +305,7 @@ impl Host {
         let store = Store::open(
             &volume,
             crate::membership::sides::testing::SPACE,
-            Arc::default(),
+            std::sync::Arc::new(crate::membership::contracts::testing::known()),
         )
         .expect("the store opens");
         // The copy holds the volume's credentials, its CA the original's.
@@ -381,7 +383,7 @@ pub(crate) fn decisions(selector: &str) -> Task {
     Task {
         version: 1,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DECISIONS_SHIP,
+        task_type: DECISIONS_SHIP.task_type,
         provider: Role::Member,
         selector: Selector::parse(selector).expect("a selector"),
         resource_types: vec!["decision".to_owned()],
@@ -399,12 +401,15 @@ pub(crate) fn decisions(selector: &str) -> Task {
 
 /// The sides a Control Plane that receives decisions takes.
 fn contracts() -> Contracts {
-    testing::acting([(TaskType::DECISIONS_SHIP, Role::Coordinator)])
+    testing::acting([(DECISIONS_SHIP.task_type, Role::Coordinator)])
 }
 
-/// Every contract at version 1, both sides: what a member declares when a test does not care.
+/// Every contract at version 1, both sides, in the order a record lists them: what a member declares
+/// when a test does not care.
 pub(crate) fn member_capabilities() -> Vec<Capability> {
-    testing::all().taken()
+    let mut capabilities = testing::all().taken();
+    capabilities.sort_by_key(super::record::place);
+    capabilities
 }
 
 /// An approval that brings nothing for the tasks' controls: what a task requiring none needs.
@@ -592,7 +597,7 @@ pub(crate) fn granting(task_type: TaskType, selector: &str) -> Task {
     Task {
         task_id: task_type.as_str().replace('.', "-"),
         task_type,
-        provider: Contracts::default()
+        provider: crate::membership::contracts::testing::known()
             .known(task_type, 1)
             .map_or(Role::Member, |contract| contract.provider),
         ..decisions(selector)
@@ -645,7 +650,7 @@ fn a_member_records_one_control_coordinator() {
     join(joining(
         0x23,
         &coordinator,
-        vec![granting(TaskType::POLICY_MIRROR, "plane/control/*")],
+        vec![granting(POLICY_MIRROR.task_type, "plane/control/*")],
     ))
     .expect("the second membership of one relationship");
     assert!(
@@ -734,7 +739,7 @@ fn a_coordinator_verification_schedule_survives_reopen_replays_and_only_the_prov
     let reopened = Store::open(
         coordinator.volume(),
         crate::membership::sides::testing::SPACE,
-        std::sync::Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("the store reopens");
     assert_eq!(
@@ -1027,14 +1032,14 @@ fn the_lifecycle_between_two_hosts() {
     let reopened = Store::open(
         &c._volume,
         crate::membership::sides::testing::SPACE,
-        Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("reopens");
     assert_eq!(reopened.membership(&id), c.store.membership(&id));
     let reopened = Store::open(
         &m._volume,
         crate::membership::sides::testing::SPACE,
-        Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("reopens");
     assert_eq!(reopened.membership(&id), m.store.membership(&id));
@@ -1180,7 +1185,7 @@ fn approval_narrows_and_never_widens() {
         "plane/data/tenant/platform/profile/native/zone/z1/*"
     );
     assert!(matches!(
-        approve(None, &Contracts::default()),
+        approve(None, &crate::membership::contracts::testing::known()),
         Err(MembershipError::TaskUnserved(_))
     ));
 }
@@ -1550,7 +1555,7 @@ fn a_tampered_journal_does_not_open() {
         Store::open(
             &c._volume,
             crate::membership::sides::testing::SPACE,
-            Arc::default()
+            std::sync::Arc::new(crate::membership::contracts::testing::known())
         )
         .is_err()
     );
@@ -1604,6 +1609,7 @@ pub(crate) mod protocol {
 
     use super::*;
     use crate::api::testing::Recording;
+    use crate::membership::contracts::DECISIONS_SHIP;
     use crate::membership::member::{Connector, Exchange, Exchanged, Member, Target};
     use crate::membership::registrations::ControlRegistrations;
     use crate::membership::service::Coordinating;
@@ -1685,8 +1691,8 @@ pub(crate) mod protocol {
     /// What the protocol harness registers on `role`'s side: `decisions.ship` at versions 1 and
     /// 2 and `events.ship` at 1 (WP-4.4).
     pub(crate) fn harness(role: Role) -> Contracts {
-        use crate::tasks::contracts::testing::DECISIONS_SHIP_2;
-        use crate::tasks::contracts::{DECISIONS_SHIP, EVENTS_IMPORT, EVENTS_SHIP};
+        use crate::membership::contracts::testing::DECISIONS_SHIP_2;
+        use crate::membership::contracts::{DECISIONS_SHIP, EVENTS_IMPORT, EVENTS_SHIP};
         [
             &DECISIONS_SHIP,
             &DECISIONS_SHIP_2,
@@ -1694,9 +1700,10 @@ pub(crate) mod protocol {
             &EVENTS_IMPORT,
         ]
         .into_iter()
-        .try_fold(Contracts::default(), |contracts, contract| {
-            contracts.with(contract, contract.side_of(role))
-        })
+        .try_fold(
+            crate::membership::contracts::testing::known(),
+            |contracts, contract| contracts.with(contract, contract.side_of(role)),
+        )
         .expect("the contracts agree")
     }
 
@@ -1835,7 +1842,7 @@ pub(crate) mod protocol {
             let tasks = Arc::new(crate::membership::task::Tasks {
                 appraisal: Arc::new(appraisal::tests::appraisal()),
                 handlers: handlers(&host, &time)
-                    .register(TaskType::DECISIONS_SHIP, 1, Arc::new(Echo))
+                    .register(DECISIONS_SHIP.task_type, 1, Arc::new(Echo))
                     .expect("one handler"),
                 ..tasks
             });
@@ -2661,7 +2668,7 @@ pub(crate) mod protocol {
         };
         let contracts = testing::and_acting(
             harness(Role::Member),
-            TaskType::POLICY_MIRROR,
+            POLICY_MIRROR.task_type,
             Role::Coordinator,
         );
         let control_space = m.host.control_space();
@@ -3003,7 +3010,7 @@ fn recovery_sees_the_operation_that_wrote_a_membership_and_no_other() {
     let reopened = Store::open(
         &c._volume,
         crate::membership::sides::testing::SPACE,
-        Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("reopens");
     assert!(
@@ -3056,7 +3063,7 @@ fn two_joins_racing_under_one_grant_leave_one_and_a_store_that_opens() {
     let reopened = Store::open(
         &c._volume,
         crate::membership::sides::testing::SPACE,
-        Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
     )
     .expect("reopens");
     assert_eq!(reopened.memberships().len(), 1);
@@ -3076,7 +3083,7 @@ fn a_grant_naming_a_task_twice_is_refused_before_anything_is_written() {
         Store::open(
             &c._volume,
             crate::membership::sides::testing::SPACE,
-            Arc::default()
+            std::sync::Arc::new(crate::membership::contracts::testing::known())
         )
         .expect("reopens")
         .grants()
@@ -3278,7 +3285,7 @@ fn a_join_too_large_to_keep_is_refused_before_anything_is_written() {
         Store::open(
             &c._volume,
             crate::membership::sides::testing::SPACE,
-            Arc::default()
+            std::sync::Arc::new(crate::membership::contracts::testing::known())
         )
         .expect("reopens")
         .memberships()
@@ -3341,7 +3348,7 @@ fn unserved(result: Result<impl std::fmt::Debug, MembershipError>) -> String {
 #[test]
 fn a_host_without_the_policy_mirror_provider_is_refused_at_approval() {
     let (c, m) = (Host::new("f29-c"), Host::new("f29-m"));
-    let mut mirror = granting(TaskType::POLICY_MIRROR, "plane/data/*");
+    let mut mirror = granting(POLICY_MIRROR.task_type, "plane/data/*");
     mirror.task_id = "mirror".to_owned();
     mirror.resource_types = vec!["ledger".to_owned()];
     let id = enroll_task(&c, &m, mirror, member_capabilities());
@@ -3358,12 +3365,12 @@ fn a_host_without_the_policy_mirror_provider_is_refused_at_approval() {
         )
     };
     // The Host's own contracts and a Data Plane's: nothing provides `policy.mirror`.
-    let data_only = Contracts::of_the_host()
+    let data_only = contracts::contracts()
         .with_declared(
             &crate::composition::Declaration::new("data")
                 .task(&POLICY_MIRROR, ContractRole::Consumer)
                 .task(
-                    &crate::tasks::contracts::DECISIONS_SHIP,
+                    &crate::membership::contracts::DECISIONS_SHIP,
                     ContractRole::Provider,
                 ),
         )
@@ -3396,13 +3403,12 @@ static REPORT: Contract = Contract {
     version: 1,
     provider: Role::Member,
     kind: None,
-    ring: crate::composition::HOST_OPERATIONS,
     messages: "the tests of the memberships",
 };
 
 /// The contracts of a Host that runs the Plane `fixture` on `role`'s side.
 fn reporting(role: Role) -> Contracts {
-    Contracts::default()
+    crate::membership::contracts::testing::known()
         .with(&REPORT, REPORT.side_of(role))
         .expect("a contract of its own")
 }
@@ -3501,7 +3507,7 @@ fn a_manifest_in_force_with_an_unknown_task_is_refused_and_its_end_is_taken() {
         ring_statements: vec![c.statement(HOST_OPERATIONS)],
         authority: None,
     };
-    let without = store(Contracts::default());
+    let without = store(crate::membership::contracts::testing::known());
     let given = answer(Status::Active, vec![envelope.clone()]);
     let refused = unserved(without.check_sync(&id, &c.verified(), &given, now));
     assert!(refused.contains("`fixture.report` version 1"), "{refused}");
@@ -3540,7 +3546,7 @@ fn a_manifest_in_force_with_an_unknown_task_is_refused_and_its_end_is_taken() {
 fn iso_007_a_task_with_both_roles_swapped_is_refused_at_join_and_sync() {
     let (c, m) = (Host::new("swapped-c"), Host::new("swapped-m"));
     let now = permguard_core::time::unix_now();
-    let mirror = granting(TaskType::POLICY_MIRROR, "plane/data/*");
+    let mirror = granting(POLICY_MIRROR.task_type, "plane/data/*");
     let swapped = Task {
         provider: Role::Member,
         ..mirror.clone()
@@ -3631,7 +3637,7 @@ fn iso_007_a_task_with_both_roles_swapped_is_refused_at_join_and_sync() {
 #[test]
 fn approval_refuses_a_member_without_the_matching_client_contract() {
     let side = |role| Capability {
-        task_type: TaskType::DECISIONS_SHIP,
+        task_type: DECISIONS_SHIP.task_type,
         version: 1,
         role,
     };
@@ -3682,7 +3688,7 @@ fn approval_refuses_a_version_the_provider_did_not_register() {
     let mut second = decisions("plane/data/*");
     second.version = 2;
     let member_side = |version| Capability {
-        task_type: TaskType::DECISIONS_SHIP,
+        task_type: DECISIONS_SHIP.task_type,
         version,
         role: ContractRole::Provider,
     };
@@ -4500,7 +4506,7 @@ fn a_join_finds_a_grant_another_instance_just_made() {
             files::FileMembers::open(c.volume(), crate::membership::sides::testing::SPACE)
                 .expect("the volume's store"),
         )),
-        std::sync::Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
         None,
     )
     .expect("the other instance opens");
@@ -4532,7 +4538,7 @@ fn a_membership_another_instance_just_made_is_found_at_once() {
             files::FileMembers::open(c.volume(), crate::membership::sides::testing::SPACE)
                 .expect("the volume's store"),
         )),
-        std::sync::Arc::default(),
+        std::sync::Arc::new(crate::membership::contracts::testing::known()),
         None,
     )
     .expect("the other instance opens");
@@ -4898,7 +4904,7 @@ fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_a
     let restored = || {
         Store::open_in(
             Arc::new(files::FileMembers::open(&c._volume, snapshot_space).expect("opens")),
-            std::sync::Arc::default(),
+            std::sync::Arc::new(crate::membership::contracts::testing::known()),
             None,
         )
         .expect("the snapshot opens")

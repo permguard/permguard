@@ -7,6 +7,7 @@
 
 #![allow(clippy::expect_used)]
 
+use permguard_host::membership::contracts::{EVENTS_IMPORT, POLICY_MIRROR};
 use std::sync::Arc;
 
 use permguard_host::composition::{
@@ -88,9 +89,9 @@ impl permguard_host::tasks::serving::ServingMembers for Members {
 #[test]
 fn the_import_provider_reads_the_origins_and_signs_checkpoints_and_nothing_else_does() {
     use permguard_host::composition::ImportCheckpointV1;
-    use permguard_host_core::manifest::TaskType;
 
     let host = Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .ring(
             permguard_host::composition::CONTROL_ATTEST,
             Arc::new(Ring("control")),
@@ -114,7 +115,7 @@ fn the_import_provider_reads_the_origins_and_signs_checkpoints_and_nothing_else_
         .expect("the ring is composed");
     assert_eq!(
         control
-            .import_origins(TaskType::EVENTS_IMPORT, &ledger)
+            .import_origins(EVENTS_IMPORT.task_type, &ledger)
             .expect("the provider of events.import")
             .expect("read")
             .revision,
@@ -124,12 +125,12 @@ fn the_import_provider_reads_the_origins_and_signs_checkpoints_and_nothing_else_
         .register(permguard_data_plane::plane::declaration(&config))
         .expect("the data plane registers");
     assert!(
-        data.import_origins(TaskType::EVENTS_IMPORT, &ledger)
+        data.import_origins(EVENTS_IMPORT.task_type, &ledger)
             .is_none(),
         "not its task"
     );
     assert!(
-        data.serving_members(TaskType::POLICY_MIRROR, &ledger)
+        data.serving_members(POLICY_MIRROR.task_type, &ledger)
             .is_empty()
     );
     assert!(matches!(
@@ -138,7 +139,7 @@ fn the_import_provider_reads_the_origins_and_signs_checkpoints_and_nothing_else_
     ));
     let claiming = host
         .register(Declaration::new("rival").task(
-            &permguard_host::tasks::contracts::EVENTS_IMPORT,
+            &permguard_host::membership::contracts::EVENTS_IMPORT,
             permguard_host::tasks::contracts::ContractRole::Consumer,
         ))
         .expect_err("the member's Host consumes events.import");

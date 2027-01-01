@@ -146,11 +146,15 @@ async fn the_chain_leads_from_the_plane_to_the_endpoints_a_producer_ships_to() {
     let audit = RecordingAuditSink::new();
     let module = permguard_control_plane_server::module();
     // Registered on a Host that knows its `host_id`, the salt of the store's cursor keys (WP-3.3).
-    let registration = in_its_space(permguard_host::composition::Host::builder(), &config)
-        .host_id(HostId::from_bytes([1; 16]))
-        .build()
-        .register(module.declaration(&config))
-        .expect("the control plane registers");
+    let registration = in_its_space(
+        permguard_host::composition::Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts()),
+        &config,
+    )
+    .host_id(HostId::from_bytes([1; 16]))
+    .build()
+    .register(module.declaration(&config))
+    .expect("the control plane registers");
     let server = ServerContext::new(identity(), &config, &storage, &audit)
         .with_plane_handles("control", std::sync::Arc::new(registration));
     let context = PlaneContext::new(&server, "control");
@@ -247,11 +251,15 @@ async fn the_event_routes_are_at_their_layout_paths_and_the_old_ones_are_gone() 
     let storage = MemoryStorage::new();
     let audit = RecordingAuditSink::new();
     let module = permguard_control_plane_server::module();
-    let registration = in_its_space(permguard_host::composition::Host::builder(), &config)
-        .host_id(HostId::from_bytes([1; 16]))
-        .build()
-        .register(module.declaration(&config))
-        .expect("the control plane registers");
+    let registration = in_its_space(
+        permguard_host::composition::Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts()),
+        &config,
+    )
+    .host_id(HostId::from_bytes([1; 16]))
+    .build()
+    .register(module.declaration(&config))
+    .expect("the control plane registers");
     let server = ServerContext::new(identity(), &config, &storage, &audit)
         .with_plane_handles("control", std::sync::Arc::new(registration));
     let context = PlaneContext::new(&server, "control");

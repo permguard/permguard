@@ -87,8 +87,8 @@ impl FromStr for Role {
 /// [`MAX_TASK_TYPE_BYTES`] bytes in all.
 ///
 /// A record is read with no list of tasks at hand, so the name alone says nothing of who serves
-/// it: the contracts of the Host do . It is kept inline, so it
-/// is copied as the closed list it replaces was.
+/// it: the contracts of the Host do. It is kept inline, so it is copied as the closed list it
+/// replaces was.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TaskType {
     bytes: [u8; MAX_TASK_TYPE_BYTES],
@@ -96,21 +96,6 @@ pub struct TaskType {
 }
 
 impl TaskType {
-    pub const POLICY_MIRROR: Self = Self::named("policy.mirror");
-    pub const DECISIONS_SHIP: Self = Self::named("decisions.ship");
-    pub const EVENTS_SHIP: Self = Self::named("events.ship");
-    pub const EVENTS_IMPORT: Self = Self::named("events.import");
-    pub const ZONE_SECRETS: Self = Self::named("zone.secrets");
-
-    /// Permguard's own task types, in the order a signed record lists them.
-    const ORDERED: [Self; 5] = [
-        Self::POLICY_MIRROR,
-        Self::DECISIONS_SHIP,
-        Self::EVENTS_SHIP,
-        Self::EVENTS_IMPORT,
-        Self::ZONE_SECRETS,
-    ];
-
     /// A task type named in the source, for a `const`: a text that is no task type stops the
     /// build. A text read from outside is parsed.
     #[allow(clippy::panic)]
@@ -159,24 +144,11 @@ impl TaskType {
         // The bytes are ASCII: nothing else is read.
         std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
     }
-
-    /// Where the type stands in a signed record: Permguard's own first, in the order they were
-    /// always listed in, then the others by name.
-    fn place(&self) -> usize {
-        Self::ORDERED
-            .iter()
-            .position(|own| own == self)
-            .unwrap_or(Self::ORDERED.len())
-    }
 }
 
-/// The order of a signed record's list of capabilities, which a reader refuses out of order: the
-/// five types a build before the names were open knew keep the places it gave them.
 impl Ord for TaskType {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.place()
-            .cmp(&other.place())
-            .then_with(|| self.as_str().cmp(other.as_str()))
+        self.as_str().cmp(other.as_str())
     }
 }
 

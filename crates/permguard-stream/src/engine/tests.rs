@@ -5,6 +5,8 @@
 
 use permguard_core::encoding::hex;
 use permguard_core::identifier::{HostId, LedgerId, Uuid, ZoneId};
+use permguard_host::membership::contracts::POLICY_MIRROR;
+use permguard_host::membership::contracts::{DECISIONS_SHIP, EVENTS_SHIP};
 use permguard_host_core::manifest::{Limits, TaskType};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -230,7 +232,7 @@ fn descriptor() -> Descriptor {
         retention: Retention::Evidence,
         subscription_required: true,
         ring: DATA_ATTEST,
-        task: Some(&permguard_host::tasks::contracts::DECISIONS_SHIP),
+        task: Some(&permguard_host::membership::contracts::DECISIONS_SHIP),
     }
 }
 
@@ -260,7 +262,7 @@ fn segment(records: &Path) -> PathBuf {
 }
 
 /// WP-5.1: a descriptor names lowercase names, versions from 1, registered domains, a known ring
-/// and the ring its task's provider signs with; registering a version again with another
+/// and a ring streams are signed with; registering a version again with another
 /// protected field is refused, while a new version, or a changed limit, registers.
 #[test]
 fn a_descriptor_is_validated_and_a_protected_change_is_a_new_version() {
@@ -284,8 +286,6 @@ fn a_descriptor_is_validated_and_a_protected_change_is_a_new_version() {
     refused(|d| d.max_record_bytes = 0);
     refused(|d| d.max_record_bytes = MAX_RECORD_BYTES + 1);
     refused(|d| d.ring = "audit.sign");
-    refused(|d| d.ring = CONTROL_ATTEST);
-    refused(|d| d.task = Some(&permguard_host::tasks::contracts::POLICY_MIRROR));
 
     let host = Host::new("descriptor");
     host.streams()
@@ -315,20 +315,14 @@ fn a_descriptor_is_validated_and_a_protected_change_is_a_new_version() {
 /// refused, whatever the Plane is called.
 #[test]
 fn a_plane_of_another_repository_names_its_streams_under_itself() {
-    use permguard_host::composition::RingId;
-    use permguard_host::tasks::contracts::{Contract, DECISIONS_SHIP, POLICY_MIRROR};
+    use permguard_host::tasks::contracts::Contract;
 
     static SHIP: Contract = Contract {
         task_type: TaskType::named("fixture.ship"),
-        ring: RingId::new("fixture.attest"),
         ..DECISIONS_SHIP
     };
     static ANOTHERS: Contract = Contract {
         task_type: TaskType::named("other.ship"),
-        ..SHIP
-    };
-    static UNDER_ANOTHER_RING: Contract = Contract {
-        ring: RingId::new("fixture.other"),
         ..SHIP
     };
     let own = || Descriptor {
@@ -373,7 +367,6 @@ fn a_plane_of_another_repository_names_its_streams_under_itself() {
     refused(|d| d.ring = DATA_ATTEST, DATA_ATTEST);
     refused(|d| d.ring = HOST_OPERATIONS, HOST_OPERATIONS);
     refused(|d| d.task = Some(&ANOTHERS), "other.ship");
-    refused(|d| d.task = Some(&UNDER_ANOTHER_RING), "fixture.ship");
     refused(|d| d.task = Some(&POLICY_MIRROR), "policy.mirror");
     // A Plane called as Permguard or as the Host names nothing of its own. The registry holds no
     // such `typ`, so it is put together here.
@@ -4559,8 +4552,8 @@ fn sec_024_a_batch_the_receiving_plane_does_not_hold_is_refused_and_kept_nowhere
         selector: permguard_core::authz::Selector::under(permguard_core::authz::Resource::host()),
         membership_id: MEMBERSHIP,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DECISIONS_SHIP,
-        version: permguard_host::tasks::contracts::DECISIONS_SHIP.version,
+        task_type: DECISIONS_SHIP.task_type,
+        version: permguard_host::membership::contracts::DECISIONS_SHIP.version,
         epoch: 1,
         resource: ledger(1).to_string(),
         member: host.identity.host_id(),
@@ -4616,8 +4609,8 @@ fn a_batch_over_the_tasks_signed_record_bound_is_refused() {
         selector: permguard_core::authz::Selector::under(permguard_core::authz::Resource::host()),
         membership_id: MEMBERSHIP,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DECISIONS_SHIP,
-        version: permguard_host::tasks::contracts::DECISIONS_SHIP.version,
+        task_type: DECISIONS_SHIP.task_type,
+        version: permguard_host::membership::contracts::DECISIONS_SHIP.version,
         epoch: 1,
         resource: ledger(1).to_string(),
         member: host.identity.host_id(),
@@ -4690,8 +4683,8 @@ fn the_handler_reports_a_fork_and_defers_a_store_failure() {
         selector: permguard_core::authz::Selector::under(permguard_core::authz::Resource::host()),
         membership_id: MEMBERSHIP,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DECISIONS_SHIP,
-        version: permguard_host::tasks::contracts::DECISIONS_SHIP.version,
+        task_type: DECISIONS_SHIP.task_type,
+        version: permguard_host::membership::contracts::DECISIONS_SHIP.version,
         epoch: 1,
         resource: ledger(1).to_string(),
         member: host.identity.host_id(),
@@ -5060,7 +5053,7 @@ static NO_STREAM: std::sync::LazyLock<permguard_core::authz::Selector> =
 fn subscribed(task_id: &str, required: bool, epoch: u64) -> Subscribed<'_> {
     Subscribed {
         membership_id: MEMBERSHIP,
-        task_type: TaskType::DECISIONS_SHIP,
+        task_type: DECISIONS_SHIP.task_type,
         task_id,
         required,
         epoch,
@@ -6162,8 +6155,10 @@ fn a_ship_task_at_its_floor_carries_a_batch_of_one_record_at_the_streams_bound()
     producer
         .append(&ledger(1), &"x".repeat(cap))
         .expect("a record at the stream's bound");
-    let floor = permguard_host::tasks::shipping::ship_floor(TaskType::DECISIONS_SHIP)
-        .expect("a ship task has a floor");
+    let floor = permguard_host::tasks::shipping::ship_floor(
+        permguard_host_core::rings::DATA_ATTEST,
+        permguard_core::config::DECISIONS_STREAM_MAX_RECORD_BYTES,
+    );
     assert!(
         floor <= permguard_host::tasks::MAX_BODY_BYTES as u64,
         "{floor}: a frame carries it"
@@ -9670,8 +9665,8 @@ fn sec_038_a_run_refused_ledger_not_held_is_dropped_and_one_refused_tenant_fence
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
         vec![
-            ((TaskType::DECISIONS_SHIP, 1), ingest()),
-            ((TaskType::EVENTS_SHIP, 1), ingest()),
+            ((DECISIONS_SHIP.task_type, 1), ingest()),
+            ((EVENTS_SHIP.task_type, 1), ingest()),
         ],
         host.identity.host_id(),
         Arc::clone(&host.attest),
@@ -9768,8 +9763,8 @@ fn a_host_ships_its_own_streams_to_itself_under_its_own_ring() {
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
         vec![
-            ((TaskType::DECISIONS_SHIP, 1), ingest()),
-            ((TaskType::EVENTS_SHIP, 1), ingest()),
+            ((DECISIONS_SHIP.task_type, 1), ingest()),
+            ((EVENTS_SHIP.task_type, 1), ingest()),
         ],
         host.identity.host_id(),
         Arc::clone(&host.attest),
@@ -9816,7 +9811,7 @@ fn subscribed_by<'a>(
 ) -> Subscribed<'a> {
     Subscribed {
         membership_id,
-        task_type: TaskType::DECISIONS_SHIP,
+        task_type: DECISIONS_SHIP.task_type,
         task_id: "decisions",
         required: true,
         epoch,
@@ -9969,8 +9964,8 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
         vec![
-            ((TaskType::DECISIONS_SHIP, 1), ingest()),
-            ((TaskType::EVENTS_SHIP, 1), ingest()),
+            ((DECISIONS_SHIP.task_type, 1), ingest()),
+            ((EVENTS_SHIP.task_type, 1), ingest()),
         ],
         host.identity.host_id(),
         Arc::clone(&host.attest),
@@ -10067,8 +10062,8 @@ fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
         vec![
-            ((TaskType::DECISIONS_SHIP, 1), ingest()),
-            ((TaskType::EVENTS_SHIP, 1), ingest()),
+            ((DECISIONS_SHIP.task_type, 1), ingest()),
+            ((EVENTS_SHIP.task_type, 1), ingest()),
         ],
         host.identity.host_id(),
         Arc::clone(&host.attest),
@@ -10182,8 +10177,8 @@ fn a_host_keeps_shipping_to_itself_across_key_rotations() {
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
         vec![
-            ((TaskType::DECISIONS_SHIP, 1), ingest()),
-            ((TaskType::EVENTS_SHIP, 1), ingest()),
+            ((DECISIONS_SHIP.task_type, 1), ingest()),
+            ((EVENTS_SHIP.task_type, 1), ingest()),
         ],
         host.identity.host_id(),
         Arc::clone(&host.attest),
@@ -12478,7 +12473,7 @@ fn a_local_task_newer_than_a_run_reads_it_from_what_is_left() {
             LocalShipping::new(
                 Arc::clone(producer) as Arc<dyn StreamShipping>,
                 vec![(
-                    (TaskType::DECISIONS_SHIP, 1),
+                    (DECISIONS_SHIP.task_type, 1),
                     Arc::new(super::ingest::Ingest {
                         receipt: None,
                         consumer: Arc::clone(&own),
@@ -12543,7 +12538,7 @@ fn a_local_task_newer_than_a_run_reads_it_from_what_is_left() {
         let lost = LocalShipping::new(
             Arc::clone(&producer) as Arc<dyn StreamShipping>,
             vec![(
-                (TaskType::DECISIONS_SHIP, 1),
+                (DECISIONS_SHIP.task_type, 1),
                 Arc::new(super::ingest::Ingest {
                     receipt: None,
                     consumer: Arc::new(consumer_on(&bare)),
@@ -12609,7 +12604,7 @@ fn a_run_is_started_past_its_beginning_by_the_local_task_alone() {
     let context = |membership_id, resource: String| permguard_host::tasks::handler::TaskContext {
         membership_id,
         task_id: "decisions".to_owned(),
-        task_type: TaskType::DECISIONS_SHIP,
+        task_type: DECISIONS_SHIP.task_type,
         version: 1,
         epoch: 1,
         resource,

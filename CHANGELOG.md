@@ -38,7 +38,10 @@ is cut.
   In `contracts/openapi/host.json` a task's `type` is a name with a pattern, before a closed list.
 - **For Rust callers, the tasks of a membership come from the Planes a server runs.**
   A Plane declares its side of a contract with `Declaration::task`, in place of `handles_task` and `uses_task`; a task of its own is named `<plane>.<verb>`, and any other is refused when the Plane registers.
-  `TaskType` is a name, `TaskType::POLICY_MIRROR` and its like for Permguard's own; `Task` says which role provides it; `permguard_host::tasks::contracts::Contracts` takes the place of `Capabilities`.
+  `TaskType` is a name; `Task` says which role provides it; `permguard_host::tasks::contracts::Contracts` takes the place of `Capabilities`.
+  What serves a task states its contract, `permguard_decisions::stream::DECISIONS_SHIP` and its like, and the memberships state Permguard's five in `permguard_host::membership::contracts`.
+  A Host built by hand is given the contracts it knows with `Host::builder().contracts(..)`, those of `permguard_host::membership::contracts::contracts()` for the memberships of Permguard; without them it registers no Plane that declares a task of Permguard.
+  A contract names no key set any more: a stream's descriptor says the ring its batches are signed under, so a descriptor is no longer refused for a ring its task's contract does not name.
   No signed record changes: those in force read, sign and verify as before.
 - **For Rust callers, a Plane declares the key sets it keeps.**
   `Declaration::keeps_ring` names a ring, `<plane>.<purpose>`, and the custody rule it is opened under; a ring a Plane only signs under is no longer opened.

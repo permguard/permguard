@@ -10,9 +10,9 @@
 #[path = "members.rs"]
 pub mod members;
 
+use permguard_host::membership::contracts::{DECISIONS_SHIP, POLICY_MIRROR, ZONE_SECRETS};
 use permguard_host::tasks::contracts::Contracts;
 use permguard_host::tasks::handler::{TaskContext, TaskHandler};
-use permguard_host_core::manifest::TaskType;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -425,7 +425,7 @@ pub async fn side_with(
     let members = permguard_host::membership::Store::open(
         &host.volume,
         permguard_host::membership::sides::testing::SPACE,
-        Arc::default(),
+        Arc::new(permguard_host::membership::contracts::testing::known()),
     )
     .expect("the memberships");
     // The keys the members registered here: filled once the coordinating space's registrations
@@ -441,16 +441,16 @@ pub async fn side_with(
     };
     let tasks = Arc::new(permguard_host::membership::task::Tasks {
         handlers: permguard_host::membership::task::TaskHandlers::default()
-            .register(TaskType::DECISIONS_SHIP, 1, ship)
+            .register(DECISIONS_SHIP.task_type, 1, ship)
             .and_then(|handlers| {
                 // A `policy.mirror` provider that echoes what a member's session carries
                 // (WP-7.2a).
-                handlers.register(TaskType::POLICY_MIRROR, 1, Arc::new(Echo))
+                handlers.register(POLICY_MIRROR.task_type, 1, Arc::new(Echo))
             })
             .and_then(|handlers| {
                 // The zone keys of its zones, under the roots its space mints per tenant (D-617).
                 handlers.register(
-                    TaskType::ZONE_SECRETS,
+                    ZONE_SECRETS.task_type,
                     permguard_host::membership::zone::VERSION,
                     Arc::new(permguard_host::membership::zone::ZoneSecrets {
                         coordinator: permguard_host::secrets::Coordinator::new(

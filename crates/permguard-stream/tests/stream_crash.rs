@@ -24,6 +24,7 @@
 mod support;
 
 use permguard_core::encoding::hex;
+use permguard_host::membership::contracts::DECISIONS_SHIP;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -261,7 +262,7 @@ fn shipping<'a>(
 ) -> permguard_host::composition::Subscribed<'a> {
     permguard_host::composition::Subscribed {
         membership_id,
-        task_type: permguard_host_core::manifest::TaskType::DECISIONS_SHIP,
+        task_type: DECISIONS_SHIP.task_type,
         task_id: "decisions",
         required: true,
         epoch,

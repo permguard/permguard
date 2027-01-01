@@ -295,6 +295,7 @@ mod tests {
 
     use super::*;
     use axum::Router;
+    use permguard_control_plane::handles::POLICY_MIRROR;
     use permguard_core::identifier::{HostId, LedgerId, ZoneId};
 
     /// The routes behind the boundary every served surface has (WP-2.4): every request here is
@@ -636,7 +637,7 @@ mod tests {
             ),
             membership_id: [0x42; 16],
             task_id: "mirror".to_owned(),
-            task_type: permguard_host_core::manifest::TaskType::POLICY_MIRROR,
+            task_type: POLICY_MIRROR.task_type,
             version: 1,
             epoch: 1,
             resource: "plane/control".to_owned(),
@@ -736,7 +737,7 @@ mod tests {
             ),
             membership_id: [0x42; 16],
             task_id: "mirror".to_owned(),
-            task_type: permguard_host_core::manifest::TaskType::POLICY_MIRROR,
+            task_type: POLICY_MIRROR.task_type,
             version: 1,
             epoch: 1,
             resource: format!("plane/control/tenant/platform/profile/native/zone/{zone_id}"),
@@ -879,7 +880,7 @@ mod tests {
             ),
             membership_id: [0x42; 16],
             task_id: "mirror".to_owned(),
-            task_type: permguard_host_core::manifest::TaskType::POLICY_MIRROR,
+            task_type: POLICY_MIRROR.task_type,
             version: 1,
             epoch: 1,
             resource,
@@ -1191,6 +1192,7 @@ mod tests {
         )
         .expect("a space");
         let presentation = Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts())
             .presenter(Arc::new(Golden {
                 presentation: hex("presentation"),
                 statement: hex("statement"),
@@ -1483,15 +1485,15 @@ mod tests {
     #[tokio::test]
     async fn test_a_commit_hints_the_watches_of_its_ledger() {
         use permguard_host::tasks::watch::WatchHint;
-        use permguard_host_core::manifest::TaskType;
 
         let hub = Arc::new(permguard_host::tasks::watch::Hub::default());
         let hints = permguard_host::composition::Host::builder()
+            .contracts(permguard_host::membership::contracts::contracts())
             .watch_hub(Arc::clone(&hub))
             .build()
             .register(
                 permguard_host::composition::Declaration::new("control").task(
-                    &permguard_host::tasks::contracts::POLICY_MIRROR,
+                    &permguard_host::membership::contracts::POLICY_MIRROR,
                     permguard_host::tasks::contracts::ContractRole::Provider,
                 ),
             )
@@ -1502,7 +1504,7 @@ mod tests {
             .ledger_ids(permguard_core::identifier::Tenant::Platform, &zone, &ledger)
             .expect("the ledger");
         let queue = hub.subscribe(
-            TaskType::POLICY_MIRROR,
+            POLICY_MIRROR.task_type,
             permguard_core::authz::Selector::parse("plane/control/*").expect("a selector"),
             permguard_core::authz::Resource::parse(&format!(
                 "plane/control/tenant/platform/profile/native/zone/{zone_id}"

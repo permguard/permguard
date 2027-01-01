@@ -3,6 +3,7 @@
 
 #![allow(clippy::expect_used)]
 
+use crate::membership::contracts::DECISIONS_SHIP;
 use crate::tasks::MAX_BODY_BYTES;
 use crate::tasks::contracts::{Capability, ContractRole};
 use crate::tasks::progress::{MAX_PROGRESS_RESOURCES, ProgressResource};
@@ -71,7 +72,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         coordinator: host(0x11),
         member: host(0x22),
         selector: Selector::parse("plane/data/*").expect("a selector"),
-        tasks: vec![task("decisions", TaskType::DECISIONS_SHIP, "plane/data/*")],
+        tasks: vec![task("decisions", DECISIONS_SHIP.task_type, "plane/data/*")],
         member_assurance: AssuranceProfile::Production,
         requested_at: 5,
         coordinator_address: Some("https://coordinator:7443".to_owned()),
@@ -92,7 +93,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         admits: Admits::parse("permguard://cluster.local/global/local-region/platform/data-plane/")
             .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
-        tasks: vec![task("decisions", TaskType::DECISIONS_SHIP, "plane/data/*")],
+        tasks: vec![task("decisions", DECISIONS_SHIP.task_type, "plane/data/*")],
         approval: Approval::Automatic,
         auto_approve_limit: Some(4),
         max_instances: None,
@@ -133,7 +134,7 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
             grant_id: *host(0x33).host_id.as_bytes(),
             status: Status::Pending,
             selector: Selector::parse("plane/data/*").expect("a selector"),
-            tasks: vec![task("decisions", TaskType::DECISIONS_SHIP, "plane/data/*")],
+            tasks: vec![task("decisions", DECISIONS_SHIP.task_type, "plane/data/*")],
         }],
         coordinator: host(0x11),
     };
@@ -507,7 +508,7 @@ fn a_watch_request_and_its_hints_round_trip() {
 #[test]
 fn capabilities_are_listed_in_order_and_each_once() {
     let capability = |version| Capability {
-        task_type: TaskType::DECISIONS_SHIP,
+        task_type: DECISIONS_SHIP.task_type,
         version,
         role: ContractRole::Provider,
     };
@@ -586,4 +587,40 @@ fn an_endpoint_is_reported_only_when_a_peer_can_dial_it() {
         telemetry: None,
     });
     MembershipRequest::decode(&forged.encode().expect("encodes")).expect_err("not an endpoint");
+}
+
+/// ISO-007: capabilities are signed in the order of their tasks, so Permguard's five keep the order
+/// the records in force have, and any other comes after them by its name.
+#[test]
+fn permguards_own_tasks_come_first_in_the_order_the_records_have() {
+    let ordered = [
+        "policy.mirror",
+        "decisions.ship",
+        "events.ship",
+        "events.import",
+        "zone.secrets",
+        "acme.audit",
+        "fixture.report",
+    ]
+    .map(|task| Capability {
+        task_type: TaskType::named(task),
+        version: 1,
+        role: ContractRole::Provider,
+    });
+    let mut listed = ordered;
+    listed.sort_unstable();
+    assert_ne!(listed, ordered, "by name they stand otherwise");
+    let value = |capabilities: &[Capability]| {
+        let Value::Array(values) = capabilities_value(capabilities).expect("encodes") else {
+            panic!("an array")
+        };
+        values
+    };
+    assert_eq!(
+        read_capabilities(value(&listed)).expect("reads back"),
+        ordered
+    );
+    let mut swapped = value(&listed);
+    swapped.swap(0, 1);
+    assert!(read_capabilities(swapped).is_err(), "out of order");
 }

@@ -16,7 +16,6 @@
 //! The plane never sees a key manager, the audit recorder, the secret store, a root or a key's
 //! bytes: only these (WP-3.3 for the zone keys).
 
-use permguard_host::tasks::contracts::{DECISIONS_SHIP, EVENTS_SHIP, POLICY_MIRROR};
 use std::sync::Arc;
 
 #[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
@@ -127,7 +126,7 @@ fn decision_spool(declaration: Declaration, config: &Config) -> Declaration {
 fn sync_contract(declaration: Declaration) -> Declaration {
     #[cfg(feature = "sync")]
     let declaration = declaration.task(
-        &POLICY_MIRROR,
+        &permguard_sync::POLICY_MIRROR,
         permguard_host::tasks::contracts::ContractRole::Consumer,
     );
     declaration
@@ -137,7 +136,7 @@ fn sync_contract(declaration: Declaration) -> Declaration {
 fn decision_contract(declaration: Declaration) -> Declaration {
     #[cfg(feature = "decision-evidence")]
     let declaration = declaration.task(
-        &DECISIONS_SHIP,
+        &permguard_decisions::stream::DECISIONS_SHIP,
         permguard_host::tasks::contracts::ContractRole::Provider,
     );
     declaration
@@ -147,7 +146,7 @@ fn decision_contract(declaration: Declaration) -> Declaration {
 fn event_contract(declaration: Declaration) -> Declaration {
     #[cfg(feature = "event-evidence")]
     let declaration = declaration.task(
-        &EVENTS_SHIP,
+        &permguard_events::stream::EVENTS_SHIP,
         permguard_host::tasks::contracts::ContractRole::Provider,
     );
     declaration
@@ -343,6 +342,7 @@ pub fn public_keys(context: &PlaneContext<'_>) -> Option<Arc<dyn PublicSet>> {
 #[cfg(test)]
 pub(crate) fn audit_for_tests(recorder: permguard_core::AuditRecorder) -> Audit {
     permguard_host::composition::Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .audit(recorder)
         .build()
         .register(Declaration::new(PLANE).audits::<DataPlaneAudit>())
@@ -464,6 +464,8 @@ mod tests {
 mod task_contract_tests {
     #![allow(clippy::expect_used)]
 
+    use permguard_decisions::stream::DECISIONS_SHIP;
+    use permguard_events::stream::EVENTS_SHIP;
     use permguard_host::tasks::contracts::ContractRole;
     use permguard_host_core::manifest::TaskType;
 
@@ -482,9 +484,12 @@ mod task_contract_tests {
         assert_eq!(
             contracts,
             vec![
-                (TaskType::POLICY_MIRROR, ContractRole::Consumer),
-                (TaskType::DECISIONS_SHIP, ContractRole::Provider),
-                (TaskType::EVENTS_SHIP, ContractRole::Provider),
+                (
+                    permguard_sync::POLICY_MIRROR.task_type,
+                    ContractRole::Consumer
+                ),
+                (DECISIONS_SHIP.task_type, ContractRole::Provider),
+                (EVENTS_SHIP.task_type, ContractRole::Provider),
             ]
         );
     }

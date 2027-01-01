@@ -41,6 +41,9 @@ pub trait StreamIngest: Send + Sync {
     /// task ships.
     fn shipped_by(&self) -> Option<(TaskType, u64)>;
 
+    /// The ring the stream's batches are signed under, by its kind.
+    fn ring(&self) -> &'static str;
+
     /// The handler of that task: each batch verified under what `keys` registered, and kept when
     /// `receipt`, the check of the Plane that keeps the stream, takes it.
     fn ingest(

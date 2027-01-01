@@ -8,6 +8,7 @@
 //! The members that may be absent are always present and `null` when they are: both transports
 //! render the same document, and the cross-transport vectors compare them byte for byte.
 
+use crate::membership::contracts::POLICY_MIRROR;
 use permguard_core::identifier::Uuid;
 use serde::{Deserialize, Serialize};
 
@@ -192,9 +193,7 @@ impl HostApi {
             // past its lease and its offline grace (BUG-0437).
             .chain(self.offline_tasks().into_iter().map(|offline| {
                 let membership = Uuid::from_bytes(offline.membership_id).to_string();
-                let what = if offline.task_type
-                    == permguard_host_core::manifest::TaskType::POLICY_MIRROR
-                {
+                let what = if offline.task_type == POLICY_MIRROR.task_type {
                     "what it mirrors is not served"
                 } else {
                     "it takes no remote action"

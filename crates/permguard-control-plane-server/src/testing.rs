@@ -135,6 +135,7 @@ impl permguard_core::KeyManager for EpochOne {
 pub fn head_signer_for_tests(keys: TestRing) -> Signer<HeadStatementV1> {
     let keys: TestRing = Arc::new(EpochOne(keys));
     permguard_host::composition::Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .ring(CONTROL_ATTEST, keys)
         .build()
         .register(
@@ -159,6 +160,7 @@ pub fn ring_for_tests() -> TestRing {
 pub fn export_signer_for_tests(keys: TestRing) -> Signer<LedgerExportV1> {
     let keys: TestRing = Arc::new(EpochOne(keys));
     permguard_host::composition::Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .ring(permguard_host::composition::HOST_OPERATIONS, keys)
         .build()
         .register(Declaration::new(crate::PLANE).signs::<LedgerExportV1>())
@@ -172,6 +174,7 @@ pub fn audit_for_tests(
     recorder: permguard_core::AuditRecorder,
 ) -> permguard_control_plane::handles::Audit {
     permguard_host::composition::Host::builder()
+        .contracts(permguard_host::membership::contracts::contracts())
         .audit(recorder)
         .build()
         .register(

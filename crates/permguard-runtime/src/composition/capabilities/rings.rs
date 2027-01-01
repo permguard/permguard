@@ -30,12 +30,21 @@ pub(in crate::composition) struct Rings {
 }
 
 impl Rings {
-    /// The ring `id` of the first Plane that keeps it: what a process running both sides of a task
-    /// signs and verifies the task's own bodies with, the ring its contract names.
-    pub(in crate::composition) fn kept(&self, id: RingId) -> Option<Arc<Ring>> {
+    /// The ring of the kind `id` of the first Plane that keeps one: what a process running both
+    /// sides of a stream verifies its batches with.
+    pub(in crate::composition) fn kept(&self, id: &str) -> Option<Arc<Ring>> {
         self.of_spaces
             .iter()
-            .find(|(_, ring, _)| *ring == id)
+            .find(|(_, ring, _)| ring.as_str() == id)
+            .map(|(_, _, ring)| Arc::clone(ring))
+    }
+
+    /// The ring the Plane of `space` keeps, the first it declared: what is copied from that Plane
+    /// in this process is verified under.
+    pub(in crate::composition) fn kept_by(&self, space: PlaneId) -> Option<Arc<Ring>> {
+        self.of_spaces
+            .iter()
+            .find(|(keeper, _, _)| *keeper == space)
             .map(|(_, _, ring)| Arc::clone(ring))
     }
 

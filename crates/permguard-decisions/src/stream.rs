@@ -11,7 +11,8 @@ use permguard_core::decisions::IncludeSection;
 use permguard_core::domains::{digest, protected};
 use permguard_core::encoding::hex;
 use permguard_host::composition::CarriedFrom;
-use permguard_host::tasks::contracts;
+use permguard_host::tasks::contracts::{Contract, MembershipKind};
+use permguard_host_core::manifest::{Role, TaskType};
 use permguard_host_core::rings::DATA_ATTEST;
 use permguard_stream::engine::open::PlaneStreams;
 use permguard_stream::engine::{
@@ -21,6 +22,15 @@ use serde_json::Value;
 
 /// The stream's name in the Data Plane's declaration.
 pub const STREAM: &str = "data/decisions";
+
+/// The task that ships the log to the Control Plane its Data Plane follows.
+pub static DECISIONS_SHIP: Contract = Contract {
+    task_type: TaskType::named("decisions.ship"),
+    version: 1,
+    provider: Role::Member,
+    kind: Some(MembershipKind::PERMGUARD),
+    messages: "7-contracts/3-contract-evidence-decisions.md: decision evidence batches",
+};
 
 /// The decision log's descriptor, version 1.
 pub fn descriptor() -> Descriptor {
@@ -38,7 +48,7 @@ pub fn descriptor() -> Descriptor {
         retention: Retention::Evidence,
         subscription_required: true,
         ring: DATA_ATTEST,
-        task: Some(&contracts::DECISIONS_SHIP),
+        task: Some(&DECISIONS_SHIP),
     }
 }
 
