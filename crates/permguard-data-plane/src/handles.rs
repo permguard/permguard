@@ -135,20 +135,14 @@ fn sync_contract(declaration: Declaration) -> Declaration {
 /// The provider side of `decisions.ship`, in a build that keeps the decision log.
 fn decision_contract(declaration: Declaration) -> Declaration {
     #[cfg(feature = "decision-evidence")]
-    let declaration = declaration.task(
-        &permguard_decisions::stream::DECISIONS_SHIP,
-        permguard_host::tasks::contracts::ContractRole::Provider,
-    );
+    let declaration = declaration.provides_task(permguard_decisions::stream::DECISIONS_SHIP_SIGNED);
     declaration
 }
 
 /// The provider side of `events.ship`, in a build that serves the temporal interface.
 fn event_contract(declaration: Declaration) -> Declaration {
     #[cfg(feature = "event-evidence")]
-    let declaration = declaration.task(
-        &permguard_events::stream::EVENTS_SHIP,
-        permguard_host::tasks::contracts::ContractRole::Provider,
-    );
+    let declaration = declaration.provides_task(permguard_events::stream::EVENTS_SHIP_SIGNED);
     declaration
 }
 

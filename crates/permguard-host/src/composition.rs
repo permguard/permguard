@@ -256,6 +256,8 @@ pub struct Declaration {
         &'static crate::tasks::contracts::Contract,
         crate::tasks::contracts::ContractRole,
     )>,
+    /// The tasks it provides, each with the ring it signs what it sends under.
+    provided: Vec<crate::tasks::contracts::SignedTask>,
     scope_schemas: Vec<String>,
     mutations: Vec<&'static str>,
     reads_holds: bool,
@@ -485,6 +487,25 @@ impl Declaration {
     ) -> Self {
         self.tasks.push((contract, side));
         self
+    }
+
+    /// Declares that this Plane provides `task`, what it sends signed under the task's ring: the
+    /// provider's side of its contract, as [`Self::task`] declares it, and the ring beside it
+    /// ([`Self::task_ring`]).
+    pub fn provides_task(mut self, task: crate::tasks::contracts::SignedTask) -> Self {
+        self.provided.push(task);
+        self.task(
+            task.contract,
+            crate::tasks::contracts::ContractRole::Provider,
+        )
+    }
+
+    /// The ring this Plane signs what it sends of `contract` under; `None` when it declared none.
+    pub fn task_ring(&self, contract: &crate::tasks::contracts::Contract) -> Option<RingId> {
+        self.provided
+            .iter()
+            .find(|task| task.contract == contract)
+            .map(|task| task.ring)
     }
 
     /// The task contracts this declaration brings, each with the side the Plane takes.

@@ -9,9 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use permguard_core::identifier::HostId;
 use permguard_host::api::members::{MembershipsApi, SpaceSide};
-use permguard_host::composition::{
-    Backend, HostBuilder, HostState, MemberKeys, RingId, SpaceMembers,
-};
+use permguard_host::composition::{Backend, HostBuilder, HostState, MemberKeys, SpaceMembers};
 use permguard_host::keys::ring::Ring;
 use permguard_host::membership::Side;
 use permguard_host::membership::task::LiveSessions;
@@ -161,7 +159,8 @@ impl Handing {
 /// The one Control Plane of this Host, as a Data Plane beside it follows it: through a local task,
 /// beside those of its memberships (WP-7.7), with no configured URL.
 struct Beside {
-    /// What the copies verify under: the Control Plane's own `control.attest`, the pinned set.
+    /// What the copies verify under: the Control Plane's own set, the ring its task declares
+    /// (`control.attest`), the pinned set.
     attest: Arc<Ring>,
     /// The slot its Plane fills with what serves the task.
     task: Arc<Deferred>,
@@ -184,11 +183,15 @@ fn beside(
     }
     let Some(attest) = sides
         .coordinating()
-        // The first its Plane declared.
         .find_map(|side| {
-            let kept =
-                |(keeper, _, _): &&(PlaneId, RingId, Arc<Ring>)| *keeper == side.space.plane_id();
-            host.rings.iter().find(kept)
+            let space = side.space.plane_id();
+            let signed_under = host
+                .plane_of(&space)?
+                .declaration
+                .task_ring(served_locally)?;
+            host.rings
+                .iter()
+                .find(|(keeper, ring, _)| *keeper == space && *ring == signed_under)
         })
         .map(|(_, _, ring)| Arc::clone(ring))
     else {
@@ -212,27 +215,37 @@ mod tests {
 
     use permguard_core::config::SETTING_MIRRORS_ENABLED;
     use permguard_core::planes::settings::{CONTROL_CREDENTIAL, DATA_CREDENTIAL};
-    use permguard_host::composition::{CONTROL_ATTEST, Declaration, Registration, RingCustody};
+    use permguard_host::composition::{
+        CONTROL_ATTEST, Declaration, Registration, RingCustody, RingId,
+    };
+    use permguard_host::keys::ring::statement_of;
     use permguard_host::membership::contracts::POLICY_MIRROR;
     use permguard_host::tasks::contracts::ContractRole;
     use permguard_host::tasks::local::LOCAL_TASK;
 
     use permguard_core::PlaneContext;
+    use permguard_core::keys::KeyManager;
     use permguard_host::api::HostApi;
     use permguard_host::api::members::MembershipsApi;
     use permguard_host::composition::DrivenParts;
     use permguard_host::membership::registrations::RegistrationSlot;
 
     use super::super::super::testing::TestHost;
+    use permguard_host_core::statement::keys_digest;
 
     fn control() -> Declaration {
-        Declaration::new("control")
+        coordinating(Declaration::new("control"))
+    }
+
+    /// `declaration` with what a Control Plane that serves its mirrors declares.
+    fn coordinating(declaration: Declaration) -> Declaration {
+        declaration
             .keeps_ring(CONTROL_ATTEST, RingCustody::Default)
             .receives_runs()
             .fences_tenants()
             .learns_revoked_hosts()
             .coordinates_registrations()
-            .task(&POLICY_MIRROR, ContractRole::Provider)
+            .provides_task(POLICY_MIRROR.signed_under(CONTROL_ATTEST))
     }
 
     fn data() -> Declaration {
@@ -306,6 +319,93 @@ mod tests {
             .collect();
         assert_eq!(mirrors, [true, false]);
     }
+
+    /// The copies of the Control Plane beside it verify under the ring its task declares, whatever
+    /// other ring that Plane keeps and in whatever order.
+    #[tokio::test]
+    async fn the_local_mirror_verifies_with_the_ring_its_task_declares() {
+        let host = TestHost::new("composed-mirror-ring");
+        host.administered();
+        host.signing();
+        let first = RingId::new("control.anchors");
+        let control = move || {
+            coordinating(Declaration::new("control").keeps_ring(first, RingCustody::Default))
+        };
+        let composition = host
+            .composition()
+            .with_keys_factory(permguard_offline::factories::key_manager_for)
+            .with_declared_settings(CONTROL_CREDENTIAL.settings())
+            .with_declared_settings(DATA_CREDENTIAL.settings())
+            .with_declared_settings([SETTING_MIRRORS_ENABLED])
+            .with_plane_declaration(move |_| Some(("control", true, control())))
+            .with_plane_declaration(|_| Some(("data", true, data())));
+        let (cert, key) = host.credential("control-plane/default");
+        let config = host
+            .config(
+                &composition,
+                &[
+                    (CONTROL_CREDENTIAL.cert, cert.as_str()),
+                    (CONTROL_CREDENTIAL.key, key.as_str()),
+                ],
+            )
+            .with_plane_instances(
+                "data",
+                vec![host.data_plane(
+                    &composition,
+                    "mirroring",
+                    &[(SETTING_MIRRORS_ENABLED, "true")],
+                )],
+            );
+        let (storage, identified) = host.identified_with(&composition, &config);
+        let declared = [control(), data()];
+        let capabilities = composition
+            .open_capabilities(&declared, &storage, &identified)
+            .expect("the capabilities");
+        // Their first keys, as the maintenance of the Host gives them.
+        for (_, _, ring) in &capabilities.rings.of_spaces {
+            ring.maintain().expect("its keys");
+        }
+        let prepared = composition
+            .prepare(
+                &host.file(),
+                &declared,
+                &storage,
+                &identified,
+                &capabilities,
+            )
+            .await
+            .expect("the Host");
+        let registered = composition
+            .register_planes(&storage, &identified, &capabilities, prepared)
+            .await
+            .expect("the Planes");
+
+        let server = &registered.prepared.context.server;
+        let mirroring = server.plane_instances("data")[0].key;
+        let handles = server
+            .plane_handles::<Registration>(mirroring)
+            .expect("its handles");
+        let tasks = handles.member_tasks().expect("its tasks");
+        let listed = tasks.tasks();
+        let local = listed
+            .iter()
+            .find(|task| task.task_id == LOCAL_TASK)
+            .expect("the local task");
+        let session = tasks.open(local).await.expect("its session");
+        let verified_under = session.ring().expect("its ring").key_set_digest;
+        let digest = |named: RingId| {
+            let rings = &capabilities.rings.of_spaces;
+            let (_, _, ring) = rings
+                .iter()
+                .find(|(_, ring, _)| *ring == named)
+                .expect("the ring");
+            let statement = statement_of(ring).expect("its statement");
+            keys_digest(&statement).expect("its digest")
+        };
+        assert_ne!(digest(first), digest(CONTROL_ATTEST));
+        assert_eq!(verified_under, digest(CONTROL_ATTEST));
+    }
+
     /// SEC-018: no Plane reaches what a part hands the services of the Host, through which it would
     /// change a membership, or the space of another Plane, with no authorization.
     #[tokio::test]

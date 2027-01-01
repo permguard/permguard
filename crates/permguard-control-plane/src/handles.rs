@@ -157,10 +157,10 @@ pub fn declaration(config: &permguard_core::Config) -> Declaration {
         .storage(STORAGE)
         .holds_tenants(TenantsHeld::WithZones)
         // In the order its discovery document names them.
-        .task(&POLICY_MIRROR, ContractRole::Provider)
+        .provides_task(POLICY_MIRROR.signed_under(CONTROL_ATTEST))
         .task(&DECISIONS_SHIP, ContractRole::Consumer)
         .task(&EVENTS_SHIP, ContractRole::Consumer)
-        .task(&EVENTS_IMPORT, ContractRole::Provider)
+        .provides_task(EVENTS_IMPORT.signed_under(CONTROL_ATTEST))
 }
 
 pub fn registration(context: &PlaneContext<'_>) -> Option<Arc<Registration>> {
