@@ -13,15 +13,21 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use permguard_core::identifier::HostId;
+use permguard_core::planes::discovery::{PlaneDescriptor, PlaneName};
+use permguard_core::planes::settings::{
+    PlaneSettingKeys, SETTING_RUNTIME_PLANES, plane_settings, platform_plane_settings,
+    runtime_settings,
+};
 use permguard_core::{Config, ConfigFile, Layers};
 use permguard_host::keys::custody::Custodian;
 use permguard_host_core::storage::volume::Volume;
 
 /// The configuration `serve` reads from `file` and the environment, validated as an offline
 /// command needs it: no listen address is required, as nothing is bound (BUG-0085). Of the Planes'
-/// sections only each Plane's credential is read, the space's own credential an offline command
-/// reads: the Authority Plane's namespace at `authority bootstrap`, a key the custody holds;
-/// the rest is left unread. With no `file` it is the environment over the defaults, the
+/// sections two things are read: each Plane's credential, the space's own credential an offline
+/// command reads, as the Authority Plane's namespace at `authority bootstrap`, a key the custody
+/// holds; and what says which Planes the server serves, `runtime.planes` and whether a Plane that
+/// is dormant without a listener has one. The rest is left unread. With no `file` it is the environment over the defaults, the
 /// `development` custody's plaintext files included.
 pub fn config(version: &'static str, file: Option<&Path>) -> Result<Config> {
     let settings = match file {
@@ -30,7 +36,7 @@ pub fn config(version: &'static str, file: Option<&Path>) -> Result<Config> {
                 .with_context(|| format!("reading the configuration file {}", path.display()))?;
             let mut settings = file.settings();
             settings.extend(
-                credentials(&file).with_context(|| {
+                of_the_planes(&file).with_context(|| {
                     format!("reading the configuration file {}", path.display())
                 })?,
             );
@@ -40,7 +46,7 @@ pub fn config(version: &'static str, file: Option<&Path>) -> Result<Config> {
     };
     let config = Config::from_layers(
         crate::factories::build_settings(version),
-        credential_settings(),
+        plane_settings_read(),
         Layers::new()
             .with_file(settings)
             .with_environment(std::env::vars()),
@@ -48,39 +54,74 @@ pub fn config(version: &'static str, file: Option<&Path>) -> Result<Config> {
     config
         .validate_offline()
         .context("checking the configuration")?;
-    Ok(config)
+    Ok(config.with_planes(
+        PLANES
+            .into_iter()
+            .map(|(_, plane, keys)| PlaneDescriptor::new(plane, keys.addresses())),
+    ))
 }
 
-/// Each Plane's section in a configuration file, and the keys of its settings.
-const PLANES: [(&str, permguard_core::planes::settings::PlaneSettingKeys); 6] = {
-    use permguard_core::planes::settings::PlaneSettingKeys;
-    [
-        ("platformPlane", PlaneSettingKeys::PLATFORM),
-        ("authorityPlane", PlaneSettingKeys::AUTHORITY),
-        ("auditPlane", PlaneSettingKeys::AUDIT),
-        ("inventoryPlane", PlaneSettingKeys::INVENTORY),
-        ("controlPlane", PlaneSettingKeys::CONTROL),
-        ("dataPlane", PlaneSettingKeys::DATA),
-    ]
-};
+/// Each Plane's section in a configuration file, the Plane, and the keys of its settings.
+const PLANES: [(&str, PlaneName, PlaneSettingKeys); 6] = [
+    (
+        "platformPlane",
+        PlaneName::PLATFORM,
+        PlaneSettingKeys::PLATFORM,
+    ),
+    (
+        "authorityPlane",
+        PlaneName::AUTHORITY,
+        PlaneSettingKeys::AUTHORITY,
+    ),
+    ("auditPlane", PlaneName::AUDIT, PlaneSettingKeys::AUDIT),
+    (
+        "inventoryPlane",
+        PlaneName::INVENTORY,
+        PlaneSettingKeys::INVENTORY,
+    ),
+    (
+        "controlPlane",
+        PlaneName::CONTROL,
+        PlaneSettingKeys::CONTROL,
+    ),
+    ("dataPlane", PlaneName::DATA, PlaneSettingKeys::DATA),
+];
 
-/// The settings of every Plane's credential, which an offline command reads from the server's
-/// configuration (`req1-iam-community.md` Run a Plane with its credential).
-fn credential_settings() -> Vec<&'static str> {
+/// The Planes that are dormant without a listener of their own, though `runtime.planes` selects
+/// them.
+const DORMANT_WITHOUT_A_LISTENER: [PlaneSettingKeys; 3] = [
+    PlaneSettingKeys::AUTHORITY,
+    PlaneSettingKeys::AUDIT,
+    PlaneSettingKeys::INVENTORY,
+];
+
+/// The settings of the Planes an offline command reads from the server's configuration: every
+/// Plane's credential (`req1-iam-community.md` Run a Plane with its credential), and what says
+/// which Planes it serves.
+fn plane_settings_read() -> Vec<&'static str> {
+    let listeners = DORMANT_WITHOUT_A_LISTENER.into_iter().flat_map(|plane| {
+        [plane.http(), plane.grpc()]
+            .into_iter()
+            .flat_map(|endpoint| [endpoint.enabled, endpoint.addr])
+    });
     PLANES
         .into_iter()
-        .flat_map(|(_, plane)| plane.credential().settings())
+        .flat_map(|(_, _, plane)| plane.credential().settings())
+        .chain(listeners)
+        .chain([SETTING_RUNTIME_PLANES])
         .collect()
 }
 
-/// What each Plane's section of `file` states of its credential, read as the server reads the
-/// section, and nothing else of it.
-fn credentials(file: &ConfigFile) -> Result<Vec<(String, String)>> {
-    use permguard_core::planes::settings::{plane_settings, platform_plane_settings};
-
-    let wanted = credential_settings();
-    let mut settings = Vec::new();
-    for (name, keys) in PLANES {
+/// What the `runtime` section of `file` and each Plane's state of [`plane_settings_read`], read as
+/// the server reads the sections, and nothing else of them.
+fn of_the_planes(file: &ConfigFile) -> Result<Vec<(String, String)>> {
+    let wanted = plane_settings_read();
+    let mut settings = match file.section("runtime") {
+        Some(section) => runtime_settings(section).context("reading the `runtime` section")?,
+        None => Vec::new(),
+    };
+    settings.retain(|(key, _)| wanted.contains(&key.as_str()));
+    for (name, _, keys) in PLANES {
         let Some(section) = file.section(name) else {
             continue;
         };
@@ -331,7 +372,6 @@ mod tests {
     #[test]
     fn an_offline_command_reads_each_planes_credential_from_the_file() {
         use permguard_core::credential::Credential;
-        use permguard_core::planes::settings::PlaneSettingKeys;
 
         let dir =
             std::env::temp_dir().join(format!("pg-offline-credential-{}", std::process::id()));
@@ -342,7 +382,7 @@ mod tests {
             "working_dir: /var/lib/permguard/volume\n\
              authorityPlane:\n  \
                credential: { cert: /a/authority-plane.crt, key: /a/authority-plane.key }\n  \
-               public: { http: { addr: 0.0.0.0:8443 } }\n",
+               public: { http: { addr: 0.0.0.0:8443, tls: { cert: /a/l.crt, key: /a/l.key } } }\n",
         )
         .expect("the file");
         let config = super::config("test", Some(&file)).expect("the configuration");
@@ -357,7 +397,56 @@ mod tests {
             }
             other => panic!("the Authority Plane's credential is not read: {other:?}"),
         }
-        assert_eq!(config.setting("PERMGUARD_AUTHORITY_HTTP_ADDR"), None);
+        let unread = PlaneSettingKeys::AUTHORITY.http().tls.cert;
+        assert_eq!(config.setting(unread), None);
+    }
+
+    /// An offline command knows which Planes the server serves as the server does: those
+    /// `runtime.planes` names, and, of those that are dormant without a listener, each that has
+    /// one, over either transport. What the file leaves out is left out here too.
+    #[test]
+    fn an_offline_command_reads_which_planes_the_server_serves() {
+        use permguard_core::planes::discovery::{plane_enabled, plane_http_base};
+
+        let read = |case: &str, text: &str| {
+            let file = std::env::temp_dir().join(format!(
+                "pg-offline-planes-{case}-{}.yml",
+                std::process::id()
+            ));
+            std::fs::write(&file, text).expect("the file");
+            let config = super::config("test", Some(&file)).expect("the configuration");
+            std::fs::remove_file(&file).ok();
+            config
+        };
+        let stated = read(
+            "stated",
+            "runtime: { planes: [control, audit], optional_planes: [audit] }\n\
+             auditPlane: { public: { http: { addr: 127.0.0.1:9443 } } }\n\
+             inventoryPlane: { public: { grpc: { addr: 127.0.0.1:9543 } } }\n\
+             controlPlane: { public: { http: { addr: 127.0.0.1:6443 } } }\n",
+        );
+        assert_eq!(
+            stated.setting(SETTING_RUNTIME_PLANES),
+            Some("control,audit")
+        );
+        assert!(plane_enabled(&stated, "audit") && !plane_enabled(&stated, "inventory"));
+        assert!(plane_http_base(&stated, PlaneName::AUDIT).is_some());
+        assert_eq!(
+            stated.setting(PlaneSettingKeys::INVENTORY.grpc().addr),
+            Some("127.0.0.1:9543")
+        );
+        for unread in [
+            PlaneSettingKeys::CONTROL.http().addr,
+            permguard_core::planes::settings::SETTING_RUNTIME_OPTIONAL_PLANES,
+        ] {
+            assert_eq!(stated.setting(unread), None, "{unread}");
+        }
+        let off = read(
+            "off",
+            "authorityPlane: { public: { http: { enabled: \"false\", addr: 127.0.0.1:8443 } } }\n",
+        );
+        assert_eq!(off.setting(SETTING_RUNTIME_PLANES), None);
+        assert_eq!(plane_http_base(&off, PlaneName::AUTHORITY), None);
     }
 
     use permguard_core::config::{
