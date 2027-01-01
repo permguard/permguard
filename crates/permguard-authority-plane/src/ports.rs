@@ -28,9 +28,9 @@
 //!
 //! A backend never decides: every change goes through the Authority Plane's checks first, tenant
 //! containment, the owner, the ceiling, the sources admitted and the lockout among them, and
-//! `/token` reads the backends inside the transaction that takes the tokens' revision row. A
-//! backend whose state changes elsewhere needs a change feed that raises the revision and revokes
-//! the tokens a change narrows, which Community does not offer.
+//! `/token` reads the backends inside its transaction, in the turn of an issue
+//! ([`crate::issuing`]). A backend whose state changes elsewhere needs a change feed that raises
+//! the revision and revokes the tokens a change narrows, which Community does not offer.
 
 use std::sync::Arc;
 

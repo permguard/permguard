@@ -1587,8 +1587,8 @@ impl Authority {
 
     /// Runs one change as `principal` through the transaction: once per `(principal, request
     /// id)` inside the window. `rebuild` answers an operation recovery committed without its
-    /// answer, from the state. The change takes the tokens' revision row exclusively: it waits
-    /// for every token being issued, and none is issued beside it.
+    /// answer, from the state. The change is made in its turn ([`crate::issuing`]): it waits for
+    /// every token being issued, and none is issued beside it.
     #[allow(clippy::too_many_arguments)]
     fn transact<T, R>(
         &self,

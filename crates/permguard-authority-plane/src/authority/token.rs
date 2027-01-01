@@ -14,7 +14,7 @@
 //! | 9    | the tenant held by the directory, every element admitted by `PermissionPolicy` and inside the tenant; `permguard_identity_source` names the source, the method and the subject |
 //!
 //! No token is issued to a Host revoked, or for a key denied, whatever certificate or proof
-//! carries it (Revocation). Every read runs under the tokens' revision row in share mode, so the
+//! carries it (Revocation). Every read runs in the turn of an issue ([`crate::issuing`]), so the
 //! token is issued under the state a change committed, or before it and then revoked by it.
 
 use std::collections::{BTreeMap, BTreeSet};

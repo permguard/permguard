@@ -133,8 +133,8 @@ pub struct Revised {
 /// One table of the Authority Plane's state.
 ///
 /// A read answers what a committed change left. On PostgreSQL a call inside a unit of work of
-/// its thread is part of it: the token's transaction reads the table it holds the revision row
-/// for, and a change writes in the operation's.
+/// its thread is part of it: a token reads in its own transaction, and a change writes in the
+/// operation's, each in its turn ([`crate::issuing`]).
 pub trait Table<T: Item>: Send + Sync + std::fmt::Debug {
     /// The table's revision: zero before its first change.
     fn revision(&self) -> Result<u64, StateError>;

@@ -20,7 +20,7 @@
 //! | A `kid` not yet held | one fetch of the source's JWKS, at most once a minute a source (`Authority::want_jwks`) |
 //! | A create or an update | one fetch of an `oidc` source's JWKS after the commit when it holds none, within [`FETCH_TIMEOUT`], answered with what it read or why it read nothing, never failing the change ([`answer_jwks`]) |
 //! | Credentials | none sent to a destination: no client certificate, no token, no cookie; the proxy's `Proxy-Authorization` on `CONNECT` alone |
-//! | Lock        | the network fetch never runs under the tokens' revision row: storing what it read is a change of the sources (`Authority::keep_fetched`) |
+//! | Lock        | the network fetch never runs in the turn of a change ([`crate::issuing`]): storing what it read is a change of the sources (`Authority::keep_fetched`) |
 //! | Failure     | touches its own source only: its last good material serves until `bundle.max_age`, the CRL's `nextUpdate` or `jwks.max_age`; the source keeps it, `fetch_failed` of that address, once for each reason, and [`FETCH_FAILURES`] counts it by material (SEC-072, `Authority::keep_failed`); the reason names the address and what failed by its kind, never the egress proxy, an address a name resolved to or an internal error, which the warning `authority.fetch_failed` alone carries ([`Refused`]) |
 //! | One CA, one source | a bundle whose roots another source holds, or of whose chain another tenant's holds a CA, is a failing fetch: the bundle held serves, and the source keeps why (`Authority::keep_fetched`) |
 //!

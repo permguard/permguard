@@ -4,7 +4,7 @@
 //! The one check of the identities (`req1-iam-community.md` Manage identities and permissions, One
 //! check): what `create`, `update`, `suspend`, `resume`, `delete`, `attach`, `detach`, `apply`,
 //! `--prune` and `bootstrap` call, on the identities as committed before the change and as they
-//! stand after it, inside the transaction that takes the tokens' revision row. The giver's own
+//! stand after it, in the turn of the change ([`crate::issuing`]). The giver's own
 //! identity as it stood before the change alone decides Owner and Ceiling; every invariant is
 //! judged on the state after it.
 //!

@@ -9,7 +9,7 @@
 //! | Rule                         | Here                                                                 |
 //! | ---------------------------- | -------------------------------------------------------------------- |
 //! | the succession row           | [`plan`]: the first record read names the active Planes; a later one naming another records one row, from the active Plane the state holds to the one named, its T, however many successions it declares; a `history` that does not name the active one held records nothing, and no write token toward that kind is issued until a record declares a succession ([`check`]) |
-//! | written                      | under the tokens' revision row taken exclusively, a security mutation, by the first replica that reads the document (`Authority::follow_platform`) |
+//! | written                      | in the turn of a change ([`crate::issuing`]), a security mutation, by the first replica that reads the document (`Authority::follow_platform`) |
 //! | the barrier                  | [`check`]: no write token toward the old Plane from T; none toward the new one before T + a workload token's life + its clock tolerance + `time.max_clock_skew`; read tokens toward a Plane in `history` stay |
 //! | after a restore              | no token toward either until the document is read again by this process and recorded ([`Held::Read`]) |
 //!

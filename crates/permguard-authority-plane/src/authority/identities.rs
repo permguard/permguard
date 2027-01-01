@@ -12,7 +12,7 @@
 //! | -------------------- | -------------------------------------------------------------------- |
 //! | One way to create    | [`Authority::create_identity`]: its input by the kind of its source  |
 //! | No credential        | an identity's answer is the identity alone: Permguard keeps no secret |
-//! | One check            | [`check::check`], at commit, under the tokens' revision row          |
+//! | One check            | [`check::check`], at commit, in the turn of the change               |
 //! | Revision             | the tenant's, against `expected_revision`; the identities' rises too |
 //! | `apply` and revision | the file's revision, its tenant's at export                          |
 //! | Revocation           | every token whose identifier's longest match the change moves        |
@@ -415,7 +415,7 @@ fn assignments_of(
     Ok(assignments)
 }
 
-/// What one change writes, decided under the tokens' revision row.
+/// What one change writes, decided in its turn.
 struct Plan {
     /// The identities after it.
     after: Vec<Identity>,

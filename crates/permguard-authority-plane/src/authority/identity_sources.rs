@@ -861,7 +861,7 @@ impl Authority {
     }
 
     /// One source's change, decided by `next` on the source as it stands when the change applies,
-    /// under the tokens' revision row. `stated` is the type the body states, for a create or an
+    /// in its turn. `stated` is the type the body states, for a create or an
     /// update, which it is admitted on; any other change is admitted on the type of the source
     /// held, and one beyond the caller's reach is answered as one that does not exist.
     #[allow(clippy::too_many_arguments)]
