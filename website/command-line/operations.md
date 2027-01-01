@@ -224,7 +224,7 @@ Most subcommands reach the Host's Operations API at `--host-endpoint`; the ones 
 | `host identity show` `verify` `rotate` | Operations API | `--host`  | the Host identity and its key                                      |
 | `host identity provision` `reset`      | volume         |           | provisioning and emergency reset                                   |
 | `host grants bootstrap`                | volume         |           | the Host's one recovery principal                                  |
-| `host members`                         | Operations API | `--space` | grants, and the memberships' approval and lifecycle                |
+| `host members`                         | Operations API | either    | grants, and the memberships' approval and lifecycle                |
 | `host members control`                 | Operations API | `--host`  | the Control Plane a member follows, replaced or released           |
 | `host keys`                            | Operations API | either    | key rings, rotation, revocation and the verification bundle        |
 | `host audit`                           | Operations API | `--space` | audit trails, signed checkpoints and exports                       |
