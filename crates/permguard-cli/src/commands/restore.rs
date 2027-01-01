@@ -1636,6 +1636,8 @@ fn plan_shared(
 
     reason_checked(&reason)?;
     let backend = SharedBackend::connect(server_config, trace)?;
+    // Before the fence: taking it raises the lease's generation, whatever the plan then meets.
+    backend.serves_every_space()?;
     no_clone_under_way(backend.shared.restore.as_ref())?;
     // The fence first: the identity's open below records a start.
     let holder = restore_holder()?;
@@ -1688,7 +1690,6 @@ fn planned_shared(
             ))
         })?;
     shared_scan(&backend, trace)?;
-    backend.serves_every_space()?;
     shared_key_bound(&backend, trace)?;
     // The barrier the snapshot was taken in, held by no instance of the restored Host: lowered
     // before the plan is recorded, which it would refuse.

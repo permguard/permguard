@@ -349,6 +349,8 @@ pub fn reconcile_shared(
     trace: &Trace,
 ) -> Result<(), Failure> {
     let backend = super::shared::SharedBackend::connect(server_config, trace)?;
+    // Before the fence, whose taking raises the lease's generation.
+    backend.serves_every_space()?;
     let holder = format!("reconcile/{}", Uuid::from_bytes(rand16()?));
     let fence = permguard_host_postgres_s3::restore::Fence::take(
         &backend.connected,
@@ -402,7 +404,6 @@ fn reconciled_shared(
     let Some(marker) = awaited(marker_store.as_ref(), globals, trace)? else {
         return Ok(None);
     };
-    backend.serves_every_space()?;
     let host = backend.open()?;
     // Reconcile is not an incarnation of the Host: the start its open recorded is put back.
     host.put_back_start()?;

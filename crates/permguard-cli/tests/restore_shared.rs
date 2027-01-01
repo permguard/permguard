@@ -405,6 +405,21 @@ impl Snapshot {
             .expect("taken");
     }
 
+    /// The generation of the Host's lease, raised by each holder that takes it.
+    fn lease_generation(&self) -> Option<i64> {
+        self.schema
+            .database
+            .write(|unit| {
+                Ok(unit
+                    .query_opt(
+                        "SELECT generation FROM permguard_leases WHERE name = $1",
+                        &[&permguard_host_postgres::host_state::HOST_LEASE],
+                    )?
+                    .map(|row| row.get(0)))
+            })
+            .expect("read")
+    }
+
     /// Whether an instance takes the Host's lease now.
     fn lease_free(&self) -> bool {
         let taken = permguard_postgres::lease::acquire(
@@ -621,7 +636,8 @@ fn sec_042_restore_reconcile_runs_on_postgresql_and_s3_under_the_hosts_lease() {
 
 /// A restore and a reconcile cover every space of the Host: with a configuration that leaves out
 /// the Plane of one the database keeps, neither opens its stores, so both are refused as usage,
-/// naming the space and the setting, before anything is written and with the lease given back.
+/// naming the space and the setting, before anything is written and with the lease never taken: its
+/// generation, which fences who held it before, is as it was.
 #[test]
 fn a_restore_is_refused_a_space_of_a_plane_not_served_on_postgresql_and_s3() {
     let test = "a_restore_is_refused_a_space_of_a_plane_not_served_on_postgresql_and_s3";
@@ -635,28 +651,36 @@ fn a_restore_is_refused_a_space_of_a_plane_not_served_on_postgresql_and_s3() {
         "planes: [control]",
     );
     assert_ne!(full, control_alone);
-    let refused = |output: &Output| {
-        let said = stderr(output);
+    let refused = |args: &[&str]| {
+        let generation = snapshot.lease_generation();
+        let output = snapshot.run(args);
+        let said = stderr(&output);
         assert_eq!(output.status.code(), Some(64), "{said}");
         assert!(
             said.contains(AUTHORITY) && said.contains("`authority` in `runtime.planes`"),
             "{said}"
         );
-        assert!(snapshot.lease_free(), "the lease is given back");
+        assert_eq!(snapshot.lease_generation(), generation, "{args:?}");
+        assert!(snapshot.lease_free(), "the lease is free");
     };
     let plan = snapshot.dir.join("restore.plan");
 
     std::fs::write(&snapshot.config, &control_alone).expect("the configuration writes");
-    refused(&snapshot.plan("dr", &plan));
+    let path = plan.to_str().expect("utf-8");
+    refused(&[
+        "restore", "plan", "--mode", "dr", "--reason", "a drill", "--out", path,
+    ]);
     assert!(!plan.exists(), "nothing is planned");
     assert_eq!(snapshot.marker(), None);
 
     std::fs::write(&snapshot.config, &full).expect("the configuration writes");
     json(&snapshot.plan("dr", &plan));
     std::fs::write(&snapshot.config, &control_alone).expect("the configuration writes");
+    let generation = snapshot.lease_generation();
     let run = snapshot.restore("dr", &plan);
     assert_eq!(run.status.code(), Some(64), "{}", stderr(&run));
     assert!(stderr(&run).contains(AUTHORITY), "{}", stderr(&run));
+    assert_eq!(snapshot.lease_generation(), generation, "the plan's fence");
     assert_eq!(snapshot.marker(), None, "nothing is restored");
 
     std::fs::write(&snapshot.config, &full).expect("the configuration writes");
@@ -664,14 +688,14 @@ fn a_restore_is_refused_a_space_of_a_plane_not_served_on_postgresql_and_s3() {
     let marker = snapshot.marker().expect("recorded");
     std::fs::write(&snapshot.config, &control_alone).expect("the configuration writes");
     let started = snapshot.last_start();
-    refused(&snapshot.run(&[
+    refused(&[
         "restore",
         "reconcile",
         "--accept-risk",
         "no Audit Plane in this test",
         "--operator",
         "mario",
-    ]));
+    ]);
     assert_eq!(snapshot.marker(), Some(marker), "nothing is settled");
     assert_eq!(snapshot.last_start(), started);
     assert_eq!(snapshot.registry(), spaces);
