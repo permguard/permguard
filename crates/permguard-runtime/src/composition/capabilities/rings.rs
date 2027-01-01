@@ -173,7 +173,7 @@ impl Composition {
 }
 
 /// Every ended day of every trail sealed under `host.operations` (WP-3.7) for as long as this is
-/// held: without the ring nothing is sealed, so nothing is deleted.
+/// held: without the ring no day is sealed, and one no seal closed is never deleted.
 struct Sealed(Arc<permguard_host::audit::Engine>);
 
 impl Sealed {

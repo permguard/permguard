@@ -1429,8 +1429,9 @@ impl Engine {
             .get_or_insert(signer);
     }
 
-    /// Seals nothing from now on, so nothing is deleted either, and gives the signer back: a ring
-    /// records what it does in this engine, and each would keep the other open for good.
+    /// Seals nothing from now on, and gives the signer back: a ring records what it does in this
+    /// engine, and each would keep the other open for good. A day no seal closed is kept for as
+    /// long as nothing seals it; one sealed already still goes once it is past its retention.
     pub fn seal_no_more(&self) {
         *self
             .inner
