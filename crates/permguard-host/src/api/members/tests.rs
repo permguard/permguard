@@ -3953,7 +3953,7 @@ const IDLE: &str = "permguard://cluster.local/global/local-region/platform/contr
 /// the second with a stream that does not ship.
 struct TwoFollowers {
     api: HostApi,
-    _volume: permguard_host_core::storage::volume::Volume,
+    volume: permguard_host_core::storage::volume::Volume,
     /// What keeps the membership `71…`.
     one: Host,
     /// What keeps the membership `72…`.
@@ -3963,10 +3963,15 @@ struct TwoFollowers {
 }
 
 fn two_followers(tag: &str) -> TwoFollowers {
-    use crate::api::testing::DATA_PLANE;
+    two_followers_recorded(tag, Arc::default())
+}
+
+/// [`two_followers`], the Host's audit trail recorded in `trail`.
+fn two_followers_recorded(tag: &str, trail: Arc<crate::api::testing::Recording>) -> TwoFollowers {
+    use crate::api::testing::{DATA_PLANE, reopen_with};
 
     let root = scratch(&format!("members-control-{tag}"));
-    let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let (mut api, _, volume) = reopen_with(&root, vec![HOST_OPERATIONS], trail);
     let (first, second) = (
         Host::new(&format!("{tag}-c1")),
         Host::new(&format!("{tag}-c2")),
@@ -4031,7 +4036,7 @@ fn two_followers(tag: &str) -> TwoFollowers {
     ];
     TwoFollowers {
         api,
-        _volume: volume,
+        volume,
         one,
         two,
         _coordinators: [first, second],
@@ -4051,7 +4056,7 @@ async fn a_host_of_two_followers_replaces_one_coordinator_by_name_and_releases_t
 
     let TwoFollowers {
         api,
-        _volume,
+        volume: _volume,
         one,
         two,
         _coordinators,
@@ -4455,5 +4460,138 @@ async fn a_replace_that_ended_one_membership_and_not_another_names_both() {
             .contains(&format!("memberships {left} were ended first")),
         "{}",
         refused.message()
+    );
+}
+
+/// Two followers whose next end is applied and not recorded: the disk of the mutation journal is
+/// full from its audit record of the intent on, for as long as what it answers second is held.
+#[allow(clippy::type_complexity)]
+fn with_an_end_unrecorded(
+    tag: &str,
+) -> (
+    TwoFollowers,
+    Arc<std::sync::Mutex<Option<permguard_core::fault::Injected>>>,
+) {
+    use permguard_core::fault::{Fault, inject};
+
+    let trail = Arc::new(crate::api::testing::Recording::default());
+    let held = two_followers_recorded(tag, Arc::clone(&trail));
+    let journal = held
+        .volume
+        .host()
+        .path()
+        .join(crate::audit::DIRECTORY)
+        .join(crate::operations::mutation::DIRECTORY);
+    let full = Arc::new(std::sync::Mutex::new(None));
+    let holder = Arc::clone(&full);
+    *trail.on_intent.lock().expect("lock") = Some(Box::new(move || {
+        *holder.lock().expect("lock") =
+            Some(inject(&journal, Fault::DiskFull { remaining_bytes: 0 }));
+    }));
+    (held, full)
+}
+
+/// An end that was applied and could not be recorded is no end known: the release is refused,
+/// naming it with the status it has now, terminal as it is, beside one the full disk kept from
+/// ending at all.
+#[tokio::test]
+async fn a_release_whose_end_could_not_be_recorded_is_refused_naming_it() {
+    use crate::api::testing::{DATA_PLANE, bearer};
+    use permguard_core::authz::{AuthorizationDetail, Resource};
+
+    let (held, full) = with_an_end_unrecorded("release-unrecorded");
+    let operator = bearer(
+        "release-unrecorded-operator",
+        vec![AuthorizationDetail {
+            actions: [operations::MEMBERSHIP_ADMIN.to_owned()].into(),
+            selector: Selector::under(Resource::host()),
+        }],
+    );
+    let refused = held
+        .api
+        .release_control(
+            &operator,
+            ReleaseControl {
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "release-unrecorded".to_owned(),
+                ),
+                reason: "decommissioned".to_owned(),
+            },
+        )
+        .await
+        .expect_err("no end was recorded");
+    drop(full.lock().expect("lock").take());
+    assert_eq!(code(&refused), codes::host::MUTATION_UNRECORDED);
+    let (unrecorded, untouched) = (
+        Uuid::from_bytes([0x71; 16]).to_string(),
+        Uuid::from_bytes([0x72; 16]).to_string(),
+    );
+    let said = refused.message();
+    assert!(
+        said.starts_with(&format!(
+            "2 of 2 `control` memberships are not known to have ended: `{unrecorded}` of \
+             `{DATA_PLANE}`, orphaned, "
+        )) && said.contains(&format!("; `{untouched}` of `{SHOP}`, pending, "))
+            && said.ends_with("Ended: none"),
+        "{said}"
+    );
+}
+
+/// A replace whose only end was applied and could not be recorded is refused naming it with its
+/// status, and joins nothing: the new coordinator is not asked.
+#[tokio::test]
+async fn a_replace_whose_end_could_not_be_recorded_is_refused_and_joins_nothing() {
+    use crate::api::testing::{DATA_PLANE, bearer};
+    use permguard_core::authz::{AuthorizationDetail, Resource};
+
+    let (mut held, full) = with_an_end_unrecorded("replace-unrecorded");
+    let second = permguard_core::planes::settings::FollowedControl {
+        url: "https://coordinator:7443".to_owned(),
+        identifier: held._coordinators[1].control_space().identifier().clone(),
+    };
+    with_connector(
+        &mut held.api,
+        1,
+        Arc::new(DownConnector::default()),
+        Some(second),
+    );
+    let operator = bearer(
+        "replace-unrecorded-operator",
+        vec![AuthorizationDetail {
+            actions: [operations::MEMBERSHIP_ADMIN.to_owned()].into(),
+            selector: Selector::under(Resource::host()),
+        }],
+    );
+    let refused = held
+        .api
+        .replace_control(
+            &operator,
+            ReplaceControl {
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "replace-unrecorded".to_owned(),
+                ),
+                reason: "moved".to_owned(),
+                drain_timeout_seconds: Some(1),
+                abandon_unshipped: false,
+                space: Some(DATA_PLANE.to_owned()),
+            },
+        )
+        .await
+        .expect_err("its end was not recorded");
+    drop(full.lock().expect("lock").take());
+    assert_eq!(code(&refused), codes::host::MUTATION_UNRECORDED);
+    let said = refused.message();
+    assert!(
+        said.starts_with(&format!(
+            "1 of 1 `control` memberships are not known to have ended: `{}` of `{DATA_PLANE}`, \
+             orphaned, ",
+            Uuid::from_bytes([0x71; 16])
+        )) && said.ends_with("Ended: none"),
+        "{said}"
+    );
+    assert_eq!(
+        held.one.store.memberships().len(),
+        1,
+        "nothing was joined after it"
     );
 }

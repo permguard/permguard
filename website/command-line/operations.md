@@ -658,6 +658,7 @@ Which coordinator a member follows is its Host's own: `control replace` and `con
 `control release` ends the `control` memberships of every space of the Host.
 One it cannot end keeps no other in force: the release is then refused, naming each that is not known to have ended, with its status and why, and each that ended; asked again, it ends what is left.
 One that ended by itself meanwhile, revoked at its Control Plane or by another call, is over and refuses nothing.
+One that ended and could not be recorded, a disk full, is named among those not known to have ended, with the status it has now.
 `control replace` does the same with the memberships of the Control Plane it leaves, and joins the new one once none of them is in force.
 Each membership it holds is its Host's too: `revoke plan` and `revoke run` with `--host` end one, of any kind, its coordinator asked first, and recorded `orphaned` here when that one does not acknowledge.
 At the coordinator the same commands ask `members.revoke` on the membership's selector, with `--space`: neither permission is accepted on the other side.

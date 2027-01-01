@@ -29,6 +29,7 @@ use super::{
     invalid, refusal_of,
 };
 use crate::membership::AUDIT_REVOKED;
+use crate::membership::record::Status;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Failure};
 
@@ -156,17 +157,44 @@ struct NotEnded {
     membership_id: String,
     /// The space that holds it.
     space: String,
-    /// What it is now: a change that could not be recorded may have been applied.
-    status: &'static str,
+    /// What it is now, `None` when it is held no more: a change that could not be recorded may
+    /// have been applied.
+    status: Option<Status>,
     refusal: Refusal,
 }
 
-/// What a call that left a membership in force is refused with, `None` when each ended: of the
-/// class and code of the first that did not end, naming every one that did not and why, and every
-/// one that did, which the operator would otherwise take for left. What the server alone may know
-/// of each stays internal.
+impl NotEnded {
+    /// Whether it is in force still: its end was refused, and nothing more is to be said of it.
+    fn in_force(&self) -> bool {
+        self.status.is_some_and(|status| !status.is_terminal())
+    }
+}
+
+/// A membership's status as an answer names it, `None` when it is held no more.
+fn status_named(status: Option<Status>) -> &'static str {
+    status.map_or("no longer held", Status::as_str)
+}
+
+/// Whether `refusal` says that what was to end was over already, or is held no more. Any other,
+/// of an end that may have been applied and was not recorded among them, is an end not known to
+/// be one, whatever the membership is now.
+fn says_over(refusal: &Refusal) -> bool {
+    refusal.error().is_some_and(|error| {
+        [
+            codes::host::MEMBERSHIP_TRANSITION_REFUSED,
+            codes::host::MEMBERSHIP_UNKNOWN,
+        ]
+        .contains(&error.code())
+    })
+}
+
+/// What a call is refused with when a membership is not known to have ended, `None` when each
+/// ended: of the class and code of the first that did not end, naming every one that did not, its
+/// status and why, and every one that did, which the operator would otherwise take for left. What
+/// the server alone may know of each stays internal. The only one asked, in force still, is
+/// refused as its own end was.
 fn ended_in_part(over: &[(String, String)], mut failed: Vec<NotEnded>) -> Option<Refusal> {
-    if over.is_empty() && failed.len() == 1 {
+    if over.is_empty() && failed.len() == 1 && failed[0].in_force() {
         return failed.pop().map(|only| only.refusal);
     }
     let first = failed.first()?;
@@ -182,7 +210,7 @@ fn ended_in_part(over: &[(String, String)], mut failed: Vec<NotEnded>) -> Option
                     "`{}` of `{}`, {}, {}",
                     left.membership_id,
                     left.space,
-                    left.status,
+                    status_named(left.status),
                     left.refusal.message()
                 ))
                 .collect()
@@ -572,8 +600,9 @@ impl HostApi {
     }
 
     /// Ends each of `ids`, `control` memberships `side` holds as a member, into `done`: one that
-    /// does not end keeps no other from ending. One that cannot be ended as it is over already,
-    /// or held no more, is over: what was asked of it is so.
+    /// does not end keeps no other from ending. One whose end is refused as it is over already,
+    /// or held no more, is over: what was asked of it is so. One whose end was not recorded is
+    /// not, though it reads as ended here: nothing says it stays so.
     async fn end_each(
         &self,
         principal: &Principal,
@@ -591,19 +620,17 @@ impl HostApi {
                     done.ended.push(one);
                 }
                 Err(refusal) => {
-                    let membership_id = Uuid::from_bytes(*id).to_string();
-                    match side.store.membership(id).map(|held| held.status) {
-                        Some(status) if !status.is_terminal() => done.failed.push(NotEnded {
-                            membership_id,
-                            space: side.space.identifier().to_string(),
-                            status: status.as_str(),
-                            refusal,
-                        }),
-                        over => done.over.push((
-                            membership_id,
-                            over.map_or("no longer held", |status| status.as_str())
-                                .to_owned(),
-                        )),
+                    let left = NotEnded {
+                        membership_id: Uuid::from_bytes(*id).to_string(),
+                        space: side.space.identifier().to_string(),
+                        status: side.store.membership(id).map(|held| held.status),
+                        refusal,
+                    };
+                    if says_over(&left.refusal) && !left.in_force() {
+                        done.over
+                            .push((left.membership_id, status_named(left.status).to_owned()));
+                    } else {
+                        done.failed.push(left);
                     }
                 }
             }
@@ -620,19 +647,20 @@ impl HostApi {
         id: &[u8; 16],
         reason: &str,
     ) -> Result<ControlEnded, Refusal> {
-        let memberships = self.holding_as_member(id).ok_or_else(|| {
+        let gone = || {
             refusal_of(crate::membership::MembershipError::Unknown(format!(
                 "no membership `{}`",
                 Uuid::from_bytes(*id)
             )))
-        })?;
+        };
+        let memberships = self.holding_as_member(id).ok_or_else(gone)?;
         memberships.store.catch_up();
         let text = Uuid::from_bytes(*id).to_string();
         let coordinator = memberships
             .store
             .membership(id)
             .map(|held| held.request.coordinator.host_id)
-            .ok_or_else(|| invalid("the membership is no longer held"))?;
+            .ok_or_else(gone)?;
         let asked = self.ask_revoke(principal, id).await;
         let now = self.time.now_secs();
         let mutation = Mutation {
@@ -668,7 +696,7 @@ impl HostApi {
                 let held = memberships
                     .store
                     .membership(id)
-                    .ok_or_else(|| Failure::Refused(invalid("the membership is no longer held")))?;
+                    .ok_or_else(|| Failure::Refused(gone()))?;
                 Ok(Applied {
                     revision: held.revision,
                     target: Some(text.clone()),

@@ -181,6 +181,7 @@ is cut.
   `release` ends the `control` memberships of every space of the Host, and refuses `--space` before anything is sent, with status `64`.
   One it cannot end keeps no other in force: it goes through every space, then is refused with the code of the first that did not end, naming each that is not known to have ended, with its status and why, and each that ended; before, it stopped there and named none.
   One that ended by itself meanwhile, revoked at its Control Plane or ended by another call, is over and refuses nothing.
+  One that ended and could not be recorded is not: the call is refused as `mutation_unrecorded`, naming it with the status it has now, and a replace joins nothing; before, the release answered success for it, and the replace went on to join.
   `replace` does the same with the memberships of the Control Plane it leaves, and joins the new one only once none is in force; before, it stopped at the first it could not end and did not say which had ended.
   `replace` takes `--space` beside `--host`, and needs it when several spaces of the Host follow a Control Plane: without it, or with one that follows none, it is refused `invalid_argument`, naming those that do.
   It waits for the streams of that space alone; before, another space's unshipped records held it.
