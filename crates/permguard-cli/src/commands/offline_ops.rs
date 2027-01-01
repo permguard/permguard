@@ -258,6 +258,7 @@ pub(super) fn server_config_of(
 
 /// The configuration a restore reads, refused when it requires dual control: an offline plan
 /// then needs an approval, which an offline command cannot collect.
+#[cfg(feature = "volume-restore")]
 pub(super) fn offline_config(
     server_config: Option<&Path>,
 ) -> Result<permguard_core::Config, Failure> {
@@ -275,6 +276,7 @@ pub(super) fn offline_config(
 }
 
 /// Who plans an offline operation: the initiator every offline command acts as.
+#[cfg(feature = "volume-restore")]
 pub(super) fn planner() -> permguard_core::authz::Principal {
     permguard_core::authz::Principal::Offline
 }

@@ -14,7 +14,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use permguard_core::identifier::{LedgerId, Uuid, ZoneId};
+use permguard_core::identifier::Uuid;
+#[cfg(feature = "volume-restore")]
+use permguard_core::identifier::{LedgerId, ZoneId};
 use serde::Serialize;
 
 use permguard_core::assurance::AssuranceProfile;
