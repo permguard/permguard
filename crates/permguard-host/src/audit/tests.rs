@@ -1994,11 +1994,11 @@ struct Floor(std::sync::Mutex<Option<Option<String>>>);
 impl EgressFloor for Floor {
     fn acknowledged(
         &self,
-        apart: Option<[u8; 16]>,
+        space: Option<[u8; 16]>,
         class: Class,
         resource: &str,
     ) -> Option<Option<String>> {
-        if apart.is_some() || (class, resource) != (Class::Operations, HOST) {
+        if space.is_some() || (class, resource) != (Class::Operations, HOST) {
             return None;
         }
         self.0.lock().expect("the floor").clone()
@@ -3909,10 +3909,9 @@ mod shipping {
         );
         f.engine
             .retain_security_for(std::time::Duration::from_secs(DAY as u64));
-        f.engine.gate_retention_with(Arc::new(ShippedFloor {
-            engine: Arc::clone(&f.engine),
-            shipped: Arc::clone(&f.shipped) as Arc<dyn ShippedStore>,
-        }));
+        f.engine.gate_retention_with(Arc::new(ShippedFloor(
+            Arc::clone(&f.shipped) as Arc<dyn ShippedStore>
+        )));
         plain(&f.engine, ZONE_ONE);
         let dir = f
             .engine
@@ -4016,10 +4015,7 @@ mod shipping {
             assert_eq!(batch.1.plane_id, plane_id, "{shipper:?}");
             assert_eq!(audit.kept_records(plane_id, &trail), records, "{shipper:?}");
         }
-        let floor = ShippedFloor {
-            engine: Arc::clone(&engine),
-            shipped: Arc::clone(&shipped) as Arc<dyn ShippedStore>,
-        };
+        let floor = ShippedFloor(Arc::clone(&shipped) as Arc<dyn ShippedStore>);
         let kept = shipped.load().expect("kept");
         for space in [billing, payments] {
             let sealed = kept

@@ -144,10 +144,7 @@ impl Shipped {
         };
         identified
             .trails
-            .gate_retention_with(Arc::new(ShippedFloor {
-                engine: Arc::clone(&identified.trails),
-                shipped: Arc::clone(&store),
-            }));
+            .gate_retention_with(Arc::new(ShippedFloor(Arc::clone(&store))));
         let lag = Arc::new(ShipLag::new(
             Arc::clone(&identified.trails),
             Arc::clone(&store),
@@ -166,22 +163,11 @@ mod tests {
     use super::super::testing::TestHost;
     use super::*;
 
-    /// What starts a Host with a Data Plane that keeps `"kept"`.
+    /// What starts a Host with its own ring and a Data Plane that keeps `"kept"`.
     fn composition(host: &TestHost) -> Composition {
         host.with_data_plane(Declaration::receives_imports)
+            .with_keys_factory(permguard_offline::factories::key_manager_for)
             .with_plane_open("data", Arc::new(|_| Ok(Opened::with_state("kept"))))
-    }
-
-    /// The phases before this one.
-    fn identified(host: &TestHost, composition: &Composition) -> (OpenedStorage, Identified) {
-        let config = host.data_plane(composition, "default", &[]);
-        let storage = composition
-            .open_storage(&config, &host.file())
-            .expect("the storage");
-        let identified = composition
-            .open_identity(&storage, &mut std::io::sink())
-            .expect("the identity");
-        (storage, identified)
     }
 
     /// ISO-014: once dropped, what the Host opened for its Planes holds nothing of the volume, and
@@ -190,7 +176,7 @@ mod tests {
     fn iso_014_capabilities_dropped_give_back_what_they_opened() {
         let host = TestHost::new("capabilities-open");
         let composition = composition(&host);
-        let (storage, identified) = identified(&host, &composition);
+        let (storage, identified) = host.identified(&composition);
         let declared = [Declaration::new("data")];
         let before = host.open_files();
         let opened = || composition.open_capabilities(&declared, &storage, &identified);
@@ -198,6 +184,7 @@ mod tests {
         let capabilities = opened().expect("opens");
 
         let space = identified.placed[0].space.plane_id();
+        assert!(capabilities.rings.operations.is_some());
         assert!(capabilities.slots.import_receipts.contains_key(&space));
         assert!(capabilities.memberships.secrets.contains_key(&space));
         assert!(capabilities.backups.is_some());
@@ -205,7 +192,10 @@ mod tests {
         assert_eq!(kept.downcast_ref::<&str>(), Some(&"kept"));
         let held = (
             Arc::downgrade(&capabilities.rings.registry),
+            Arc::downgrade(capabilities.rings.operations.as_ref().expect("the ring")),
             Arc::downgrade(&capabilities.shipped.lag),
+            Arc::downgrade(&capabilities.shipped.store),
+            Arc::downgrade(&identified.trails),
         );
         drop(capabilities);
         assert_eq!(
@@ -214,18 +204,24 @@ mod tests {
             "the Plane's state is still held"
         );
         assert!(held.0.upgrade().is_none(), "the key registry is still held");
-        assert!(held.1.upgrade().is_none(), "the lag is still held");
+        assert!(held.1.upgrade().is_none(), "the Host's ring is still held");
+        assert!(held.2.upgrade().is_none(), "the lag is still held");
         assert_eq!(host.open_files(), before);
-        opened().expect("opens again in the same process");
+        drop(opened().expect("opens again in the same process"));
+        drop(identified);
+        assert!(
+            held.3.upgrade().is_none() && held.4.upgrade().is_none(),
+            "the trails hold themselves, or what gates their retention"
+        );
     }
 
-    /// ISO-014: refused by a Plane halfway and at its end, the phase leaves nothing of
+    /// ISO-014: refused at its start, by a Plane halfway and at its end, the phase leaves nothing of
     /// the volume open, and the same process opens it next.
     #[test]
     fn iso_014_capabilities_that_do_not_open_leave_nothing_open() {
         let host = TestHost::new("capabilities-refuse");
         let composition = composition(&host);
-        let (storage, identified) = identified(&host, &composition);
+        let (storage, identified) = host.identified(&composition);
         let declared = [Declaration::new("data")];
         let before = host.open_files();
         // What the last of them opens, the directory of the backups, is a file.
@@ -236,6 +232,10 @@ mod tests {
         std::fs::write(&backups, b"").expect("written");
 
         for (why, refusing) in [
+            (
+                "no key manager",
+                self::composition(&host).with_keys_factory(|_, _| anyhow::bail!("no key manager")),
+            ),
             (
                 "no store of its own",
                 self::composition(&host)

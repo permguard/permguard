@@ -26,6 +26,8 @@ use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;
 
 use super::Composition;
+use super::identity::Identified;
+use super::storage::OpenedStorage;
 
 #[cfg(target_os = "linux")]
 fn open_files() -> Vec<PathBuf> {
@@ -204,6 +206,22 @@ impl TestHost {
             (DATA_CREDENTIAL.key, key.as_str()),
         ];
         self.config(composition, &[&named[..], settings].concat())
+    }
+
+    /// This Host with a Data Plane and its own ring, as the phases before its capabilities leave it.
+    pub(super) fn identified(&self, composition: &Composition) -> (OpenedStorage, Identified) {
+        self.stating(
+            "operations:\n  keys:\n    enabled: true\n    publish_ahead: 10m\n    \
+             rotate_every: 1h\n    retain: 90d\n",
+        );
+        let config = self.data_plane(composition, "default", &[]);
+        let storage = composition
+            .open_storage(&config, &self.file())
+            .expect("the storage");
+        let identified = composition
+            .open_identity(&storage, &mut std::io::sink())
+            .expect("the identity");
+        (storage, identified)
     }
 
     /// The configuration `composition` reads for this Host, with `settings` over the file's.

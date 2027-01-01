@@ -24,6 +24,7 @@ pub(in crate::composition) struct Rings {
     pub(in crate::composition) of_no_space: Vec<(RingId, Arc<Ring>)>,
     /// Those of each Plane, in its space.
     pub(in crate::composition) of_spaces: Vec<(PlaneId, RingId, Arc<Ring>)>,
+    _sealed: Option<Sealed>,
     /// The Host's own, `host.operations`; `None` when its keys are turned off.
     pub(in crate::composition) operations: Option<Arc<Ring>>,
 }
@@ -92,14 +93,9 @@ impl Composition {
         let operations = self
             .keys_for(config, &opener)
             .context("opening the host.operations key ring")?;
-        // Every ended day of every trail sealed under `host.operations` (WP-3.7); without the
-        // ring nothing is sealed, so nothing is deleted.
-        if let Some(ring) = &operations {
-            identified
-                .trails
-                .seal_with(Arc::clone(ring)
-                    as Arc<dyn permguard_host::audit::checkpoint::CheckpointSigner>);
-        }
+        let sealed = operations
+            .as_ref()
+            .map(|ring| Sealed::under(ring, &identified.trails));
         // Each Plane's key sets, those it declares that it keeps (`req1-iam-community.md` Keys):
         // opened as the Host's are, so they rotate, journal, audit and answer `/host/v1/keys` like
         // them. Each in the Plane's space, `spaces/<plane_id>/keys/<set>`, named `<plane_id>.<kind>`
@@ -170,8 +166,28 @@ impl Composition {
             registry,
             of_no_space,
             of_spaces,
+            _sealed: sealed,
             operations,
         })
+    }
+}
+
+/// Every ended day of every trail sealed under `host.operations` (WP-3.7) for as long as this is
+/// held: without the ring nothing is sealed, so nothing is deleted.
+struct Sealed(Arc<permguard_host::audit::Engine>);
+
+impl Sealed {
+    fn under(ring: &Arc<Ring>, trails: &Arc<permguard_host::audit::Engine>) -> Self {
+        trails.seal_with(
+            Arc::clone(ring) as Arc<dyn permguard_host::audit::checkpoint::CheckpointSigner>
+        );
+        Self(Arc::clone(trails))
+    }
+}
+
+impl Drop for Sealed {
+    fn drop(&mut self) {
+        self.0.seal_no_more();
     }
 }
 

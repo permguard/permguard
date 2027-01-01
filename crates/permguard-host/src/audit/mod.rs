@@ -1279,7 +1279,8 @@ struct Inner {
     egress: OnceLock<Arc<dyn EgressFloor>>,
     /// How long `security` day files are kept; for ever unless set.
     retention_security: OnceLock<std::time::Duration>,
-    signer: OnceLock<Arc<dyn CheckpointSigner>>,
+    /// What seals the trails; `None` while nothing does.
+    signer: std::sync::RwLock<Option<Arc<dyn CheckpointSigner>>>,
     /// The Audit Plane the platform record the Host holds names: what every record names when it
     /// is written (`req1-iam-community.md` Audit Plane, Bound).
     audit_plane: std::sync::RwLock<Option<String>>,
@@ -1321,13 +1322,12 @@ pub(crate) fn trail_name(class: Class, resource: &str) -> String {
 /// What the shipping of a trail allows retention to delete (`req1-iam-community.md` Audit Plane,
 /// Retention: "The Host deletes a trail's day only once the seal that closes it is acknowledged").
 pub trait EgressFloor: Send + Sync {
-    /// `None` when nothing gates the trail of `(class, resource)`, kept apart in the space `apart`
-    /// beside another Plane of its kind or with the Host's when `None`: retention as configured.
-    /// Otherwise the last checkpoint the Audit Plane acknowledged, by its file name, and
-    /// `Some(None)` while none is.
+    /// `None` when nothing gates the trail of `(class, resource)` that the space `space` keeps, the
+    /// Host when `None`: retention as configured. Otherwise the last checkpoint the Audit Plane
+    /// acknowledged, by its file name, and `Some(None)` while none is.
     fn acknowledged(
         &self,
-        apart: Option<[u8; 16]>,
+        space: Option<[u8; 16]>,
         class: Class,
         resource: &str,
     ) -> Option<Option<String>>;
@@ -1419,9 +1419,24 @@ impl Engine {
         Ok(())
     }
 
-    /// Seals every ended day of every trail with `signer` from now on.
+    /// Seals every ended day of every trail with `signer` from now on, until
+    /// [`Engine::seal_no_more`]: a second signer changes nothing while it does.
     pub fn seal_with(&self, signer: Arc<dyn CheckpointSigner>) {
-        let _ = self.inner.signer.set(signer);
+        self.inner
+            .signer
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(signer);
+    }
+
+    /// Seals nothing from now on, so nothing is deleted either, and gives the signer back: a ring
+    /// records what it does in this engine, and each would keep the other open for good.
+    pub fn seal_no_more(&self) {
+        *self
+            .inner
+            .signer
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Names `audit_plane` in every record written from now on: the Audit Plane the platform
@@ -1513,7 +1528,7 @@ impl Engine {
             retention: OnceLock::new(),
             egress: OnceLock::new(),
             retention_security: OnceLock::new(),
-            signer: OnceLock::new(),
+            signer: std::sync::RwLock::new(None),
             audit_plane: std::sync::RwLock::new(None),
             witness: OnceLock::new(),
             cursors: CursorKey::draw().ok_or_else(|| {
@@ -1777,7 +1792,7 @@ impl Engine {
 
     /// Whether a checkpoint signer is registered: without one this process seals nothing.
     pub fn seals(&self) -> bool {
-        self.inner.signer.get().is_some()
+        self.inner.signer().is_some()
     }
 
     /// Whether the registered signer's key set has never held a key: a Host's first start, before
@@ -1785,8 +1800,7 @@ impl Engine {
     /// does, and nothing has failed.
     pub fn awaits_first_key(&self) -> bool {
         self.inner
-            .signer
-            .get()
+            .signer()
             .is_some_and(|signer| signer.key_set_epoch() == 0)
     }
 
@@ -1835,7 +1849,7 @@ impl Engine {
         verify: bool,
     ) -> Result<trail::State, Unsealed> {
         let trails = self.inner.trails_in(space);
-        let signer = self.inner.signer.get().ok_or_else(|| {
+        let signer = self.inner.signer().ok_or_else(|| {
             Unsealed::Signer("no checkpoint signer is registered in this process".to_owned())
         })?;
         // A checkpoint is of a trail that exists: asking for one never creates it.
@@ -1969,7 +1983,7 @@ impl Engine {
 
     /// The epoch of the key set that signs the checkpoints now; `None` when nothing signs them.
     pub fn signing_epoch(&self) -> Option<u64> {
-        self.inner.signer.get().map(|signer| signer.key_set_epoch())
+        self.inner.signer().map(|signer| signer.key_set_epoch())
     }
 
     /// One page of the records of `(class, resource)`, with the gaps it cannot show.
@@ -2462,7 +2476,7 @@ impl Inner {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
-            key: self.signer.get().map(|signer| record::RecordKey {
+            key: self.signer().map(|signer| record::RecordKey {
                 purpose: permguard_host_core::rings::HOST_OPERATIONS.to_owned(),
                 epoch: signer.key_set_epoch(),
             }),
@@ -2568,6 +2582,14 @@ impl Inner {
         }
     }
 
+    /// What seals the trails, when something does.
+    fn signer(&self) -> Option<Arc<dyn CheckpointSigner>> {
+        self.signer
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// The space `space`, when its trails are kept apart beside another Plane of its kind.
     fn apart_of(&self, space: Option<[u8; 16]>) -> Option<[u8; 16]> {
         space.filter(|space| self.apart.contains_key(space))
@@ -2588,7 +2610,7 @@ impl Inner {
         interval: bool,
     ) -> Vec<String> {
         let mut written = Vec::new();
-        if let Some(signer) = self.signer.get() {
+        if let Some(signer) = self.signer() {
             let (host_id, now) = (self.stamp.host_id, self.time.now_secs());
             let sealed = if interval {
                 trail.seal_interval(today, signer.as_ref(), host_id, now)
@@ -2603,11 +2625,13 @@ impl Inner {
                 Err(error) => self.seal_failed(class, resource, &error),
             }
         }
-        let apart = self.apart_of(space);
+        let kept_by = self
+            .apart_of(space)
+            .or_else(|| self.trails.space_of(resource));
         let egress = self
             .egress
             .get()
-            .and_then(|floor| floor.acknowledged(apart, class, resource));
+            .and_then(|floor| floor.acknowledged(kept_by, class, resource));
         if let Err(error) = trail.prune(today, egress.as_ref().map(|held| held.as_deref())) {
             tracing::error!(
                 event.name = "audit.retention_failed",

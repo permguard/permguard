@@ -2137,23 +2137,18 @@ impl Backlog {
 
 /// What the acknowledgements allow retention to delete: a day goes only once the seal that closes
 /// it is acknowledged by an Audit Plane (Audit Plane, Retention), and nothing while none is.
-pub struct ShippedFloor {
-    pub engine: Arc<Engine>,
-    pub shipped: Arc<dyn ShippedStore>,
-}
+pub struct ShippedFloor(pub Arc<dyn ShippedStore>);
 
 impl EgressFloor for ShippedFloor {
     fn acknowledged(
         &self,
-        apart: Option<[u8; 16]>,
+        space: Option<[u8; 16]>,
         class: Class,
         resource: &str,
     ) -> Option<Option<String>> {
-        let shipper = apart
-            .or_else(|| self.engine.space_of(resource))
-            .map_or(Shipper::Host, Shipper::Space);
+        let shipper = space.map_or(Shipper::Host, Shipper::Space);
         let trail = format!("{}:{resource}", class.as_str());
-        Some(self.shipped.load().ok().and_then(|shipped| {
+        Some(self.0.load().ok().and_then(|shipped| {
             shipped
                 .of(shipper, &trail)
                 .and_then(|acked| acked.seal.as_ref().map(|(name, _)| name.clone()))
