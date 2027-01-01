@@ -611,7 +611,7 @@ impl Sides {
             .map_err(MembershipError::Storage)?
             .unwrap_or_default();
         // An offline command runs no Plane: it reads Permguard's own tasks, and serves none.
-        let contracts = Arc::new(crate::membership::contracts::testing::known());
+        let contracts = Arc::new(Contracts::knowing(super::contracts::PERMGUARD));
         let mut sides = Vec::new();
         for space in registry.iter().filter(|space| {
             super::keeps_a_side(space.kind()) && FileMembers::held(volume, space.plane_id())
