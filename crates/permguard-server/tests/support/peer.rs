@@ -22,7 +22,7 @@ use permguard_host::authz::Authorization;
 use permguard_host::identity::{Identity, Suite, directories};
 use permguard_host::keys::FileKeyProvider;
 use permguard_host::membership::member::Target;
-use permguard_host::membership::registration::control::ControlRegistrations;
+use permguard_host::membership::registrations::ControlRegistrations;
 use permguard_host::session::Context;
 use permguard_host::spaces::Space;
 use permguard_host::time::TimeGuard;
@@ -179,7 +179,7 @@ impl permguard_host::membership::task::TaskHandler for Echo {
         &self,
         _context: &permguard_host::membership::task::TaskContext,
         body: &[u8],
-    ) -> Result<Vec<u8>, permguard_host::session::Refusal> {
+    ) -> Result<Vec<u8>, permguard_host::refusal::Refusal> {
         Ok([b"echo:".as_slice(), body].concat())
     }
 }
@@ -524,7 +524,7 @@ pub async fn side_with(
                 tasks: Arc::clone(&tasks),
             }),
             sessions: Arc::clone(&tasks.live)
-                as Arc<dyn permguard_host::membership::registration::registrar::Sessions>,
+                as Arc<dyn permguard_host::registration::registrar::Sessions>,
             mutations: Arc::clone(&mutations),
             time: Arc::clone(&host.time),
         },
@@ -743,7 +743,7 @@ impl permguard_core::Service for Registers {
         context: &'a permguard_core::ServerContext<'a>,
     ) -> permguard_core::BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
-            use permguard_host::membership::registration::host::Followed;
+            use permguard_host::registration::host::Followed;
 
             let (host, data) = embedded_credentials(context);
             let space = context

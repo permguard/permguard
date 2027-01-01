@@ -12,7 +12,7 @@ use permguard_core::ServerContext;
 use permguard_host::api::peer_planes::PeerServedPlanes;
 use permguard_host::first_contact::SvidKeysOf;
 use permguard_host::inventory::{Counted, SpaceHoldings};
-use permguard_host::membership::registration::host::{Followed, InProcess};
+use permguard_host::registration::host::{Followed, InProcess};
 
 use super::super::Composition;
 use super::super::capabilities::Capabilities;
@@ -82,13 +82,11 @@ pub(super) fn published<'a>(
     )));
     // The coordinators of this process, each published by its Plane once composed: the Host
     // enrolls and registers at them in process (`registering`).
-    let in_process = Arc::new(
-        permguard_host::membership::registration::host::InProcess::new(
-            server
-                .authenticator()
-                .context("the process composes no authenticator")?,
-        ),
-    );
+    let in_process = Arc::new(permguard_host::registration::host::InProcess::new(
+        server
+            .authenticator()
+            .context("the process composes no authenticator")?,
+    ));
     server = server.with_extension(Arc::clone(&in_process) as Arc<dyn std::any::Any + Send + Sync>);
     // The Audit and Inventory Planes of this process, each published by its module once
     // composed: what the Peer API serves every other Host's shipping, reports and
@@ -107,7 +105,7 @@ pub(super) fn published<'a>(
     server = server.with_extension(Arc::clone(&holdings) as Arc<dyn std::any::Any + Send + Sync>);
     // The Control Plane each space follows, on its Peer API, each published by the Plane of
     // its space once composed: the Host registers the space's keys there (`registering`).
-    let followed = Arc::new(permguard_host::membership::registration::host::Followed::default());
+    let followed = Arc::new(permguard_host::registration::host::Followed::default());
     server = server.with_extension(Arc::clone(&followed) as Arc<dyn std::any::Any + Send + Sync>);
     // The Identity Sources the Authority Plane publishes, as this Host holds them: what proves
     // a peer server to be the identifier expected (Who the server is).

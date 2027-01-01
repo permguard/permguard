@@ -36,8 +36,9 @@ use crate::identity::Identity;
 use crate::keys::registry::Registry;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcome};
+use crate::refusal::Refusal;
 use crate::session::record::{EXPORTER_BYTES, Operation};
-use crate::session::{Member, Refusal, Service, Session};
+use crate::session::{Member, Service, Session};
 use crate::time::TimeGuard;
 use permguard_host_core::published::Verified;
 

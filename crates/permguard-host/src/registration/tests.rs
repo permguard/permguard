@@ -27,7 +27,7 @@ use super::store::{VolumeRegistered, VolumeRegistrations};
 use crate::composition::MutationHandle;
 use crate::first_contact::SigningCredential;
 use crate::operations::mutation::{Mutations, Projection};
-use crate::session::Refusal;
+use crate::refusal::Refusal;
 use crate::spaces::SecurityCounter;
 use crate::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;

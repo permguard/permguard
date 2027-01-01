@@ -22,12 +22,10 @@ use permguard_core::authz::{Actor, Resource};
 use permguard_core::keys::{Jwk, JwkSet};
 use permguard_core::{AccessDenial, ErrorClass, Refusal, codes};
 use permguard_host::keys::ring::jwk_of;
-use permguard_host::membership::registration::keys::CredentialKey;
-use permguard_host::membership::registration::record::{Body, Registration as KeyRegistration};
-use permguard_host::membership::registration::registrar::{
-    Caller, Registered, Sessions, answer_of,
-};
-use permguard_host::session;
+use permguard_host::refusal;
+use permguard_host::registration::keys::CredentialKey;
+use permguard_host::registration::record::{Body, Registration as KeyRegistration};
+use permguard_host::registration::registrar::{Caller, Registered, Sessions, answer_of};
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::keys::PublicKey;
 use permguard_host_core::rings::HOST_OPERATIONS;
@@ -59,8 +57,8 @@ impl Sessions for Live<'_> {
 }
 
 /// The Audit Plane's refusal, handed to the registrar inside its commit.
-fn to_registration(refusal: Refusal) -> session::Refusal {
-    session::Refusal {
+fn to_registration(refusal: Refusal) -> refusal::Refusal {
+    refusal::Refusal {
         code: refusal.code(),
         reason: refusal.to_string(),
     }

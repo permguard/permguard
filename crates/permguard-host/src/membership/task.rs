@@ -43,8 +43,9 @@ use super::{
 };
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, Outcome};
+use crate::refusal::Refusal;
 use crate::session::record::EXPORTER_BYTES;
-use crate::session::{Refusal, Session, TaskRefusal, TaskSession, Watching};
+use crate::session::{Session, TaskRefusal, TaskSession, Watching};
 use permguard_host_core::published::Verified;
 use permguard_host_core::records::subject;
 use permguard_host_core::rings::HOST_OPERATIONS;
@@ -319,7 +320,7 @@ impl LiveSessions {
 /// The live sessions as the coordinating space's registrations read them
 /// (`req1-iam-community.md` Key registration): another boot of a space beside a session of the
 /// boot its registration holds, its lease running, is a clone (SEC-007).
-impl crate::membership::registration::registrar::Sessions for LiveSessions {
+impl crate::registration::registrar::Sessions for LiveSessions {
     fn live(&self, plane_id: &[u8; 16], boot_id: &[u8; 16]) -> bool {
         let now = permguard_core::time::unix_now();
         if let Some(shared) = &self.shared {

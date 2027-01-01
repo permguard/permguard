@@ -27,10 +27,10 @@ use permguard_core::platform::PlatformRecord;
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Refusal};
 use permguard_host::authz::Authorization;
 use permguard_host::inventory::{Ack, Heartbeat, Report, digest};
-use permguard_host::membership::registration::registrar::{Caller, Registrar, answer_of};
-use permguard_host::membership::registration::revocations::{self, Freshness, Learnt, Revoked};
 use permguard_host::platform::HeldPlatform;
-use permguard_host::session;
+use permguard_host::refusal;
+use permguard_host::registration::registrar::{Caller, Registrar, answer_of};
+use permguard_host::registration::revocations::{self, Freshness, Learnt, Revoked};
 use permguard_host::time::TimeGuard;
 
 use crate::hosts::{Arrival, Counted, HISTORY, HostStore, Kept, Step, StoreError, VERSION};
@@ -72,8 +72,8 @@ pub(crate) fn unavailable(detail: &str) -> Refusal {
 
 /// The Inventory Plane's refusal as a coordinator of Key registration answers it: what the
 /// registrar is handed inside its commit, and what a Host enrolling here is answered.
-pub fn to_registration(refusal: &Refusal) -> session::Refusal {
-    session::Refusal {
+pub fn to_registration(refusal: &Refusal) -> refusal::Refusal {
+    refusal::Refusal {
         code: refusal.code(),
         reason: refusal.message().to_owned(),
     }

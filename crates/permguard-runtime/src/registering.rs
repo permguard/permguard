@@ -45,12 +45,12 @@ use permguard_host::first_contact::SigningCredential;
 use permguard_host::identity::Identity;
 use permguard_host::jobs::Jobs;
 use permguard_host::keys::ring::Ring;
-use permguard_host::membership::registration::host::{
+use permguard_host::platform::HeldPlatform;
+use permguard_host::registration::host::{
     Coordinator, Destination, Followed, InProcess, RegisteredStore, Registering, RegisteringKey,
     Registrant, RingKey, SharedPeers, Space, key_sets, shared_coordinator,
 };
-use permguard_host::membership::registration::record::{EarlierEpoch, Generation};
-use permguard_host::platform::HeldPlatform;
+use permguard_host::registration::record::{EarlierEpoch, Generation};
 use permguard_host::time::TimeGuard;
 
 use crate::tasks::Tasks;
@@ -446,7 +446,7 @@ fn register(
 /// expire (`req1-iam-community.md` Key registration), and the space's records wait in the spool
 /// meanwhile, never lost. A graceful stop ends them ([`Driven::close`]), so a planned restart
 /// shows none.
-fn report_clones(driving: &Driving, refused: &[(String, permguard_host::session::Refusal)]) {
+fn report_clones(driving: &Driving, refused: &[(String, permguard_host::refusal::Refusal)]) {
     let clones: Vec<String> = refused
         .iter()
         .filter(|(_, refusal)| refusal.code == permguard_core::codes::iam::REGISTRATION_CLONE)
@@ -555,7 +555,7 @@ fn ship(
             // The new Audit Plane acknowledged every handover from these: the Host's membership
             // with each ends here, under the job that writes the registrations.
             if !passed.released.is_empty()
-                && let Err(error) = permguard_host::membership::registration::host::release(
+                && let Err(error) = permguard_host::registration::host::release(
                     driving.store.as_ref(),
                     &passed.released,
                 )
@@ -869,8 +869,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use permguard_core::BoxFuture;
-    use permguard_host::membership::registration::host::Registered;
-    use permguard_host::session::Refusal;
+    use permguard_host::refusal::Refusal;
+    use permguard_host::registration::host::Registered;
 
     use permguard_host::audit::ship::AuditPlane;
     use permguard_host::jobs::SingleJobs;

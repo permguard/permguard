@@ -415,14 +415,14 @@ pub trait InventoryPlane: Send + Sync {
         &'a self,
         destination: &'a Destination,
         report: &'a [u8],
-    ) -> permguard_core::BoxFuture<'a, Result<Ack, crate::session::Refusal>>;
+    ) -> permguard_core::BoxFuture<'a, Result<Ack, crate::refusal::Refusal>>;
 
     /// A heartbeat standing for the report last acknowledged.
     fn heartbeat<'a>(
         &'a self,
         destination: &'a Destination,
         heartbeat: &'a Heartbeat,
-    ) -> permguard_core::BoxFuture<'a, Result<Ack, crate::session::Refusal>>;
+    ) -> permguard_core::BoxFuture<'a, Result<Ack, crate::refusal::Refusal>>;
 }
 
 /// The decisions evaluated and the events submitted in each space of this process, by tenant

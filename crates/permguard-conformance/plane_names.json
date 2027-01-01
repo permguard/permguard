@@ -453,7 +453,7 @@
       "reason": "a ring's name, which every Host reads in what another signed"
     },
     {
-      "source": "crates/permguard-host/src/membership/registration/host.rs",
+      "source": "crates/permguard-host/src/registration/host.rs",
       "within": ["InProcess", "at_control_planes", "audit", "audit_link", "fmt", "inventory", "inventory_link", "publish_audit_link", "publish_inventory_link"],
       "names": {
         "\"audit\"": 1,
@@ -466,7 +466,7 @@
       "reason": "the registration every Host makes, at the shared Planes too"
     },
     {
-      "source": "crates/permguard-host/src/membership/registration/revocations.rs",
+      "source": "crates/permguard-host/src/registration/revocations.rs",
       "names": {
         "authority plane": 2
       },
@@ -1314,14 +1314,14 @@
       }
     },
     {
-      "source": "crates/permguard-host/src/membership/registration/control.rs",
+      "source": "crates/permguard-host/src/membership/registrations.rs",
       "until": "WP-05",
       "names": {
         "\"control\"": 2
       }
     },
     {
-      "source": "crates/permguard-host/src/membership/registration/registrar.rs",
+      "source": "crates/permguard-host/src/registration/registrar.rs",
       "until": "WP-05",
       "names": {
         "control plane": 1
@@ -1850,7 +1850,7 @@
       }
     },
     {
-      "source": "crates/permguard-host/src/membership/registration/host.rs",
+      "source": "crates/permguard-host/src/registration/host.rs",
       "until": "WP-08",
       "names": {
         "audit plane": 1,

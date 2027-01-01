@@ -80,147 +80,146 @@ impl Composition {
         // a join at start waits for (SEC-002).
         let (at_control_planes, registered_at_control) = tokio::sync::watch::channel(0_usize);
         (ships || memberships.dials_out)
-        .then(|| -> Result<_> {
-            use crate::registering::{Driving, Registers};
-            use permguard_host::membership::registration::host::Registrant;
-            let store: Arc<dyn permguard_host::membership::registration::host::RegisteredStore> =
-                match storage.backend.open() {
-                    Backend::Volume(volume) => Arc::new(
-                        permguard_host::membership::registration::store::VolumeRegistered::new(
-                            volume.root(),
-                        ),
-                    ),
-                    Backend::Shared(shared) => {
-                        shared
-                            .handle::<permguard_host::membership::registration::store::SharedRegistrations>()
+            .then(|| -> Result<_> {
+                use crate::registering::{Driving, Registers};
+                use permguard_host::registration::host::Registrant;
+                let store: Arc<dyn permguard_host::registration::host::RegisteredStore> =
+                    match storage.backend.open() {
+                        Backend::Volume(volume) => {
+                            Arc::new(permguard_host::registration::store::VolumeRegistered::new(
+                                volume.root(),
+                            ))
+                        }
+                        Backend::Shared(shared) => shared
+                            .handle::<permguard_host::registration::store::SharedRegistrations>()
                             .context("the shared backend keeps no registrations of the Host")?
                             .host
-                            .clone()
-                    }
-                };
-            // A space registers its own sets, the Host its operations ring.
-            let ring = |space, id| capabilities.rings.own(space, id);
-            let spaces = identified
-                .credentials
-                .iter()
-                .filter_map(|credential| {
-                    Registers::of(
-                        credential
-                            .space
-                            .map_or(Registrant::Host, Registrant::Space),
-                        credential.identifier.clone(),
-                        permguard_host::first_contact::SigningCredential::of(
-                            credential,
-                            exchange.svid_keys.as_ref(),
-                        ),
-                        &ring,
-                    )
-                })
-                .collect();
-            let driving = Driving {
-                identity: Arc::clone(&identified.identity),
-                store,
-                jobs: storage.jobs.clone(),
-                coordinators: Arc::clone(&exchange.in_process),
-                peers: peers.clone(),
-                platform: Arc::clone(context.authority.platform.as_ref().context(
-                    "a Host that registers, ships or reports is federated: it holds a platform \
-                     record",
-                )?),
-                followed: Arc::clone(&exchange.followed),
-                trust: Arc::clone(&context.authority.trust),
-                spaces,
-                // The acknowledgements the Host keeps, the one store retention and the audit watch
-                // read: `host/shipped.cbor` on a volume, a row of the shared state on
-                // `postgresql-s3`.
-                local: local.clone(),
-                shipping: ships.then(|| crate::audit_ship::Shipped {
-                    shipping: permguard_host::audit::ship::Shipping::new(
-                        Arc::clone(&identified.trails),
-                        Arc::clone(&capabilities.shipped.store),
-                        identified.identity.host_id(),
-                    )
-                    .unreconciled(
-                        context
-                            .restored
-                            .iter()
-                            .flat_map(|marker| {
-                                let awaiting = marker.awaiting.iter().map(|space| space.plane_id);
-                                awaiting.filter(|plane_id| marker.awaits(*plane_id))
-                            })
-                            .map(|plane_id| {
-                                if plane_id == permguard_host_core::ids::PlaneId::HOST {
-                                    permguard_host::audit::ship::Shipper::Host
-                                } else {
-                                    permguard_host::audit::ship::Shipper::Space(
-                                        *plane_id.as_bytes(),
-                                    )
-                                }
-                            })
-                            .collect(),
-                    ),
-                    engine: Arc::clone(&identified.trails),
-                    host_id: identified.identity.host_id(),
-                    metrics: context.server.metrics().clone(),
-                    lag: Arc::clone(&capabilities.shipped.lag),
-                    lifecycle: context.server.health().lifecycle().clone(),
-                    rollback: crate::audit_ship::Rollback::default(),
-                    restored_at: context.restored.as_ref().map(|marker| marker.at),
-                }),
-                nudged: Arc::clone(&exchange.nudged),
-                reporting: identified
+                            .clone(),
+                    };
+                // A space registers its own sets, the Host its operations ring.
+                let ring = |space, id| capabilities.rings.own(space, id);
+                let spaces = identified
                     .credentials
                     .iter()
-                    .find(|credential| credential.space.is_none())
-                    .filter(|_| ships)
-                    .map(|host| {
-                        crate::reporting::Reporting::new(
-                            host.identifier.clone(),
+                    .filter_map(|credential| {
+                        Registers::of(
+                            credential.space.map_or(Registrant::Host, Registrant::Space),
+                            credential.identifier.clone(),
+                            permguard_host::first_contact::SigningCredential::of(
+                                credential,
+                                exchange.svid_keys.as_ref(),
+                            ),
+                            &ring,
+                        )
+                    })
+                    .collect();
+                let driving = Driving {
+                    identity: Arc::clone(&identified.identity),
+                    store,
+                    jobs: storage.jobs.clone(),
+                    coordinators: Arc::clone(&exchange.in_process),
+                    peers: peers.clone(),
+                    platform: Arc::clone(context.authority.platform.as_ref().context(
+                        "a Host that registers, ships or reports is federated: it holds a platform \
+                     record",
+                    )?),
+                    followed: Arc::clone(&exchange.followed),
+                    trust: Arc::clone(&context.authority.trust),
+                    spaces,
+                    // The acknowledgements the Host keeps, the one store retention and the audit watch
+                    // read: `host/shipped.cbor` on a volume, a row of the shared state on
+                    // `postgresql-s3`.
+                    local: local.clone(),
+                    shipping: ships.then(|| crate::audit_ship::Shipped {
+                        shipping: permguard_host::audit::ship::Shipping::new(
+                            Arc::clone(&identified.trails),
+                            Arc::clone(&capabilities.shipped.store),
                             identified.identity.host_id(),
-                            identified.identity.boot_id(),
-                            config.peer_public_url(),
-                            identified
-                                .placed
+                        )
+                        .unreconciled(
+                            context
+                                .restored
                                 .iter()
-                                .map(|placed| crate::reporting::Space {
-                                    plane_id: placed.space.plane_id(),
-                                    identifier: placed.served.identifier.clone(),
-                                    endpoint: config
-                                        .planes()
-                                        .iter()
-                                        .find(|plane| plane.id().as_str() == placed.served.plane)
-                                        .and_then(|plane| {
-                                            permguard_core::planes::discovery::advertised(
-                                                &placed.served.config,
-                                                plane,
-                                            )
-                                        })
-                                        // A listener without TLS is reached from nowhere but
-                                        // its own loopback: reported absent, as one not
-                                        // reachable from outside (Inventory Plane, Endpoints).
-                                        .filter(|url| url.starts_with("https://")),
-                                    component: placed.key.to_owned(),
-                                    tenants: placed.declaration.tenants_held(),
+                                .flat_map(|marker| {
+                                    let awaiting =
+                                        marker.awaiting.iter().map(|space| space.plane_id);
+                                    awaiting.filter(|plane_id| marker.awaits(*plane_id))
+                                })
+                                .map(|plane_id| {
+                                    if plane_id == permguard_host_core::ids::PlaneId::HOST {
+                                        permguard_host::audit::ship::Shipper::Host
+                                    } else {
+                                        permguard_host::audit::ship::Shipper::Space(
+                                            *plane_id.as_bytes(),
+                                        )
+                                    }
                                 })
                                 .collect(),
-                            capabilities.memberships.sides.clone(),
-                            Arc::clone(&exchange.counted),
-                            context.server.health().lifecycle().clone(),
-                            Arc::clone(&exchange.holdings),
-                            context.server.metrics().clone(),
-                        )
+                        ),
+                        engine: Arc::clone(&identified.trails),
+                        host_id: identified.identity.host_id(),
+                        metrics: context.server.metrics().clone(),
+                        lag: Arc::clone(&capabilities.shipped.lag),
+                        lifecycle: context.server.health().lifecycle().clone(),
+                        rollback: crate::audit_ship::Rollback::default(),
+                        restored_at: context.restored.as_ref().map(|marker| marker.at),
                     }),
-                every: config.audit_ship_interval(),
-                report_every: config.inventory_report_interval(),
-                time: Arc::clone(time),
-                at_control_planes,
-                lifecycle: context.server.health().lifecycle().clone(),
-                metrics: context.server.metrics().clone(),
-            };
-            let driven = crate::registering::drive(driving, tasks);
-            Ok((driven, registered_at_control))
-        })
-        .transpose()
+                    nudged: Arc::clone(&exchange.nudged),
+                    reporting: identified
+                        .credentials
+                        .iter()
+                        .find(|credential| credential.space.is_none())
+                        .filter(|_| ships)
+                        .map(|host| {
+                            crate::reporting::Reporting::new(
+                                host.identifier.clone(),
+                                identified.identity.host_id(),
+                                identified.identity.boot_id(),
+                                config.peer_public_url(),
+                                identified
+                                    .placed
+                                    .iter()
+                                    .map(|placed| crate::reporting::Space {
+                                        plane_id: placed.space.plane_id(),
+                                        identifier: placed.served.identifier.clone(),
+                                        endpoint: config
+                                            .planes()
+                                            .iter()
+                                            .find(|plane| {
+                                                plane.id().as_str() == placed.served.plane
+                                            })
+                                            .and_then(|plane| {
+                                                permguard_core::planes::discovery::advertised(
+                                                    &placed.served.config,
+                                                    plane,
+                                                )
+                                            })
+                                            // A listener without TLS is reached from nowhere but
+                                            // its own loopback: reported absent, as one not
+                                            // reachable from outside (Inventory Plane, Endpoints).
+                                            .filter(|url| url.starts_with("https://")),
+                                        component: placed.key.to_owned(),
+                                        tenants: placed.declaration.tenants_held(),
+                                    })
+                                    .collect(),
+                                capabilities.memberships.sides.clone(),
+                                Arc::clone(&exchange.counted),
+                                context.server.health().lifecycle().clone(),
+                                Arc::clone(&exchange.holdings),
+                                context.server.metrics().clone(),
+                            )
+                        }),
+                    every: config.audit_ship_interval(),
+                    report_every: config.inventory_report_interval(),
+                    time: Arc::clone(time),
+                    at_control_planes,
+                    lifecycle: context.server.health().lifecycle().clone(),
+                    metrics: context.server.metrics().clone(),
+                };
+                let driven = crate::registering::drive(driving, tasks);
+                Ok((driven, registered_at_control))
+            })
+            .transpose()
     }
 }
 

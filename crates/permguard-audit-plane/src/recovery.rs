@@ -16,7 +16,7 @@
 //! It is the one read the certificate is admitted for: every other route of the Audit Plane asks a
 //! token, and the same certificate without one is refused there.
 
-use permguard_host::membership::registration::registrar::answer_of;
+use permguard_host::registration::registrar::answer_of;
 use serde::Serialize;
 
 use permguard_core::identifier::{HostId, Kind, PermguardId};

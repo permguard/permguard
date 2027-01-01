@@ -33,6 +33,8 @@ pub mod membership;
 pub mod operations;
 pub mod platform;
 pub mod process;
+pub mod refusal;
+pub mod registration;
 pub mod restore;
 pub mod rules;
 pub mod secrets;

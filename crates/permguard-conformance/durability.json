@@ -8,7 +8,7 @@
       "reason": "a test's own self-signed credential, `test-support` only, written where the test's configuration names it before the Host reads it; never a file of a volume"
     },
     {
-      "source": "crates/permguard-host/src/membership/registration/testing.rs",
+      "source": "crates/permguard-host/src/registration/testing.rs",
       "item": "TestHost::issue",
       "primitive": "write",
       "reason": "a test's credential signed by its CA, `test-support` only, written where the test reads it before the Host does; never a file of a volume"

@@ -959,8 +959,8 @@ struct Registered {
 
 fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered {
     use permguard_core::KeyManager as _;
-    use permguard_host::membership::registration::host::{RegisteringKey as _, RingKey};
-    use permguard_host::membership::registration::record::{
+    use permguard_host::registration::host::{RegisteringKey as _, RingKey};
+    use permguard_host::registration::record::{
         Body, Countersigner, Enrollment, Generation, LIFETIME, Registration,
     };
     use permguard_objects::crypto::suite::Suite;
@@ -1066,12 +1066,10 @@ fn report(registered: &Registered, credential: serde_json::Value) -> crate::auth
         idempotency: Idempotency::none(),
         host: registered.host.clone(),
         enrollment: registered.enrollment.clone(),
-        registrations: vec![
-            permguard_host::membership::registration::report::ReportedRegistration {
-                registration: registered.registration.clone(),
-                credential,
-            },
-        ],
+        registrations: vec![permguard_host::registration::report::ReportedRegistration {
+            registration: registered.registration.clone(),
+            credential,
+        }],
     }
 }
 

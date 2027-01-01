@@ -24,8 +24,8 @@ use permguard_audit_plane::{AuditPlane, COMPONENT, Composition};
 use permguard_core::authz::Principal;
 use permguard_core::identifier::PermguardId;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
-use permguard_host::membership::registration::report;
-use permguard_host::membership::registration::revocations::Revoked;
+use permguard_host::registration::report;
+use permguard_host::registration::revocations::Revoked;
 use permguard_server::plane::in_process::{Authority, Parts};
 use permguard_server::plane::revocations::{Learning, Observed, Reporting, Watching, watch};
 

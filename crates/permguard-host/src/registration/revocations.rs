@@ -30,7 +30,7 @@ use permguard_core::codes;
 use permguard_core::identifier::{HostId, Kind, PermguardId};
 
 use super::registrar::Registrar;
-use crate::session::Refusal;
+use crate::refusal::Refusal;
 
 /// What the Authority Plane lists as revoked: the Hosts, by their identifier, and the keys, by
 /// their RFC 7638 thumbprint.

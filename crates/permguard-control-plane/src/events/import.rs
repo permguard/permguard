@@ -25,7 +25,7 @@ use permguard_host::membership::import::{
     Origins, Request,
 };
 use permguard_host::membership::task::{TaskContext, TaskHandler};
-use permguard_host::session::Refusal;
+use permguard_host::refusal::Refusal;
 use permguard_stream::engine::batch::SealedBatch;
 use permguard_stream::engine::ingest::Ship;
 

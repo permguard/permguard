@@ -168,7 +168,7 @@ impl permguard_host::membership::task::TaskHandler for Echo {
         &self,
         _context: &permguard_host::membership::task::TaskContext,
         body: &[u8],
-    ) -> Result<Vec<u8>, permguard_host::session::Refusal> {
+    ) -> Result<Vec<u8>, permguard_host::refusal::Refusal> {
         Ok(body.to_vec())
     }
 }
@@ -219,7 +219,7 @@ struct Endpoint {
     fingerprint: String,
     /// The Control Plane it runs, and the registrations that Control Plane holds.
     control: permguard_core::identifier::PermguardId,
-    registrations: Arc<permguard_host::membership::registration::control::ControlRegistrations>,
+    registrations: Arc<permguard_host::membership::registrations::ControlRegistrations>,
     /// Its facade and the Data Plane it runs: what its join at start asks.
     api: Arc<HostApi>,
     data: permguard_host_core::ids::PlaneId,
@@ -248,7 +248,7 @@ impl Endpoint {
 struct Follows {
     url: String,
     control: permguard_core::identifier::PermguardId,
-    registrations: Arc<permguard_host::membership::registration::control::ControlRegistrations>,
+    registrations: Arc<permguard_host::membership::registrations::ControlRegistrations>,
 }
 
 /// A Host on its own runtime: its Operations API over `certificate`, its Control Plane `stem`
@@ -402,7 +402,7 @@ fn launch_host(
                         tasks: Arc::clone(&tasks),
                     }),
                     sessions: Arc::clone(&tasks.live)
-                        as Arc<dyn permguard_host::membership::registration::registrar::Sessions>,
+                        as Arc<dyn permguard_host::registration::registrar::Sessions>,
                     mutations: Arc::clone(&mutations),
                     time: Arc::clone(&time),
                 },

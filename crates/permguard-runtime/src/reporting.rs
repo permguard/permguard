@@ -350,7 +350,7 @@ mod tests {
 
     use permguard_core::BoxFuture;
     use permguard_host::inventory::{Ack, digest};
-    use permguard_host::session::Refusal;
+    use permguard_host::refusal::Refusal;
 
     use super::*;
 

@@ -310,8 +310,8 @@ mod tests {
     use permguard_core::identifier::{HostId, Tenant};
     use permguard_host::authz::{Authorization, PublicGrant};
     use permguard_host::blocking::{Blocking, Store as Pool};
-    use permguard_host::membership::registration::testing::registrar_on;
     use permguard_host::platform::HeldPlatform;
+    use permguard_host::registration::testing::registrar_on;
     use permguard_host::time::TimeGuard;
     use permguard_host_core::ids::PlaneId;
     use tower::ServiceExt as _;

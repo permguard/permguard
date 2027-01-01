@@ -46,7 +46,7 @@ use crate::operations::journal::Initiator;
 use crate::operations::mutation::{
     Applied, Begin, Domain, Failure, MutationError, Observed, Outcome,
 };
-use crate::session::Refusal;
+use crate::refusal::Refusal;
 use permguard_host_core::ids::{OperationId, PlaneId};
 
 /// The mutation domain of a coordinator that is no shared Plane's: each Plane of one Host takes a

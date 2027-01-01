@@ -70,7 +70,7 @@ fn attest(root: &std::path::Path, host_id: &HostId, control: &crate::spaces::Spa
     for (name, der, key) in [("data", data, data_key), ("control", control, control_key)] {
         std::fs::write(
             root.join(format!("{name}.pem")),
-            crate::membership::registration::testing::pem(&der),
+            crate::registration::testing::pem(&der),
         )
         .expect("written");
         std::fs::write(root.join(format!("{name}.key")), key.serialize_pem()).expect("written");
@@ -176,7 +176,7 @@ impl Host {
         name: &str,
     ) -> (
         crate::first_contact::SigningCredential,
-        crate::membership::registration::keys::CredentialKey,
+        crate::registration::keys::CredentialKey,
     ) {
         let certificate = self.root.join(format!("{name}.pem"));
         let pem = std::fs::read_to_string(&certificate).expect("the credential reads");
@@ -188,8 +188,7 @@ impl Host {
                 certificate,
                 self.root.join(format!("{name}.key")),
             ),
-            crate::membership::registration::keys::CredentialKey::of_certificate(&der)
-                .expect("its key"),
+            crate::registration::keys::CredentialKey::of_certificate(&der).expect("its key"),
         )
     }
 
@@ -1600,7 +1599,7 @@ pub(crate) mod protocol {
     use super::*;
     use crate::api::testing::Recording;
     use crate::membership::member::{Connector, Exchange, Exchanged, Member, Target};
-    use crate::membership::registration::control::ControlRegistrations;
+    use crate::membership::registrations::ControlRegistrations;
     use crate::membership::service::Coordinating;
     use crate::operations::journal::Initiator as Who;
     use crate::operations::mutation::Mutations;
@@ -1614,7 +1613,7 @@ pub(crate) mod protocol {
             &self,
             _context: &crate::membership::task::TaskContext,
             body: &[u8],
-        ) -> Result<Vec<u8>, crate::session::Refusal> {
+        ) -> Result<Vec<u8>, crate::refusal::Refusal> {
             // How often it was reached, so a test tells a replay from a second answer (WP-4.4).
             if body == b"count?" {
                 static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1637,7 +1636,7 @@ pub(crate) mod protocol {
             }
             // A store the handler cannot reach now (WP-5.4).
             if body == b"unavailable?" {
-                return Err(crate::session::Refusal {
+                return Err(crate::refusal::Refusal {
                     code: permguard_core::codes::stream::STORE_UNAVAILABLE,
                     reason: "the store cannot answer now".to_owned(),
                 });
@@ -1651,13 +1650,13 @@ pub(crate) mod protocol {
             context: &crate::membership::task::TaskContext,
             body: &[u8],
             incidents: &dyn crate::membership::task::Incidents,
-        ) -> Result<Vec<u8>, crate::session::Refusal> {
+        ) -> Result<Vec<u8>, crate::refusal::Refusal> {
             // Two reports in one message: the second, the membership suspended, does nothing.
             if body == b"fork twice?" {
                 for _ in 0..2 {
                     incidents
                         .stream_forked("data/decisions/forked/run", 3)
-                        .map_err(|reason| crate::session::Refusal {
+                        .map_err(|reason| crate::refusal::Refusal {
                             code: permguard_core::codes::common::UNAVAILABLE,
                             reason,
                         })?;
@@ -1667,7 +1666,7 @@ pub(crate) mod protocol {
             if body == b"fork?" {
                 incidents
                     .stream_forked("data/decisions/forked/run", 3)
-                    .map_err(|reason| crate::session::Refusal {
+                    .map_err(|reason| crate::refusal::Refusal {
                         code: permguard_core::codes::common::UNAVAILABLE,
                         reason,
                     })?;
@@ -1848,28 +1847,25 @@ pub(crate) mod protocol {
                 }) as Arc<dyn crate::session::Service>;
                 let handle = crate::composition::MutationHandle::new(
                     Arc::clone(&mutations),
-                    crate::membership::registration::registrar::DOMAIN,
+                    crate::registration::registrar::DOMAIN,
                 )
                 .numbered_by(crate::spaces::SecurityCounter::new(
                     Arc::clone(&mutations) as Arc<dyn crate::operations::mutation::Engine>,
                     host.control_space().plane_id(),
                 ));
-                let registrar = crate::membership::registration::registrar::Registrar::open(
+                let registrar = crate::registration::registrar::Registrar::open(
                     host.control_space().plane_id(),
-                    Arc::new(
-                        crate::membership::registration::store::VolumeRegistrations::new(
-                            host._volume.root(),
-                            host.control_space().plane_id(),
-                        ),
-                    ),
+                    Arc::new(crate::registration::store::VolumeRegistrations::new(
+                        host._volume.root(),
+                        host.control_space().plane_id(),
+                    )),
                     handle,
                 )
                 .expect("the registrar opens");
                 let registrations = Arc::new(ControlRegistrations::new(
                     host.control_space().identifier().clone(),
                     registrar,
-                    Arc::clone(&tasks.live)
-                        as Arc<dyn crate::membership::registration::registrar::Sessions>,
+                    Arc::clone(&tasks.live) as Arc<dyn crate::registration::registrar::Sessions>,
                     authorization,
                     Arc::clone(&time),
                     max_staleness,
@@ -1878,7 +1874,7 @@ pub(crate) mod protocol {
                 // revocations: the test's revoked nothing, read at start.
                 registrations
                     .learn(
-                        &crate::membership::registration::revocations::Revoked::default(),
+                        &crate::registration::revocations::Revoked::default(),
                         &permguard_core::authz::Principal::identified(
                             crate::authz::testing::ISSUER.to_owned(),
                             host.control_space().identifier().clone(),
@@ -1956,7 +1952,7 @@ pub(crate) mod protocol {
             crate::session::testing::enroll(&registrations, &m.host.identity, now);
         }
         let (credential, key) = m.host.credential("data");
-        let data = crate::membership::registration::host::RingKey(
+        let data = crate::registration::host::RingKey(
             m.host
                 .rings
                 .iter()
@@ -1972,7 +1968,7 @@ pub(crate) mod protocol {
             &credential,
             &key,
             &[&data],
-            crate::membership::registration::record::Generation::Claim(
+            crate::registration::record::Generation::Claim(
                 held.as_ref().map_or(0, |held| held.generation + 1),
             ),
             held.as_ref()
@@ -2001,11 +1997,11 @@ pub(crate) mod protocol {
         fn exchange(
             &mut self,
             message: Vec<u8>,
-        ) -> permguard_core::BoxFuture<'_, Result<Vec<u8>, crate::session::Refusal>> {
+        ) -> permguard_core::BoxFuture<'_, Result<Vec<u8>, crate::refusal::Refusal>> {
             let result = match self.responder.receive(Frame::Task(message)) {
                 Ok(mut frames) => match frames.pop() {
                     Some(Frame::Task(answer)) => Ok(answer),
-                    Some(Frame::Refusal { code }) => Err(crate::session::Refusal {
+                    Some(Frame::Refusal { code }) => Err(crate::refusal::Refusal {
                         code: Box::leak(code.into_boxed_str()),
                         reason: "refused".to_owned(),
                     }),
@@ -2023,14 +2019,14 @@ pub(crate) mod protocol {
         /// them without waiting.
         fn receive(
             &mut self,
-        ) -> permguard_core::BoxFuture<'_, Result<Vec<u8>, crate::session::Refusal>> {
+        ) -> permguard_core::BoxFuture<'_, Result<Vec<u8>, crate::refusal::Refusal>> {
             let result = match self.watch.as_mut() {
                 Some(watch) => match watch.poll() {
                     Ok(Some(frame)) => Ok(frame),
                     Ok(None) => watch.heartbeat(),
                     Err(refusal) => Err(refusal),
                 },
-                None => Err(crate::session::Refusal {
+                None => Err(crate::refusal::Refusal {
                     code: permguard_core::codes::common::INVALID_ARGUMENT,
                     reason: "no watch".to_owned(),
                 }),
@@ -2056,7 +2052,7 @@ pub(crate) mod protocol {
                 permguard_host_core::published::Verified,
                 crate::session::ProvedRings,
             ),
-            crate::session::Refusal,
+            crate::refusal::Refusal,
         > {
             registered(self.member, self.coordinator);
             let now = permguard_core::time::unix_now();
@@ -2113,7 +2109,7 @@ pub(crate) mod protocol {
             target: Target,
         ) -> permguard_core::BoxFuture<
             '_,
-            Result<crate::membership::member::ProvedPeer, crate::session::Refusal>,
+            Result<crate::membership::member::ProvedPeer, crate::refusal::Refusal>,
         > {
             let result = self
                 .opened(
@@ -2137,7 +2133,7 @@ pub(crate) mod protocol {
             &self,
             target: Target,
             exchange: Exchange,
-        ) -> permguard_core::BoxFuture<'_, Result<Exchanged, crate::session::Refusal>> {
+        ) -> permguard_core::BoxFuture<'_, Result<Exchanged, crate::refusal::Refusal>> {
             let result = (|| {
                 let (mut responder, peer, rings) = self.opened(
                     &target,
@@ -2154,7 +2150,7 @@ pub(crate) mod protocol {
                 let answer = match responder.receive(Frame::Task(bytes))?.pop() {
                     Some(Frame::Task(answer)) => answer,
                     Some(Frame::Refusal { code }) => {
-                        return Err(crate::session::Refusal {
+                        return Err(crate::refusal::Refusal {
                             code: Box::leak(code.into_boxed_str()),
                             reason: "refused".to_owned(),
                         });
@@ -2176,7 +2172,7 @@ pub(crate) mod protocol {
             open: crate::membership::member::TaskOpen,
         ) -> permguard_core::BoxFuture<
             '_,
-            Result<crate::membership::member::TaskOpened, crate::session::Refusal>,
+            Result<crate::membership::member::TaskOpened, crate::refusal::Refusal>,
         > {
             let result = (|| {
                 let exporter = super::TASK_EXPORTER

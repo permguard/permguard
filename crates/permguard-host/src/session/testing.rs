@@ -19,14 +19,14 @@ use permguard_core::tls::ServerTrust;
 
 use crate::first_contact::SigningCredential;
 use crate::identity::Identity;
-use crate::membership::registration::control::{ControlRegistrations, ENROLL};
-use crate::membership::registration::host::RegisteringKey;
-use crate::membership::registration::keys::CredentialKey;
-use crate::membership::registration::record::{
+use crate::membership::registrations::{ControlRegistrations, ENROLL};
+use crate::registration::host::RegisteringKey;
+use crate::registration::keys::CredentialKey;
+use crate::registration::record::{
     Body, Countersigner, Enrollment, Generation, LIFETIME, Registration,
 };
-use crate::membership::registration::registrar::Registered;
-use crate::membership::registration::testing::Countersigning;
+use crate::registration::registrar::Registered;
+use crate::registration::testing::Countersigning;
 use crate::spaces::Space;
 use permguard_host_core::ids::PlaneId;
 

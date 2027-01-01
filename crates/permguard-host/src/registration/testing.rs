@@ -28,7 +28,7 @@ use crate::identity::Identity;
 use crate::keys::FileKeyProvider;
 use crate::keys::ring::testing::DATA_ATTEST;
 use crate::keys::ring::{Policy, Ring};
-use crate::session::Refusal;
+use crate::refusal::Refusal;
 use crate::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::rings::HOST_OPERATIONS;

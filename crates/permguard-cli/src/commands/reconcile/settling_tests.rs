@@ -1639,8 +1639,8 @@ fn sec_010_what_the_recovery_principal_cannot_read_is_missing_of_its_trail_alone
 #[test]
 fn sec_010_a_control_plane_keeps_what_was_revoked_at_its_registrations_and_memberships() {
     use permguard_host::membership::record::{Entry, Kind as Change};
-    use permguard_host::membership::registration::registrar::{self, EnrolledHost};
     use permguard_host::membership::security::{self as memberships, RecordedEntry};
+    use permguard_host::registration::registrar::{self, EnrolledHost};
 
     let enrolled = |name: u8| {
         let identifier = PermguardId::parse(&host(name)).expect("an identifier");

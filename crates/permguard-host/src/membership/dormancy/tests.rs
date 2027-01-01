@@ -631,9 +631,11 @@ async fn sec_003_revocations_older_than_max_staleness_admit_no_lease() {
     let m = Side::new("stale-m", false);
     let (clocks, c) = timed_coordinator("stale-c");
     let (id, _) = leased_once(&clocks, &c, &m).await;
-    c.host.store.require_revocations(Arc::new(
-        crate::membership::registration::revocations::Freshness::new(Duration::ZERO),
-    ));
+    c.host
+        .store
+        .require_revocations(Arc::new(crate::registration::revocations::Freshness::new(
+            Duration::ZERO,
+        )));
     assert!(
         matches!(
             c.host.store.revocations_stand(c.context.time.now_secs()),
@@ -744,9 +746,9 @@ async fn sec_003_a_revoked_host_stays_revoked_across_a_restart_and_is_never_resu
     ));
 
     // A restart that has not read the revocations yet resumes nothing, whoever's Host.
-    restarted.require_revocations(Arc::new(
-        crate::membership::registration::revocations::Freshness::new(Duration::from_secs(300)),
-    ));
+    restarted.require_revocations(Arc::new(crate::registration::revocations::Freshness::new(
+        Duration::from_secs(300),
+    )));
     restarted
         .revocations_stand(now)
         .expect_err("not read since start");

@@ -17,10 +17,10 @@ use permguard_host::holds::HoldStore;
 use permguard_host::platform::HeldPlatform;
 use permguard_host::time::TimeGuard;
 
-use permguard_host::membership::registration::keys::CredentialKey;
-use permguard_host::membership::registration::registrar::{self, Registrar, answer_of};
-use permguard_host::membership::registration::revocations::{self, Freshness, Learnt, Revoked};
-use permguard_host::membership::registration::store::SharedRegistrations;
+use permguard_host::registration::keys::CredentialKey;
+use permguard_host::registration::registrar::{self, Registrar, answer_of};
+use permguard_host::registration::revocations::{self, Freshness, Learnt, Revoked};
+use permguard_host::registration::store::SharedRegistrations;
 
 use crate::ingest::{self, Call, Judged, Registration, Stream};
 use crate::standing::Standing;

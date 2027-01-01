@@ -20,8 +20,8 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use permguard_host::membership::registration::host::RegisteredStore as _;
-use permguard_host::membership::registration::store::VolumeRegistered;
+use permguard_host::registration::host::RegisteredStore as _;
+use permguard_host::registration::store::VolumeRegistered;
 use support::hosts::{self, Cli, PREFIX, Scratch};
 
 const BILLING: &str =

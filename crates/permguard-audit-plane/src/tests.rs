@@ -28,19 +28,19 @@ use permguard_host::audit::{ActionSchema, Class, Engine, Stamp};
 use permguard_host::authz::Authorization;
 use permguard_host::keys::ring::{Policy, Ring};
 use permguard_host::platform::HeldPlatform;
+use permguard_host::refusal::Refusal as LinkRefusal;
 use permguard_host::restore::reconcile::Found;
-use permguard_host::session::Refusal as LinkRefusal;
 use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
 use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
 use permguard_objects::digest::Digest;
 
-use permguard_host::membership::registration::host::{RegisteringKey, RingKey};
-use permguard_host::membership::registration::keys::CredentialKey;
-use permguard_host::membership::registration::record::Generation;
-use permguard_host::membership::registration::registrar::space_key;
-use permguard_host::membership::registration::revocations::Revoked;
-use permguard_host::membership::registration::testing::{
+use permguard_host::registration::host::{RegisteringKey, RingKey};
+use permguard_host::registration::keys::CredentialKey;
+use permguard_host::registration::record::Generation;
+use permguard_host::registration::registrar::space_key;
+use permguard_host::registration::revocations::Revoked;
+use permguard_host::registration::testing::{
     TestHost, TestSpace, body as registration_body, signed,
 };
 
@@ -340,7 +340,7 @@ impl Default for Options {
         Self {
             settings: settings(),
             authorization: Authorization::closed(),
-            projection: Arc::new(permguard_host::membership::registration::testing::Discarding),
+            projection: Arc::new(permguard_host::registration::testing::Discarding),
             on_the_host: false,
             on_the_registrants_host: false,
             recovery: Vec::new(),
@@ -430,7 +430,7 @@ fn world_of(
                 .join(permguard_host::spaces::DIRECTORY)
                 .join(coordinating.to_string())
                 .join(permguard_host::spaces::DATA),
-            permguard_host::membership::registration::testing::coordinator_in(
+            permguard_host::registration::testing::coordinator_in(
                 &volume,
                 coordinating,
                 options.projection,
@@ -439,7 +439,7 @@ fn world_of(
     } else {
         (
             root.join("audit-plane"),
-            permguard_host::membership::registration::testing::coordinator_with(
+            permguard_host::registration::testing::coordinator_with(
                 &root.join("coordinator"),
                 coordinating,
                 options.projection,
@@ -542,7 +542,7 @@ impl World {
     fn enroll_at(&self, plane: &AuditPlane) {
         let host = self.call(&self.host_subject(), &["hosts.enroll"]);
         let challenge = plane.challenge(&host).expect("a challenge");
-        let enrollment = permguard_host::membership::registration::record::Enrollment::sign(
+        let enrollment = permguard_host::registration::record::Enrollment::sign(
             &self.host.identity,
             &challenge,
             self.now(),
@@ -562,7 +562,7 @@ impl World {
         keys: &[&dyn RegisteringKey],
         previous: Option<Digest>,
         generation: u64,
-    ) -> permguard_host::membership::registration::record::Registration {
+    ) -> permguard_host::registration::record::Registration {
         self.registration_at(&self.plane, space, keys, previous, generation)
     }
 
@@ -574,7 +574,7 @@ impl World {
         keys: &[&dyn RegisteringKey],
         previous: Option<Digest>,
         generation: u64,
-    ) -> permguard_host::membership::registration::record::Registration {
+    ) -> permguard_host::registration::record::Registration {
         let caller = self.call(&space.identifier.to_string(), &["members.join"]);
         let challenge = plane.challenge(&caller).expect("a challenge");
         let (mut made, signers) = registration_body(
@@ -2024,9 +2024,9 @@ fn a_hold_names_a_quarantined_batch_by_its_hosts_id_and_its_digest() {
 /// another boot beside a live `audit.ship` stream of the space is a clone.
 #[test]
 fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its_own_credential() {
-    use permguard_host::membership::registration::host::{RegisteringKey, RingKey};
-    use permguard_host::membership::registration::record::{Enrollment, Generation};
-    use permguard_host::membership::registration::testing::{TestHost, TestSpace, body, signed};
+    use permguard_host::registration::host::{RegisteringKey, RingKey};
+    use permguard_host::registration::record::{Enrollment, Generation};
+    use permguard_host::registration::testing::{TestHost, TestSpace, body, signed};
     use permguard_host_core::ids::PlaneId;
 
     let world = world("sec-019-register", AUDIT, record_naming(AUDIT, &[]));
@@ -2206,10 +2206,10 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
 /// never enrolled here, changes nothing.
 #[test]
 fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_keys_are_reported() {
-    use permguard_host::membership::registration::host::{RegisteringKey, RingKey};
-    use permguard_host::membership::registration::record::{Enrollment, Generation};
-    use permguard_host::membership::registration::report::{self, KeyReport, KeyReports};
-    use permguard_host::membership::registration::testing::{TestHost, TestSpace, body, signed};
+    use permguard_host::registration::host::{RegisteringKey, RingKey};
+    use permguard_host::registration::record::{Enrollment, Generation};
+    use permguard_host::registration::report::{self, KeyReport, KeyReports};
+    use permguard_host::registration::testing::{TestHost, TestSpace, body, signed};
     use permguard_host_core::ids::PlaneId;
 
     let world = world("sec-003-revoked", AUDIT, record_naming(AUDIT, &[]));
@@ -2496,7 +2496,7 @@ fn sec_047_no_registration_or_enrollment_commits_past_the_expiry_of_its_token() 
     };
     let host = w.call(&w.host_subject(), &["hosts.enroll"]);
     let challenge = w.plane.challenge(&host).expect("a challenge");
-    let enrollment = permguard_host::membership::registration::record::Enrollment::sign(
+    let enrollment = permguard_host::registration::record::Enrollment::sign(
         &w.host.identity,
         &challenge,
         w.now(),
@@ -2786,7 +2786,7 @@ fn sec_003_an_audit_plane_past_max_staleness_without_the_revocations_accepts_no_
         codes::common::UNAVAILABLE
     );
     let challenge = w.plane.challenge(&call).expect("a challenge");
-    let enrollment = permguard_host::membership::registration::record::Enrollment::sign(
+    let enrollment = permguard_host::registration::record::Enrollment::sign(
         &w.host.identity,
         &challenge,
         w.now(),
@@ -3459,10 +3459,10 @@ fn sec_007_sec_042_a_live_session_kept_in_the_store_refuses_a_clone_on_postgresq
 /// platform record and clock, the Authority Plane's revocations read once.
 fn second_plane(w: &World, tag: &str, own: &str) -> Arc<AuditPlane> {
     let root = scratch(tag);
-    let (registrar, _) = permguard_host::membership::registration::testing::coordinator_with(
+    let (registrar, _) = permguard_host::registration::testing::coordinator_with(
         &root.join("coordinator"),
         permguard_host_core::ids::PlaneId::from_bytes([0xa1; 16]),
-        Arc::new(permguard_host::membership::registration::testing::Discarding),
+        Arc::new(permguard_host::registration::testing::Discarding),
     );
     let data =
         permguard_host_core::storage::Dir::create_root(&root.join("audit-plane")).expect("dir");
@@ -4062,7 +4062,7 @@ fn earlier_epoch(
     binder: &permguard_host::identity::Identity,
     bound: Option<&[u8]>,
 ) -> (
-    permguard_host::membership::registration::record::EarlierEpoch,
+    permguard_host::registration::record::EarlierEpoch,
     permguard_objects::crypto::suite::SigningKey,
 ) {
     use permguard_objects::crypto::suite::{SigningKey, Suite};
@@ -4094,7 +4094,7 @@ fn earlier_epoch(
         )
         .unwrap();
     (
-        permguard_host::membership::registration::record::EarlierEpoch {
+        permguard_host::registration::record::EarlierEpoch {
             epoch,
             suite,
             keys: vec![public],
@@ -4107,8 +4107,8 @@ fn earlier_epoch(
 /// The Host enrolled, then its own space registered with its `host.operations` key and `earlier`.
 fn register_carrying(
     w: &World,
-    earlier: Vec<permguard_host::membership::registration::record::EarlierEpoch>,
-) -> Result<permguard_host::membership::registration::registrar::Registered, Refusal> {
+    earlier: Vec<permguard_host::registration::record::EarlierEpoch>,
+) -> Result<permguard_host::registration::registrar::Registered, Refusal> {
     w.enroll();
     let operations = RingKey(
         Arc::clone(&w.ring),
@@ -4348,7 +4348,7 @@ fn a_forged_binding_of_an_earlier_epoch_is_refused() {
     let record = record_naming(SUCCESSOR, &[AUDIT]);
     let w = world("earlier-forged", SUCCESSOR, record);
     let old = w.ring.epoch() - 1;
-    let stranger = permguard_host::membership::registration::testing::TestHost::of(
+    let stranger = permguard_host::registration::testing::TestHost::of(
         scratch("earlier-stranger"),
         "permguard://cluster.local/global/local-region",
     );
@@ -4388,12 +4388,12 @@ fn a_forged_binding_of_an_earlier_epoch_is_refused() {
         "c".repeat(43),
     );
     made.earlier = vec![ahead];
-    let signers: Vec<&dyn permguard_host::membership::registration::record::Countersigner> =
+    let signers: Vec<&dyn permguard_host::registration::record::Countersigner> =
         signers.iter().map(AsRef::as_ref).collect();
-    let refused = permguard_host::membership::registration::record::Registration::sign(
+    let refused = permguard_host::registration::record::Registration::sign(
         made,
         &w.host.identity,
-        &permguard_host::membership::registration::testing::Countersigning(
+        &permguard_host::registration::testing::Countersigning(
             &w.own.credential,
             w.own.key.thumbprint().to_owned(),
         ),
@@ -4411,12 +4411,12 @@ fn a_forged_binding_of_an_earlier_epoch_is_refused() {
         "c".repeat(43),
     );
     made.earlier = vec![carried];
-    let signers: Vec<&dyn permguard_host::membership::registration::record::Countersigner> =
+    let signers: Vec<&dyn permguard_host::registration::record::Countersigner> =
         signers.iter().map(AsRef::as_ref).collect();
-    let refused = permguard_host::membership::registration::record::Registration::sign(
+    let refused = permguard_host::registration::record::Registration::sign(
         made,
         &w.host.identity,
-        &permguard_host::membership::registration::testing::Countersigning(
+        &permguard_host::registration::testing::Countersigning(
             &w.billing.credential,
             w.billing.key.thumbprint().to_owned(),
         ),

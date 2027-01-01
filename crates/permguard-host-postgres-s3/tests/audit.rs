@@ -23,7 +23,7 @@ use permguard_host::audit::record::{AuditRecord, genesis};
 use permguard_host::audit::store::{Trails, export};
 use permguard_host::audit::{Class, Engine, HOST, Stamp, ship, trail, verify};
 use permguard_host::keys::ring::{Policy, Ring};
-use permguard_host::session::Refusal;
+use permguard_host::refusal::Refusal;
 use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
 use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::Dir;

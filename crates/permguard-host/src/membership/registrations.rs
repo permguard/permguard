@@ -33,13 +33,14 @@ use permguard_core::{AccessDenial, Refusal, codes};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-use super::keys::CredentialKey;
-use super::record::{Enrollment, Registration};
-use super::registrar::{Caller, Registered, Registrar, Sessions, answer_of};
-use super::revocations::{Freshness, Learnt, Revoked};
 use crate::authz::Authorization;
+use crate::refusal;
+use crate::registration::keys::CredentialKey;
+use crate::registration::record::{Enrollment, Registration};
+use crate::registration::registrar::{Caller, Registered, Registrar, Sessions, answer_of};
+use crate::registration::revocations::{Freshness, Learnt, Revoked};
 use crate::session::record::Operation;
-use crate::session::{self, Admitted, Member};
+use crate::session::{Admitted, Member};
 use crate::time::TimeGuard;
 use permguard_host_core::published::Presentation;
 
@@ -118,10 +119,15 @@ impl ControlRegistrations {
         &self,
         revoked: &Revoked,
         initiator: &Principal,
-    ) -> Result<Learnt, session::Refusal> {
+    ) -> Result<Learnt, refusal::Refusal> {
         let now = self.time.now_secs();
-        let learnt =
-            super::revocations::learn(&self.registrar, &self.own, revoked, initiator, now)?;
+        let learnt = crate::registration::revocations::learn(
+            &self.registrar,
+            &self.own,
+            revoked,
+            initiator,
+            now,
+        )?;
         self.revocations.read(now);
         Ok(learnt)
     }
@@ -213,7 +219,7 @@ impl ControlRegistrations {
         actor: &Actor,
         credential: &CredentialKey,
         operation: Operation,
-    ) -> Result<Option<Admitted>, session::Refusal> {
+    ) -> Result<Option<Admitted>, refusal::Refusal> {
         let authorized = match operation {
             Operation::Prove => self
                 .authorize(actor, JOIN)
@@ -222,7 +228,7 @@ impl ControlRegistrations {
                 self.authorize(actor, JOIN)
             }
         };
-        authorized.map_err(|denial| session::Refusal {
+        authorized.map_err(|denial| refusal::Refusal {
             code: denial.code(),
             reason: denial.message().to_owned(),
         })?;
@@ -234,19 +240,19 @@ impl ControlRegistrations {
             Actor::Authenticated(context) => match context.authorization_principal() {
                 Principal::Identifier { identifier, .. } => identifier.clone(),
                 _ => {
-                    return Err(session::Refusal::forbidden(
+                    return Err(refusal::Refusal::forbidden(
                         "a membership session is opened with a workload's token",
                     ));
                 }
             },
             _ => {
-                return Err(session::Refusal::forbidden(
+                return Err(refusal::Refusal::forbidden(
                     "a membership session is opened with an access token",
                 ));
             }
         };
         let registry = self.registrar.registry()?;
-        let unreadable = |why: String| session::Refusal {
+        let unreadable = |why: String| refusal::Refusal {
             code: codes::common::UNAVAILABLE,
             reason: format!("a registration held here does not read: {why}"),
         };
@@ -263,7 +269,7 @@ impl ControlRegistrations {
             }
         }
         let body = held.ok_or_else(|| {
-            session::Refusal::forbidden(format!(
+            refusal::Refusal::forbidden(format!(
                 "`{subject}` holds no registration here under the key its connection proves: the \
                  space registers first"
             ))
@@ -272,14 +278,14 @@ impl ControlRegistrations {
             .revoked(&body.host_id, &body.plane_id)
             .map_err(unreadable)?
         {
-            return Err(session::Refusal::forbidden(
+            return Err(refusal::Refusal::forbidden(
                 "the space's registration is revoked here: its Host or its credential key",
             ));
         }
         let host = registry
             .hosts
             .get(&body.host_id)
-            .ok_or_else(|| session::Refusal::forbidden("the space's Host is not enrolled here"))?;
+            .ok_or_else(|| refusal::Refusal::forbidden("the space's Host is not enrolled here"))?;
         let enrollment = URL_SAFE_NO_PAD
             .decode(&host.enrollment)
             .map_err(|_| unreadable("an enrollment held is not base64url".to_owned()))
@@ -306,10 +312,10 @@ impl ControlRegistrations {
     /// Refuses a call once its token no longer stands, or the Authority Plane's revocations have
     /// not been read since start or within `revocation.max_staleness`: asked at acceptance and in
     /// the commit, and at every frame of a membership session.
-    pub(crate) fn stands(&self, actor: &Actor) -> Result<(), session::Refusal> {
+    pub(crate) fn stands(&self, actor: &Actor) -> Result<(), refusal::Refusal> {
         self.authorization
             .token_stands(actor)
-            .map_err(|denial| session::Refusal {
+            .map_err(|denial| refusal::Refusal {
                 code: denial.code(),
                 reason: denial.message().to_owned(),
             })?;
@@ -340,15 +346,15 @@ mod tests {
     };
     use permguard_core::time::ManualClock;
 
-    use super::super::host::RingKey;
-    use super::super::record::{Enrollment, Generation};
-    use super::super::report::{self, KeyReport, KeyReports};
-    use super::super::revocations::Revoked;
-    use super::super::testing::{
+    use super::*;
+    use crate::registration::host::RingKey;
+    use crate::registration::record::{Enrollment, Generation};
+    use crate::registration::report::{self, KeyReport, KeyReports};
+    use crate::registration::revocations::Revoked;
+    use crate::registration::testing::{
         DATA_PLANE, ISSUER, Live, NOW, TestHost, TestSpace, body, coordinator_on, data_space,
         identifier, scratch, signed,
     };
-    use super::*;
     use crate::time::ManualMonotonic;
     use permguard_host_core::ids::PlaneId;
 
@@ -488,7 +494,7 @@ mod tests {
         generation: Generation,
         previous: Option<permguard_objects::digest::Digest>,
         boot: Option<[u8; 16]>,
-    ) -> super::super::record::Registration {
+    ) -> crate::registration::record::Registration {
         let data = RingKey(
             Arc::clone(&host.data),
             crate::composition::DATA_ATTEST.as_str(),
@@ -778,7 +784,7 @@ mod tests {
         fn report<'a>(
             &'a self,
             report: &'a KeyReport,
-        ) -> BoxFuture<'a, Result<(), session::Refusal>> {
+        ) -> BoxFuture<'a, Result<(), refusal::Refusal>> {
             Box::pin(async move {
                 self.0
                     .lock()

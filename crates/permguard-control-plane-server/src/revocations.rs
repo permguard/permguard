@@ -20,7 +20,7 @@
 //!
 //! The pass itself, retried at every tick, is `permguard_server::plane::revocations`, the one every
 //! coordinator runs; the rule that bounds how long the coordinator may go without a read is
-//! `permguard_host`'s (`membership::registration::revocations::Freshness`): before the first
+//! `permguard_host`'s (`registration::revocations::Freshness`): before the first
 //! successful read since start, and past `revocation.max_staleness` from the last one, the space's
 //! coordinator admits no enrollment, no lease and no registration (D-WP24a-6, D-WP88-1, D-WP84-1).
 
@@ -31,8 +31,8 @@ use permguard_core::authz::Principal;
 use permguard_core::identifier::{HostId, Kind, PermguardId};
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::composition::{Registration, RevokedHosts};
-use permguard_host::membership::registration::report;
-use permguard_host::membership::registration::revocations::Revoked;
+use permguard_host::registration::report;
+use permguard_host::registration::revocations::Revoked;
 use permguard_server::plane::in_process::{Authority, Parts};
 use permguard_server::plane::revocations::{Learning, Observed, Reporting, Watching, watch};
 

@@ -29,10 +29,10 @@ use permguard_host::authz::{AuthorityTrust, Authorization, PrincipalMapper};
 use permguard_host::first_contact::SigningCredential;
 use permguard_host::identity::Identity;
 use permguard_host::keys::ring::Ring;
-use permguard_host::membership::registration::control::ControlRegistrations;
-use permguard_host::membership::registration::keys::CredentialKey;
-use permguard_host::membership::registration::record::Generation;
-use permguard_host::membership::registration::registrar::{Registrar, Sessions};
+use permguard_host::membership::registrations::ControlRegistrations;
+use permguard_host::registration::keys::CredentialKey;
+use permguard_host::registration::record::Generation;
+use permguard_host::registration::registrar::{Registrar, Sessions};
 use permguard_host::session::CoordinatingSpace;
 use permguard_host::spaces::Space;
 use permguard_host::time::TimeGuard;
@@ -169,7 +169,7 @@ impl Trusted {
         let key_path = dir.join(format!("{stem}.key"));
         std::fs::write(
             &certificate,
-            permguard_host::membership::registration::testing::pem(&der),
+            permguard_host::registration::testing::pem(&der),
         )
         .expect("written");
         std::fs::write(&key_path, key.serialize_pem()).expect("written");
@@ -310,7 +310,7 @@ pub fn coordinating(
     let plane_id = coordinator.space.plane_id();
     let handle = permguard_host::composition::MutationHandle::new(
         Arc::clone(&coordinator.mutations),
-        permguard_host::membership::registration::registrar::DOMAIN,
+        permguard_host::registration::registrar::DOMAIN,
     )
     .numbered_by(permguard_host::spaces::SecurityCounter::new(
         Arc::clone(&coordinator.mutations) as Arc<dyn permguard_host::operations::mutation::Engine>,
@@ -319,7 +319,7 @@ pub fn coordinating(
     let registrar = Registrar::open(
         plane_id,
         Arc::new(
-            permguard_host::membership::registration::store::VolumeRegistrations::new(
+            permguard_host::registration::store::VolumeRegistrations::new(
                 coordinator.volume.root(),
                 plane_id,
             ),
@@ -342,7 +342,7 @@ pub fn coordinating(
     // the test Authority Plane revoked nothing.
     registrations
         .learn(
-            &permguard_host::membership::registration::revocations::Revoked::default(),
+            &permguard_host::registration::revocations::Revoked::default(),
             &permguard_core::authz::Principal::identified(
                 permguard_host::authz::testing::ISSUER.to_owned(),
                 coordinator.space.identifier().clone(),
@@ -451,7 +451,7 @@ pub fn register(
     {
         return Ok(());
     }
-    let data = permguard_host::membership::registration::host::RingKey(
+    let data = permguard_host::registration::host::RingKey(
         Arc::clone(ring),
         permguard_host::composition::DATA_ATTEST.as_str(),
     );

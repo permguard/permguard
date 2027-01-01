@@ -16,7 +16,7 @@ use permguard_host::composition::{CompositionError, Registration};
 use permguard_host::membership::contracts::Contract;
 use permguard_host::membership::record::{Role, TaskType};
 use permguard_host::membership::task::{TaskContext, TaskHandler};
-use permguard_host::session::Refusal;
+use permguard_host::refusal::Refusal;
 use serde::{Deserialize, Serialize};
 
 /// The task: named `<plane>.<verb>`, provided by the member that has something to report.

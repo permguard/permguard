@@ -11,8 +11,8 @@
 //! | the shared backend, when one is named | its Hosts' rows, by its plane id ([`InventoryStores`])   |
 //! | the Host's platform record           | whether it is the one named, one in `history`, or neither: not ready |
 
-use permguard_host::membership::registration::registrar;
-use permguard_host::membership::registration::store::SharedRegistrations;
+use permguard_host::registration::registrar;
+use permguard_host::registration::store::SharedRegistrations;
 use std::sync::{Arc, OnceLock};
 
 use permguard_core::PlaneContext;

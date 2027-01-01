@@ -25,10 +25,10 @@ use permguard_host::api::peer_planes::{Delivery, PeerServed, PeerServedPlanes};
 use permguard_host::audit::ship::{
     Ack, AuditPlane as Link, Batch, Destination, Heartbeat, HeartbeatAck, Shipper,
 };
-use permguard_host::membership::registration::host::{Coordinator, InProcess, Registrant};
-use permguard_host::membership::registration::keys::CredentialKey;
-use permguard_host::membership::registration::registrar::Registered;
-use permguard_host::session::Refusal;
+use permguard_host::refusal::Refusal;
+use permguard_host::registration::host::{Coordinator, InProcess, Registrant};
+use permguard_host::registration::keys::CredentialKey;
+use permguard_host::registration::registrar::Registered;
 use permguard_server::plane::in_process::Registrants;
 
 /// The Audit Plane's refusal, as a coordinator answers it.

@@ -28,8 +28,8 @@ use permguard_core::{AccessDenial, ErrorClass, PeerIdentity, codes};
 use serde::{Deserialize, Serialize};
 
 use super::{HostApi, Refusal};
-use crate::membership::registration::keys::CredentialKey;
-use crate::membership::registration::registrar::Registered;
+use crate::registration::keys::CredentialKey;
+use crate::registration::registrar::Registered;
 
 /// What a caller delivers to a shared Plane, as the bytes of its contract.
 #[derive(Debug, Clone, Copy)]

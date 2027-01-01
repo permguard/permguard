@@ -50,7 +50,8 @@ use crate::audit::Engine;
 use crate::composition::RegistrationSlot;
 use crate::first_contact::SigningCredential;
 use crate::keys::registry::Registry;
-use crate::membership::registration::keys::CredentialKey;
+use crate::refusal::Refusal;
+use crate::registration::keys::CredentialKey;
 use crate::time::TimeGuard;
 use permguard_host_core::published::{Presentation, Verified};
 
@@ -92,46 +93,6 @@ impl Frame {
         }
     }
 }
-
-/// Why a session ended before or instead of being established.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refusal {
-    /// What the peer is told.
-    pub code: &'static str,
-    /// What the audit record and the log say; never sent.
-    pub reason: String,
-}
-
-impl Refusal {
-    fn session(reason: impl Into<String>) -> Self {
-        Self {
-            code: codes::host::SESSION_REFUSED,
-            reason: reason.into(),
-        }
-    }
-
-    fn unavailable(reason: impl Into<String>) -> Self {
-        Self {
-            code: codes::common::UNAVAILABLE,
-            reason: reason.into(),
-        }
-    }
-
-    pub(crate) fn forbidden(reason: impl Into<String>) -> Self {
-        Self {
-            code: codes::common::FORBIDDEN,
-            reason: reason.into(),
-        }
-    }
-}
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.code, self.reason)
-    }
-}
-
-impl std::error::Error for Refusal {}
 
 /// What the coordinator knew of the member when a session was refused: recorded with the refusal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

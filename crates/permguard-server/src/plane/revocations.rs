@@ -17,7 +17,7 @@
 //! One pass for every coordinator that reads the list: the Audit Plane, the Inventory Plane, a
 //! Control Plane. What it does with what it read is the Plane's ([`Learning`]); the rule that
 //! bounds how long it may go without is `permguard_host`'s
-//! (`membership::registration::revocations`). A coordinator that holds registrations, the Audit
+//! (`registration::revocations`). A coordinator that holds registrations, the Audit
 //! Plane and a Control Plane, reports a revoked Host's keys through [`Reporting`] (CL Memberships:
 //! "Control and Audit Planes report a revoked Host's keys with `keys.report`").
 
@@ -29,9 +29,9 @@ use permguard_authority_contract::revocations::{HOST, KEY, RevocationList};
 use permguard_core::authz::Principal;
 use permguard_core::identifier::PermguardId;
 use permguard_core::{BoxFuture, codes};
-use permguard_host::membership::registration::report::{KeyReport, KeyReports};
-use permguard_host::membership::registration::revocations::Revoked;
-use permguard_host::session::Refusal;
+use permguard_host::refusal::Refusal;
+use permguard_host::registration::report::{KeyReport, KeyReports};
+use permguard_host::registration::revocations::Revoked;
 
 use super::in_process::{Authority, Parts, Registrants};
 
@@ -405,7 +405,7 @@ mod tests {
     /// older than `revocation.max_staleness`.
     #[test]
     fn sec_008_the_gauge_follows_the_revocations_read_and_their_staleness() {
-        use permguard_host::membership::registration::revocations::Freshness;
+        use permguard_host::registration::revocations::Freshness;
         let health = permguard_core::server::Health::new();
         health.lifecycle().enter(
             "inventory",

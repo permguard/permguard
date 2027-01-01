@@ -37,14 +37,12 @@ use permguard_host::keys::ring::store::RingStore as _;
 use permguard_host::keys::slots::files::FileSlots;
 use permguard_host::keys::slots::{Kind, SlotStore};
 use permguard_host::membership::files::FileMembers;
-use permguard_host::membership::registration::host::{
-    AtCoordinator, Registered, RegisteredStore as _,
-};
-use permguard_host::membership::registration::registrar::{RegistrationStore as _, Registry};
-use permguard_host::membership::registration::store::{
+use permguard_host::membership::store::MemberStore as _;
+use permguard_host::registration::host::{AtCoordinator, Registered, RegisteredStore as _};
+use permguard_host::registration::registrar::{RegistrationStore as _, Registry};
+use permguard_host::registration::store::{
     SharedRegistrations, VolumeRegistered, VolumeRegistrations,
 };
-use permguard_host::membership::store::MemberStore as _;
 use permguard_host::time::ClockMark as _;
 use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::Dir;

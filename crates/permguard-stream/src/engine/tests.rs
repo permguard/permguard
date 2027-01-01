@@ -4543,7 +4543,7 @@ fn sec_024_a_batch_the_receiving_plane_does_not_hold_is_refused_and_kept_nowhere
         fn receives(
             &self,
             resource: &permguard_core::authz::Resource,
-        ) -> Result<(), permguard_host::session::Refusal> {
+        ) -> Result<(), permguard_host::refusal::Refusal> {
             assert_eq!(
                 resource.to_string(),
                 ledger(1).to_string(),
@@ -4551,7 +4551,7 @@ fn sec_024_a_batch_the_receiving_plane_does_not_hold_is_refused_and_kept_nowhere
             );
             match self.0 {
                 None => Ok(()),
-                Some(code) => Err(permguard_host::session::Refusal {
+                Some(code) => Err(permguard_host::refusal::Refusal {
                     code,
                     reason: "refused".to_owned(),
                 }),
@@ -9652,10 +9652,10 @@ fn sec_038_a_run_refused_ledger_not_held_is_dropped_and_one_refused_tenant_fence
         fn receives(
             &self,
             _: &permguard_core::authz::Resource,
-        ) -> Result<(), permguard_host::session::Refusal> {
+        ) -> Result<(), permguard_host::refusal::Refusal> {
             match *self.0.lock().expect("held") {
                 None => Ok(()),
-                Some(code) => Err(permguard_host::session::Refusal {
+                Some(code) => Err(permguard_host::refusal::Refusal {
                     code,
                     reason: "fenced".to_owned(),
                 }),

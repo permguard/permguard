@@ -564,7 +564,7 @@
         "crates/permguard-host-core/src/statement.rs",
         "crates/permguard-host/src/keys/ring/tests.rs",
         "crates/permguard-host/src/audit/checkpoint.rs",
-        "crates/permguard-host/src/membership/registration/record.rs"
+        "crates/permguard-host/src/registration/record.rs"
       ],
       "line": "\\battested_binding\\(",
       "reason": "what a ring binding attests: a statement the Host identity's key signs, read whatever its validity, which is what the word means"

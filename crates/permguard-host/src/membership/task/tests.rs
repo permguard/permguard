@@ -3042,7 +3042,7 @@ async fn sec_007_another_boot_than_the_registrations_is_refused_as_a_clone() {
         .cloned()
         .expect("the registration held");
     let (credential, key) = copy.credential("data");
-    let data = crate::membership::registration::host::RingKey(
+    let data = crate::registration::host::RingKey(
         copy.rings
             .iter()
             .find(|ring| ring.id() == crate::keys::ring::testing::DATA_ATTEST)
@@ -3058,7 +3058,7 @@ async fn sec_007_another_boot_than_the_registrations_is_refused_as_a_clone() {
             &credential,
             &key,
             &[&data],
-            crate::membership::registration::record::Generation::Claim(held.generation + 1),
+            crate::registration::record::Generation::Claim(held.generation + 1),
             Some(permguard_objects::digest::Digest::parse(&held.digest).expect("a digest")),
             permguard_core::time::unix_now(),
         )

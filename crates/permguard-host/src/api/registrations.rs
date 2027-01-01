@@ -20,8 +20,8 @@ use permguard_core::{AccessDenial, ErrorClass, codes};
 use serde::{Deserialize, Serialize};
 
 use super::{HostApi, Refusal};
-use crate::membership::registration::keys::CredentialKey;
-use crate::membership::registration::registrar::Registered;
+use crate::registration::keys::CredentialKey;
+use crate::registration::registrar::Registered;
 
 /// A Host's enrollment: the COSE_Sign1 `permguard.host.enrollment.v1`, base64url.
 #[derive(Debug, Deserialize)]

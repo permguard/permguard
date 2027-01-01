@@ -29,9 +29,7 @@ use crate::authority::ChangeError;
 use crate::revocations::{self, Revocation, Revoked};
 use crate::state::{Item, Written};
 use crate::tokens::IssuedToken;
-use permguard_host::membership::registration::report::{
-    self as key_report, KeyReport, ReportedRegistration,
-};
+use permguard_host::registration::report::{self as key_report, KeyReport, ReportedRegistration};
 
 /// `POST /authority/v1/revocations/hosts`: the Host to revoke, by its identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

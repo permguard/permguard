@@ -1872,9 +1872,9 @@
     },
     {
       "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/registration/record.rs",
+      "source": "crates/permguard-host/src/registration/record.rs",
       "item": "Body::decode",
-      "entry": "permguard_host::membership::registration::record::Body::decode",
+      "entry": "permguard_host::registration::record::Body::decode",
       "max_input_bytes": 65536,
       "limit": "the payload of an envelope `Registration::decode` bounded first (`MAX_REGISTRATION_BYTES`, 64 KiB); at most 16 keys (WP-21)",
       "enforced_at_decoder": false,
@@ -1882,9 +1882,9 @@
     },
     {
       "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/registration/record.rs",
+      "source": "crates/permguard-host/src/registration/record.rs",
       "item": "Registration::decode",
-      "entry": "permguard_host::membership::registration::record::Registration::decode",
+      "entry": "permguard_host::registration::record::Registration::decode",
       "max_input_bytes": 65536,
       "limit": "`registration::record::MAX_REGISTRATION_BYTES` (64 KiB), checked by the decoder before it parses: a space's key registration, what a coordinator reads of a Host (WP-21)",
       "enforced_at_decoder": true,
@@ -1892,9 +1892,9 @@
     },
     {
       "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/registration/record.rs",
+      "source": "crates/permguard-host/src/registration/record.rs",
       "item": "EnrollmentBody::decode",
-      "entry": "permguard_host::membership::registration::record::EnrollmentBody::decode",
+      "entry": "permguard_host::registration::record::EnrollmentBody::decode",
       "max_input_bytes": 524288,
       "limit": "the payload of an envelope `Enrollment::decode` bounded first (`MAX_ENROLLMENT_BYTES`, 512 KiB) (WP-21)",
       "enforced_at_decoder": false,
@@ -1902,9 +1902,9 @@
     },
     {
       "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/registration/record.rs",
+      "source": "crates/permguard-host/src/registration/record.rs",
       "item": "Enrollment::decode",
-      "entry": "permguard_host::membership::registration::record::Enrollment::decode",
+      "entry": "permguard_host::registration::record::Enrollment::decode",
       "max_input_bytes": 524288,
       "limit": "`registration::record::MAX_ENROLLMENT_BYTES` (512 KiB), checked by the decoder before it parses, and at most `published::MAX_SUCCESSIONS` successions: a Host's enrollment at a coordinator (WP-21)",
       "enforced_at_decoder": true,
@@ -2333,22 +2333,22 @@
       "reason": "reads an envelope `Sign::decode` already bounded and parsed, registered and fuzzed; its headers were checked closed there"
     },
     {
-      "source": "crates/permguard-host/src/membership/registration/record.rs",
+      "source": "crates/permguard-host/src/registration/record.rs",
       "item": "Registration::verify",
       "reason": "reads a registration `Registration::decode` already bounded and parsed, registered and fuzzed; it only verifies signatures"
     },
     {
-      "source": "crates/permguard-host/src/membership/registration/keys.rs",
+      "source": "crates/permguard-host/src/registration/keys.rs",
       "item": "Alg::verify",
       "reason": "a signature check over bytes a registered decoder already read; it parses nothing"
     },
     {
-      "source": "crates/permguard-host/src/membership/registration/registrar.rs",
+      "source": "crates/permguard-host/src/registration/registrar.rs",
       "item": "Registrar::open",
       "reason": "the coordinating space's own registry on its Host's volume, at startup"
     },
     {
-      "source": "crates/permguard-host/src/membership/registration/report.rs",
+      "source": "crates/permguard-host/src/registration/report.rs",
       "item": "verify",
       "reason": "parses only through `Enrollment::decode` and `Registration::decode`, both registered and fuzzed, a JWK through `serde_json`, and at most `MAX_REGISTRATIONS` registrations"
     },

@@ -18,7 +18,7 @@ use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
 use permguard_host::authz::AuthorityTrust;
 use permguard_host::authz::server::UnderPublished;
 use permguard_host::credential::SpaceCredentials;
-use permguard_host::membership::registration::host::Followed;
+use permguard_host::registration::host::Followed;
 use permguard_outbound::registration::PeerCoordinator;
 
 use super::in_process::{Parts, Registrants};

@@ -57,7 +57,7 @@ use super::backlog::{
 use super::checkpoint::{Anchor, envelope_digest, read_unverified};
 use super::trail::{State, TrailStore, Unsealed};
 use super::{Class, EgressFloor, Engine, HANDOVER, HeldTrail, ShippedTrails, trail_name};
-use crate::session::Refusal;
+use crate::refusal::Refusal;
 use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 use permguard_host_core::storage::{Dir, format, write};
 
@@ -355,7 +355,7 @@ pub struct Heartbeat {
     pub host_id: HostId,
     pub boot_id: [u8; 16],
     /// The claim generation on a volume, the lease generation on a shared Host.
-    pub generation: crate::membership::registration::record::Generation,
+    pub generation: crate::registration::record::Generation,
     /// Each trail of the Host, its own and its spaces', in order, but those of a space restored and
     /// not reconciled yet: the Host has nothing true to say of them.
     pub trails: Vec<TrailHead>,
@@ -438,7 +438,7 @@ fn only_true(map: &mut Labelled, label: i64, name: &str) -> Result<bool, RecordE
 
 impl Heartbeat {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        use crate::membership::registration::record::Generation;
+        use crate::registration::record::Generation;
         if self.trails.len() > MAX_HEARTBEAT_TRAILS {
             return Err(RecordError(
                 "an audit.ship heartbeat names too many trails".to_owned(),
@@ -507,7 +507,7 @@ impl Heartbeat {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        use crate::membership::registration::record::Generation;
+        use crate::registration::record::Generation;
         bounded(bytes, MAX_BATCH_BYTES, "an audit.ship heartbeat")?;
         let mut map = Labelled::read(bytes, "an audit.ship heartbeat")?;
         let version = map.uint(1)?;
@@ -913,7 +913,7 @@ pub struct Pass {
     pub waiting: usize,
     /// The Audit Planes of the record's `history` that acknowledge none of the Host's trails any
     /// longer, every handover from them acknowledged by the active one: the Host's membership
-    /// there ends ([`crate::membership::registration::host::release`]).
+    /// there ends ([`crate::registration::host::release`]).
     pub released: Vec<String>,
     /// The refusals met, by trail: on `infrastructure_mismatch` the caller asks the Platform
     /// Plane's document again at once (Platform Plane, Refresh).

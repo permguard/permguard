@@ -28,8 +28,8 @@ use permguard_core::identifier::PermguardId;
 use permguard_host::audit::ship::{self, Shipper};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::inventory;
-use permguard_host::membership::registration::host::{Coordinator, SharedPeers};
-use permguard_host::session::Refusal;
+use permguard_host::refusal::Refusal;
+use permguard_host::registration::host::{Coordinator, SharedPeers};
 use permguard_host_core::ids::PlaneId;
 use serde::Deserialize;
 

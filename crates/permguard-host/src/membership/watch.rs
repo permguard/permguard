@@ -22,7 +22,8 @@ use permguard_core::codes;
 use super::record::{
     Lease, MAX_WATCH_KEYS, Status, TaskAnswer, TaskType, WatchEvent, WatchHint, WatchRequest,
 };
-use crate::session::{Refusal, Watching};
+use crate::refusal::Refusal;
+use crate::session::Watching;
 
 /// How long a quiet watch waits before it sends a heartbeat (owner decision).
 pub const HEARTBEAT: Duration = Duration::from_secs(15);

@@ -21,7 +21,7 @@ use crate::membership::record::Task;
 use crate::membership::task::{TaskContext, TaskHandler, TaskHandlers};
 use crate::membership::tests::protocol::{Loopback, Side, active_with, member};
 use crate::membership::tests::{Host, granting};
-use crate::session::Refusal;
+use crate::refusal::Refusal;
 use crate::time::TimeGuard;
 
 const LEDGER: &str = "plane/data/tenant/platform/profile/native/zone/z1/ledger/l1";
@@ -308,10 +308,10 @@ async fn world_of(tag: &str) -> World {
 struct Receipt(Option<&'static str>);
 
 impl crate::composition::RunReceipt for Receipt {
-    fn receives(&self, resource: &Resource) -> Result<(), crate::session::Refusal> {
+    fn receives(&self, resource: &Resource) -> Result<(), crate::refusal::Refusal> {
         match self.0 {
             None => Ok(()),
-            Some(code) => Err(crate::session::Refusal {
+            Some(code) => Err(crate::refusal::Refusal {
                 code,
                 reason: format!("`{resource}` is not kept"),
             }),

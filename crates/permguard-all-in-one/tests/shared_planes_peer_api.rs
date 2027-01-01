@@ -34,11 +34,9 @@ use permguard_core::identifier::{HostId, Kind, PermguardId, Uuid};
 use permguard_host::audit::ship::{Heartbeat, HeartbeatAck};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::inventory::{self, PlatformStanding, Report};
-use permguard_host::membership::registration::record::Generation;
-use permguard_host::membership::registration::registrar::{
-    RegistrationStore as _, Registry, space_key,
-};
-use permguard_host::membership::registration::store::VolumeRegistrations;
+use permguard_host::registration::record::Generation;
+use permguard_host::registration::registrar::{RegistrationStore as _, Registry, space_key};
+use permguard_host::registration::store::VolumeRegistrations;
 use permguard_host_core::ids::PlaneId;
 use permguard_peer_client::credentials::CertificateCredential;
 use permguard_peer_client::narrate::Silent;

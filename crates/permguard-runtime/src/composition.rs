@@ -82,7 +82,7 @@ type SharedPeersFactory = Box<
     dyn Fn(
             &Config,
             &permguard_core::ServerContext<'_>,
-        ) -> Result<Arc<dyn permguard_host::membership::registration::host::SharedPeers>>
+        ) -> Result<Arc<dyn permguard_host::registration::host::SharedPeers>>
         + Send
         + Sync,
 >;
@@ -780,8 +780,7 @@ impl Composition {
         F: Fn(
                 &Config,
                 &permguard_core::ServerContext<'_>,
-            )
-                -> Result<Arc<dyn permguard_host::membership::registration::host::SharedPeers>>
+            ) -> Result<Arc<dyn permguard_host::registration::host::SharedPeers>>
             + Send
             + Sync
             + 'static,

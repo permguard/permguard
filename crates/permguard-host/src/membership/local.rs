@@ -561,7 +561,7 @@ mod tests {
     use crate::identity::{self, Identity, Suite};
     use crate::keys::ring::Policy;
     use crate::keys::ring::testing::CONTROL_ATTEST;
-    use crate::session::Refusal;
+    use crate::refusal::Refusal;
     use crate::time::TimeGuard;
     use permguard_host_core::storage::volume::Volume;
 

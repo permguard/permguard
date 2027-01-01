@@ -49,7 +49,7 @@ use super::record::{
 use crate::first_contact::SigningCredential;
 use crate::identity::Identity;
 use crate::keys::ring::Ring;
-use crate::session::Refusal;
+use crate::refusal::Refusal;
 use permguard_host_core::ids::PlaneId;
 
 /// A coordinator the Host enrolls and registers at, as the platform record names it: the Audit

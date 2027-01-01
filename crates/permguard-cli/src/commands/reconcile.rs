@@ -44,13 +44,13 @@ use permguard_core::codes;
 use permguard_core::identifier::{HostId, Kind, PermguardId, Tenant, Uuid};
 use permguard_core::security::{Gap, MutationRegistry, SecuritySeq, Taken};
 use permguard_host::audit::checkpoint::Keys;
-use permguard_host::membership::registration::registrar::{Change, RegistrationStore, Unproved};
 use permguard_host::membership::security::Recorded;
 use permguard_host::membership::store::MemberStore;
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::{
     Applied, Applying, Begin, Engine, Failure as Refused, MutationError,
 };
+use permguard_host::registration::registrar::{Change, RegistrationStore, Unproved};
 use permguard_host::restore::reconcile::{
     self, Answers, Exported, Finding, Found, Numbered, Outcome, Segment, Shortfall, Snapshot,
     Standing,
@@ -1848,7 +1848,7 @@ fn decode(space: Option<&Space>, held: &[Numbered]) -> Result<Decoded, Gap> {
             permguard_control_plane::security::register(&mut catalog)
                 .map_err(registration_failed)?;
             let mut registrations = MutationRegistry::default();
-            permguard_host::membership::registration::registrar::register(&mut registrations)
+            permguard_host::registration::registrar::register(&mut registrations)
                 .map_err(registration_failed)?;
             let mut memberships = MutationRegistry::default();
             permguard_host::membership::security::register(&mut memberships)
@@ -2025,7 +2025,7 @@ fn volume_stores(held: &Volume, space: &Space) -> Result<Stores, Failure> {
                     )),
                 },
                 registrations: Arc::new(
-                    permguard_host::membership::registration::store::VolumeRegistrations::new(
+                    permguard_host::registration::store::VolumeRegistrations::new(
                         held.root(),
                         space.plane_id(),
                     ),
@@ -2074,7 +2074,7 @@ fn shared_stores(host: &super::shared::OfflineHost, space: &Space) -> Result<Sto
         _ => {
             let registrations = host
                 .shared
-                .handle::<permguard_host::membership::registration::store::SharedRegistrations>()
+                .handle::<permguard_host::registration::store::SharedRegistrations>()
                 .ok_or_else(|| Failure::internal("the shared backend keeps no registrations"))?;
             Ok(Stores::Control {
                 state: permguard_control_plane::security::State {

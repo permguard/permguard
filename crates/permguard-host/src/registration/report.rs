@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use super::keys::CredentialKey;
 use super::record::{Enrollment, Registration};
 use super::registrar::Registrar;
-use crate::session::Refusal;
+use crate::refusal::Refusal;
 
 /// The most registrations one report carries.
 pub const MAX_REGISTRATIONS: usize = 1024;

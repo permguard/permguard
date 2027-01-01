@@ -931,9 +931,7 @@ fn drain_receipt_samples() -> Vec<Sample> {
 
 fn registration_samples() -> Vec<Sample> {
     use permguard_core::identifier::PermguardId;
-    use permguard_host::membership::registration::record::{
-        Body, EnrollmentBody, Generation, RegisteredKey,
-    };
+    use permguard_host::registration::record::{Body, EnrollmentBody, Generation, RegisteredKey};
     use permguard_objects::crypto::suite::Suite;
     use permguard_objects::digest::Digest;
 
@@ -3798,7 +3796,7 @@ fn audit_samples() -> Vec<Sample> {
                 audit_plane: audit_plane(),
                 host_id: HOST_ID,
                 boot_id: [0xb1; 16],
-                generation: permguard_host::membership::registration::record::Generation::Claim(4),
+                generation: permguard_host::registration::record::Generation::Claim(4),
                 trails: vec![
                     ship::TrailHead {
                         trail: "operations:host".to_owned(),
@@ -3860,7 +3858,7 @@ fn audit_samples() -> Vec<Sample> {
                 audit_plane: audit_plane(),
                 host_id: HOST_ID,
                 boot_id: [0xb1; 16],
-                generation: permguard_host::membership::registration::record::Generation::Lease(9),
+                generation: permguard_host::registration::record::Generation::Lease(9),
                 trails: Vec::new(),
                 audit_rollback: Vec::new(),
                 stopping: false,

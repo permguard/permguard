@@ -20,8 +20,8 @@ use permguard_core::authz::Actor;
 use permguard_core::{AccessDenial, ChannelBinding, PeerIdentity, PeerSessionsReport, codes};
 
 use super::{HostApi, Refusal};
-use crate::membership::registration::control::ControlRegistrations;
-use crate::membership::registration::keys::CredentialKey;
+use crate::membership::registrations::ControlRegistrations;
+use crate::registration::keys::CredentialKey;
 use crate::session::{Context, CoordinatingSpace, Known, Responder, bounds};
 
 /// Whether the listener serves peer sessions, as `GET /host/v1/status` answers it: `reason` is
@@ -132,7 +132,7 @@ impl HostApi {
             if let (Some(context), Some(error)) = (&sessions.context, refusal.error()) {
                 context.refused(
                     &Known::default(),
-                    &crate::session::Refusal {
+                    &crate::refusal::Refusal {
                         code: error.code(),
                         reason: error.message().to_owned(),
                     },

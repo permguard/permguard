@@ -22,16 +22,16 @@ use permguard_host::authz::{Authorization, PrincipalMapper};
 use permguard_host::inventory::{
     Generation, Heartbeat, Membership, Report, SpaceReport, TenantServed, Usage, digest,
 };
-use permguard_host::membership::registration::record::Enrollment;
-use permguard_host::membership::registration::registrar::{
+use permguard_host::platform::HeldPlatform;
+use permguard_host::registration::record::Enrollment;
+use permguard_host::registration::registrar::{
     EnrolledHost, Registrar, RegistrationStore as _, Registry,
 };
-use permguard_host::membership::registration::revocations::Revoked;
-use permguard_host::membership::registration::store::VolumeRegistrations;
-use permguard_host::membership::registration::testing::{
+use permguard_host::registration::revocations::Revoked;
+use permguard_host::registration::store::VolumeRegistrations;
+use permguard_host::registration::testing::{
     TestHost, coordinator_on, coordinator_with, registrar_on,
 };
-use permguard_host::platform::HeldPlatform;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::Dir;

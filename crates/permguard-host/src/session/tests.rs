@@ -12,11 +12,11 @@ use permguard_core::time::ManualClock;
 use super::testing::{UnderCa, space_token};
 use super::*;
 use crate::membership::record::{Action, MembershipRequest};
-use crate::membership::registration::control::ControlRegistrations;
-use crate::membership::registration::host::RingKey;
-use crate::membership::registration::record::Generation;
+use crate::membership::registrations::ControlRegistrations;
 use crate::membership::tests::protocol::{Side, active, registered};
 use crate::membership::tests::{EXPORTER, Host};
+use crate::registration::host::RingKey;
+use crate::registration::record::Generation;
 use crate::time::{ManualMonotonic, TimeGuard};
 
 /// Whether the tests' one token is revoked: what the status list says of it.
@@ -421,7 +421,7 @@ async fn sec_008_a_revoked_expired_or_stale_token_is_refused_at_open_and_at_the_
     assert_eq!(refused.code, codes::common::UNAVAILABLE);
     c.registrations()
         .learn(
-            &crate::membership::registration::revocations::Revoked {
+            &crate::registration::revocations::Revoked {
                 hosts: Vec::new(),
                 keys: Vec::new(),
             },
@@ -498,10 +498,7 @@ async fn sec_025_sec_047_a_task_session_opens_only_under_a_token_holding_its_ope
     let without = testing::token_of(
         &space,
         &c.coordinating().identifier,
-        &[(
-            &[crate::membership::registration::control::JOIN],
-            "plane/control/*",
-        )],
+        &[(&[crate::membership::registrations::JOIN], "plane/control/*")],
         now() + 600,
     );
     let mut admitted = responder(&c, without, key.clone());
@@ -553,7 +550,7 @@ async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_
     std::fs::create_dir_all(&root).expect("a directory");
     std::fs::write(
         root.join("second.pem"),
-        crate::membership::registration::testing::pem(&der),
+        crate::registration::testing::pem(&der),
     )
     .expect("written");
     std::fs::write(root.join("second.key"), private.serialize_pem()).expect("written");

@@ -140,7 +140,7 @@ pub fn declaration(config: &permguard_core::Config) -> Declaration {
         .learns_revoked_hosts()
         // Key registration of the Hosts and spaces that follow it, on the Host's Peer API, each
         // change an operation of the transaction (Memberships, step 3).
-        .mutates(permguard_host::membership::registration::registrar::DOMAIN)
+        .mutates(permguard_host::registration::registrar::DOMAIN)
         .coordinates_registrations()
         .storage(STORAGE)
         .holds_tenants(TenantsHeld::WithZones)

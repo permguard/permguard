@@ -11,7 +11,7 @@ use permguard_core::assurance::EvidenceClass;
 use permguard_host::membership::record::{Action, Admits, Approval, ContractRole, EnrollAnswer, EnrollRequest, Entry, Grant, KeptProgress, Kind, LastSession, Lease, LeaseAnswer, LeaseRequest, Manifest, MembershipAnswer, MembershipRequest, Pending, ProgressAnswer, ReplayEntry, Role, Status, TaskAnswer, TaskMessage, TaskProgress, TaskType, Verdict, WatchEvent, WatchRequest};
 use permguard_host_core::statement::RingStatement;
 use permguard_host::membership::import;
-use permguard_host::membership::registration::record::{
+use permguard_host::registration::record::{
     Body, Enrollment, EnrollmentBody, Registration,
 };
 use permguard_host::membership::zone;

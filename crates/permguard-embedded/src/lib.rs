@@ -227,7 +227,7 @@ fn follow(context: &permguard_core::ServerContext<'_>) -> Result<(), String> {
     use permguard_host::authz::AuthorityTrust;
     use permguard_host::authz::server::UnderPublished;
     use permguard_host::credential::SpaceCredentials;
-    use permguard_host::membership::registration::host::Followed;
+    use permguard_host::registration::host::Followed;
     use permguard_outbound::registration::{PeerCoordinator, SpaceSources};
 
     let Some(followed) = context.extension::<Followed>() else {

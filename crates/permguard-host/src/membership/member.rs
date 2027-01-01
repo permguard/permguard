@@ -36,7 +36,7 @@ use super::{
 use crate::identity::Identity;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcome};
-use crate::session::Refusal;
+use crate::refusal::Refusal;
 use crate::session::record::Operation;
 use crate::spaces::Space;
 use crate::time::TimeGuard;

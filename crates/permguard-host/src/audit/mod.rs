@@ -503,28 +503,13 @@ pub const REGISTRY: &[ActionSchema] = &[
     // enrollment, registration, Host revoked, key revoked and report acknowledged, recorded at each
     // phase, and the change whole with the coordinator space's `security_seq`, in that space's own
     // trail, which `restore reconcile` replays.
-    mutation(
-        crate::membership::registration::registrar::AUDIT_ENROLLED,
-        SPACE,
-    ),
-    mutation(
-        crate::membership::registration::registrar::AUDIT_REGISTERED,
-        SPACE,
-    ),
-    mutation(
-        crate::membership::registration::registrar::AUDIT_HOST_REVOKED,
-        SPACE,
-    ),
-    mutation(
-        crate::membership::registration::registrar::AUDIT_KEY_REVOKED,
-        SPACE,
-    ),
-    mutation(
-        crate::membership::registration::registrar::AUDIT_REPORTED,
-        SPACE,
-    ),
+    mutation(crate::registration::registrar::AUDIT_ENROLLED, SPACE),
+    mutation(crate::registration::registrar::AUDIT_REGISTERED, SPACE),
+    mutation(crate::registration::registrar::AUDIT_HOST_REVOKED, SPACE),
+    mutation(crate::registration::registrar::AUDIT_KEY_REVOKED, SPACE),
+    mutation(crate::registration::registrar::AUDIT_REPORTED, SPACE),
     ActionSchema {
-        action: crate::membership::registration::registrar::AUDIT_RECORDED,
+        action: crate::registration::registrar::AUDIT_RECORDED,
         class: Class::Security,
         root: SPACE,
         facts: &[

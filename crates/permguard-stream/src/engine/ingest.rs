@@ -21,7 +21,7 @@ use permguard_core::codes;
 use permguard_core::identifier::HostId;
 use permguard_host::composition::MemberKeys;
 use permguard_host::membership::task::{Incidents, TaskContext, TaskHandler};
-use permguard_host::session::Refusal;
+use permguard_host::refusal::Refusal;
 use permguard_objects::cbor::Value;
 
 use super::codec::{Map, encode, uint};

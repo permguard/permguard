@@ -19,17 +19,17 @@ use permguard_core::codes;
 use permguard_core::identifier::{PermguardId, Uuid};
 use permguard_host::composition::MutationHandle;
 use permguard_host::jobs::SingleJobs as _;
-use permguard_host::membership::registration::host::{
+use permguard_host::refusal::Refusal;
+use permguard_host::registration::host::{
     Coordinator, RegisteredStore, Registering, Registrant, RingKey, Space,
 };
-use permguard_host::membership::registration::record::{Generation, Registration};
-use permguard_host::membership::registration::registrar::{Caller, DOMAIN, Registrar};
-use permguard_host::membership::registration::suite;
-use permguard_host::membership::registration::testing::{
+use permguard_host::registration::record::{Generation, Registration};
+use permguard_host::registration::registrar::{Caller, DOMAIN, Registrar};
+use permguard_host::registration::suite;
+use permguard_host::registration::testing::{
     DATA_PLANE, Live, NOW, TestHost, TestSpace, asker, body, data_space, enroll, principal,
     register, scratch, signed,
 };
-use permguard_host::session::Refusal;
 use permguard_host::spaces::SecurityCounter;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_postgres::host_state::HOST_LEASE;
@@ -125,10 +125,7 @@ fn sec_042_sec_007_a_live_clone_is_refused_by_every_instance_of_the_coordinator(
 
     // A challenge one instance issued is used at the other: one registry.
     let challenge = second_instance
-        .challenge(
-            &permguard_host::membership::registration::testing::asker(),
-            NOW,
-        )
+        .challenge(&permguard_host::registration::testing::asker(), NOW)
         .expect("a challenge");
     let (first, signers) = body(
         &host,
@@ -147,10 +144,7 @@ fn sec_042_sec_007_a_live_clone_is_refused_by_every_instance_of_the_coordinator(
 
     // A copy of the volume: another boot, a higher claim generation, the chain continued.
     let challenge = first_instance
-        .challenge(
-            &permguard_host::membership::registration::testing::asker(),
-            NOW,
-        )
+        .challenge(&permguard_host::registration::testing::asker(), NOW)
         .expect("a challenge");
     let (mut copy, signers) = body(
         &host,
@@ -215,10 +209,7 @@ fn sec_042_a_stale_registration_is_refused_by_every_instance_of_the_coordinator(
     enroll(&second_instance, &host);
 
     let challenge = first_instance
-        .challenge(
-            &permguard_host::membership::registration::testing::asker(),
-            NOW,
-        )
+        .challenge(&permguard_host::registration::testing::asker(), NOW)
         .expect("a challenge");
     let (first, signers) = body(
         &host,
@@ -248,10 +239,7 @@ fn sec_042_a_stale_registration_is_refused_by_every_instance_of_the_coordinator(
     // A new boot, no session live, under a claim below the one held, or under a lease.
     let next = |instance: &Registrar, generation, previous| {
         let challenge = instance
-            .challenge(
-                &permguard_host::membership::registration::testing::asker(),
-                NOW,
-            )
+            .challenge(&permguard_host::registration::testing::asker(), NOW)
             .expect("a challenge");
         let (mut next, signers) = body(&host, &space, &[&data], generation, previous, challenge);
         next.boot_id = [0xb3; 16];
@@ -309,11 +297,8 @@ fn token(
         Actor, ActorContext, AuthorizationDetail, Confirmation, Principal, Selector, TokenGrant,
     };
     Actor::Authenticated(ActorContext::of_token(
-        Principal::of_subject(
-            permguard_host::membership::registration::testing::ISSUER,
-            subject,
-        )
-        .expect("a principal"),
+        Principal::of_subject(permguard_host::registration::testing::ISSUER, subject)
+            .expect("a principal"),
         TokenGrant {
             details: vec![AuthorizationDetail {
                 selector: Selector::parse(selector).expect("a selector"),
@@ -341,10 +326,10 @@ fn token(
 #[test]
 fn sec_042_a_control_planes_registrations_hold_across_its_instances_on_postgresql() {
     use permguard_host::authz::Authorization;
-    use permguard_host::membership::registration::control::{ControlRegistrations, ENROLL, JOIN};
-    use permguard_host::membership::registration::record::Enrollment;
-    use permguard_host::membership::registration::revocations::Revoked;
-    use permguard_host::membership::registration::testing::{DATA_PLANE, Live, identifier};
+    use permguard_host::membership::registrations::{ControlRegistrations, ENROLL, JOIN};
+    use permguard_host::registration::record::Enrollment;
+    use permguard_host::registration::revocations::Revoked;
+    use permguard_host::registration::testing::{DATA_PLANE, Live, identifier};
     use permguard_host::time::TimeGuard;
 
     const CONTROL_PLANE: &str =
@@ -368,7 +353,7 @@ fn sec_042_a_control_planes_registrations_hold_across_its_instances_on_postgresq
     };
     let (first_instance, second_instance) = (control(), control());
     let reporter = permguard_core::authz::Principal::identified(
-        permguard_host::membership::registration::testing::ISSUER.to_owned(),
+        permguard_host::registration::testing::ISSUER.to_owned(),
         identifier(CONTROL_PLANE),
     );
     // Each instance's pass reads the revocations at once after its start: until then neither
@@ -729,7 +714,7 @@ fn sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrat
     let database = cases.next();
     let (first, second) = (instance(&database), instance(&database));
     let root = scratch("member-keys-postgresql");
-    permguard_host::membership::registration::testing::member_keys(&first, &root);
+    permguard_host::registration::testing::member_keys(&first, &root);
     // The other instance reads the same registry: every key the first registered, and what it
     // revoked.
     let registry = second.registry().expect("read");

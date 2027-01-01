@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use permguard_core::authz::Principal;
 use permguard_core::identifier::PermguardId;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask};
-use permguard_host::membership::registration::revocations::Revoked;
+use permguard_host::registration::revocations::Revoked;
 use permguard_inventory_plane::plane::Composition;
 use permguard_inventory_plane::{COMPONENT, Inventory};
 use permguard_server::plane::in_process::{Authority, Parts};

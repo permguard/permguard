@@ -34,11 +34,9 @@ use std::time::{Duration, Instant};
 
 use permguard_core::identifier::{HostId, Kind, PermguardId};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
-use permguard_host::membership::registration::host::RegisteredStore as _;
-use permguard_host::membership::registration::registrar::{
-    RegistrationStore as _, Registry, space_key,
-};
-use permguard_host::membership::registration::store::{VolumeRegistered, VolumeRegistrations};
+use permguard_host::registration::host::RegisteredStore as _;
+use permguard_host::registration::registrar::{RegistrationStore as _, Registry, space_key};
+use permguard_host::registration::store::{VolumeRegistered, VolumeRegistrations};
 use permguard_host_core::ids::PlaneId;
 use permguard_peer_client::credentials::{CertificateCredential, Listener};
 use permguard_peer_client::tls::{ServerTrusted, TlsOptions};
@@ -655,7 +653,7 @@ fn sec_007_sec_019_a_host_started_again_while_its_last_boot_ships_is_a_clone_unt
             (first.generation_kind.as_str(), first.generation),
             "{identifier}: the claim held"
         );
-        let registration = permguard_host::membership::registration::record::Registration::decode(
+        let registration = permguard_host::registration::record::Registration::decode(
             &again.bytes().expect("held"),
         )
         .expect("reads");

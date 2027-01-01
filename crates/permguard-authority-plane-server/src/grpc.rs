@@ -36,7 +36,7 @@ use crate::v1;
 use permguard_authority_contract::claims;
 use permguard_authority_contract::revocations::RevocationView;
 use permguard_authority_plane::identities::IdentityState;
-use permguard_host::membership::registration::report::ReportedRegistration;
+use permguard_host::registration::report::ReportedRegistration;
 
 /// The gRPC path of the token endpoint, which a caller asks without being authenticated first.
 pub(crate) const ISSUE_TOKEN_PATH: &str = "/permguard.authority.v1.TokenService/IssueToken";

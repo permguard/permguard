@@ -674,8 +674,8 @@ pub struct ImportReceipt {
 }
 
 impl ImportReceipt {
-    fn not_held(reason: String) -> permguard_host::session::Refusal {
-        permguard_host::session::Refusal {
+    fn not_held(reason: String) -> permguard_host::refusal::Refusal {
+        permguard_host::refusal::Refusal {
             code: permguard_core::codes::stream::LEDGER_NOT_HELD,
             reason,
         }
@@ -686,7 +686,7 @@ impl permguard_host::composition::RunReceipt for ImportReceipt {
     fn receives(
         &self,
         resource: &permguard_core::authz::Resource,
-    ) -> Result<(), permguard_host::session::Refusal> {
+    ) -> Result<(), permguard_host::refusal::Refusal> {
         let permguard_core::authz::Resource::Ledger {
             tenant,
             zone_id,
@@ -727,7 +727,7 @@ impl permguard_host::composition::RunReceipt for ImportReceipt {
                 "the tenant {tenant} is being deleted: none of its history is kept"
             ))),
             Some(permguard_core::fence::FenceState::Suspended) => {
-                Err(permguard_host::session::Refusal {
+                Err(permguard_host::refusal::Refusal {
                     code: permguard_core::codes::iam::TENANT_FENCED,
                     reason: format!("the tenant {tenant} is suspended: imported again later"),
                 })

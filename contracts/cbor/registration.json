@@ -1,6 +1,6 @@
 {
   "artifact": "a Host's enrollment at a coordinator and a space's key registration: the bodies their envelopes sign",
-  "authority": "req1-iam-community.md Key registration (members, WP-21); crates/permguard-host/src/membership/registration/record.rs",
+  "authority": "req1-iam-community.md Key registration (members, WP-21); crates/permguard-host/src/registration/record.rs",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {
     "host_enrollment_body": {

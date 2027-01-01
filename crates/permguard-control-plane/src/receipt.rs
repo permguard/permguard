@@ -25,7 +25,7 @@ use permguard_core::catalog::Selector;
 use permguard_core::codes;
 use permguard_core::fence::FenceState;
 use permguard_core::identifier::{LedgerId, ZoneId};
-use permguard_host::session::Refusal;
+use permguard_host::refusal::Refusal;
 
 use crate::fences::FenceStore;
 

@@ -437,7 +437,7 @@ mod tests {
         fn prove(
             &self,
             _target: Target,
-        ) -> permguard_core::BoxFuture<'_, Result<ProvedPeer, crate::session::Refusal>> {
+        ) -> permguard_core::BoxFuture<'_, Result<ProvedPeer, crate::refusal::Refusal>> {
             Box::pin(std::future::ready(Ok(self.0.clone())))
         }
 
@@ -445,7 +445,7 @@ mod tests {
             &self,
             _target: Target,
             _exchange: Exchange,
-        ) -> permguard_core::BoxFuture<'_, Result<Exchanged, crate::session::Refusal>> {
+        ) -> permguard_core::BoxFuture<'_, Result<Exchanged, crate::refusal::Refusal>> {
             panic!("identity verification must not send a membership or Task request")
         }
 
@@ -453,7 +453,7 @@ mod tests {
             &self,
             _target: Target,
             _open: TaskOpen,
-        ) -> permguard_core::BoxFuture<'_, Result<TaskOpened, crate::session::Refusal>> {
+        ) -> permguard_core::BoxFuture<'_, Result<TaskOpened, crate::refusal::Refusal>> {
             panic!("identity verification must not open a task session")
         }
     }

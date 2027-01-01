@@ -100,7 +100,7 @@ mod tests {
     };
     use permguard_host::membership::record::{ContractRole, Role};
     use permguard_host::membership::task::TaskContext;
-    use permguard_host::session::Refusal;
+    use permguard_host::refusal::Refusal;
 
     use super::*;
 

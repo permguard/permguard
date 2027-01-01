@@ -15,7 +15,6 @@
 //! | [`record`]      | the two messages, deterministic CBOR, their envelopes                    |
 //! | [`keys`]        | the algorithms, and the credential key a call proves                    |
 //! | [`registrar`]   | the coordinator's side: every check, the registry, the reports pending   |
-//! | [`control`]     | a Control Plane's registrations, as its Host's Peer API serves them      |
 //! | [`host`]        | the Host's side: enroll, register at every rotation, toward the Planes the platform record names and the Control Plane each space follows |
 //! | [`report`]      | a revoked Host's keys, reported to the Authority Plane and checked there |
 //! | [`revocations`] | what a coordinator learns of the Authority Plane's revocations, and how long it may go without |
@@ -26,7 +25,6 @@
 //! the lease generation, raised at every new holding. `previous` orders the registrations, so a
 //! rotation needs no new generation; another boot beside a live session is a clone, refused.
 
-pub mod control;
 pub mod host;
 pub mod keys;
 pub mod record;

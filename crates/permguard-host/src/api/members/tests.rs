@@ -62,12 +62,12 @@ struct DownConnector {
 }
 
 impl DownConnector {
-    fn down<T>(&self) -> permguard_core::BoxFuture<'_, Result<T, crate::session::Refusal>>
+    fn down<T>(&self) -> permguard_core::BoxFuture<'_, Result<T, crate::refusal::Refusal>>
     where
         T: Send + 'static,
     {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(std::future::ready(Err(crate::session::Refusal {
+        Box::pin(std::future::ready(Err(crate::refusal::Refusal {
             code: codes::common::UNAVAILABLE,
             reason: "the coordinator is down".to_owned(),
         })))
@@ -80,7 +80,7 @@ impl Connector for DownConnector {
         _target: crate::membership::member::Target,
     ) -> permguard_core::BoxFuture<
         '_,
-        Result<crate::membership::member::ProvedPeer, crate::session::Refusal>,
+        Result<crate::membership::member::ProvedPeer, crate::refusal::Refusal>,
     > {
         self.down()
     }
@@ -91,7 +91,7 @@ impl Connector for DownConnector {
         _open: crate::membership::member::TaskOpen,
     ) -> permguard_core::BoxFuture<
         '_,
-        Result<crate::membership::member::TaskOpened, crate::session::Refusal>,
+        Result<crate::membership::member::TaskOpened, crate::refusal::Refusal>,
     > {
         self.down()
     }
@@ -102,7 +102,7 @@ impl Connector for DownConnector {
         _exchange: crate::membership::member::Exchange,
     ) -> permguard_core::BoxFuture<
         '_,
-        Result<crate::membership::member::Exchanged, crate::session::Refusal>,
+        Result<crate::membership::member::Exchanged, crate::refusal::Refusal>,
     > {
         self.down()
     }
@@ -4255,7 +4255,7 @@ impl Connector for EndsMeanwhile {
         target: crate::membership::member::Target,
     ) -> permguard_core::BoxFuture<
         '_,
-        Result<crate::membership::member::ProvedPeer, crate::session::Refusal>,
+        Result<crate::membership::member::ProvedPeer, crate::refusal::Refusal>,
     > {
         self.end();
         self.down.prove(target)
@@ -4267,7 +4267,7 @@ impl Connector for EndsMeanwhile {
         open: crate::membership::member::TaskOpen,
     ) -> permguard_core::BoxFuture<
         '_,
-        Result<crate::membership::member::TaskOpened, crate::session::Refusal>,
+        Result<crate::membership::member::TaskOpened, crate::refusal::Refusal>,
     > {
         self.end();
         self.down.open_task(target, open)
@@ -4279,7 +4279,7 @@ impl Connector for EndsMeanwhile {
         exchange: crate::membership::member::Exchange,
     ) -> permguard_core::BoxFuture<
         '_,
-        Result<crate::membership::member::Exchanged, crate::session::Refusal>,
+        Result<crate::membership::member::Exchanged, crate::refusal::Refusal>,
     > {
         self.end();
         self.down.exchange(target, exchange)

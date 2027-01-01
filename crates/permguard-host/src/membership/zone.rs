@@ -50,8 +50,8 @@ use super::record::{Task, TaskType};
 use super::task::{TaskContext, TaskHandler};
 use super::{MembershipError, Store};
 use crate::operations::journal::Initiator;
+use crate::refusal::Refusal;
 use crate::secrets::{self, KeyVersion, ZoneKeys, ZonePurpose, ZoneTuple};
-use crate::session::Refusal;
 use crate::time::TimeGuard;
 use permguard_host_core::records::{Labelled, RecordError, encode, uint};
 

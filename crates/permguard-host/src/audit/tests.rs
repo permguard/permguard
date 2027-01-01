@@ -2504,7 +2504,7 @@ fn a_coordinating_spaces_registration_is_recorded_in_its_own_trail_never_the_hos
             ("security_number", Fact::Uint(1)),
         ];
         let mut event = AuditEvent::new(
-            crate::membership::registration::registrar::AUDIT_RECORDED,
+            crate::registration::registrar::AUDIT_RECORDED,
             Subject::System("registrar"),
         )
         .in_operation(&[7; 16], AuditPhase::Intent)
@@ -2853,7 +2853,7 @@ mod shipping {
         Ack, AuditPlane, Batch, Destination, Shipped, ShippedFloor, ShippedStore, Shipper,
         Shipping, VolumeShipped,
     };
-    use crate::session::Refusal;
+    use crate::refusal::Refusal;
 
     pub(super) const ZONE_ONE: &str = "plane/control/tenant/platform/profile/native/zone/z1";
     pub(super) const ZONE_TWO: &str = "plane/control/tenant/platform/profile/native/zone/z2";
@@ -4324,7 +4324,7 @@ mod shipping {
             .expect("an identifier"),
             host_id: permguard_core::identifier::HostId::from_bytes([1; 16]),
             boot_id: [2; 16],
-            generation: crate::membership::registration::record::Generation::Claim(1),
+            generation: crate::registration::record::Generation::Claim(1),
             trails: vec![head],
             audit_rollback: Vec::new(),
             stopping: false,

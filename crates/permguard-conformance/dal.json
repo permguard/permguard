@@ -106,11 +106,11 @@
       "reason": "the volume's implementation of `audit::ship::ShippedStore`, `host/shipped.cbor`, what the Audit Plane acknowledged of each trail"
     },
     {
-      "path": "crates/permguard-host/src/membership/registration/store.rs",
+      "path": "crates/permguard-host/src/registration/store.rs",
       "reason": "the volume's implementations of `registration::registrar::RegistrationStore`, a coordinating space's `members/registrations`, and of `registration::host::RegisteredStore`, the Host's `host/registered`"
     },
     {
-      "path": "crates/permguard-host/src/membership/registration/testing.rs",
+      "path": "crates/permguard-host/src/registration/testing.rs",
       "reason": "test support, behind `test-support`: a Host on a volume of its own, with its identity, rings and credentials, registering with a coordinator on either backend"
     },
     {

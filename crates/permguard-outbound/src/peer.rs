@@ -50,8 +50,9 @@ use permguard_host::authz::server::UnderPublished;
 use permguard_host::membership::member::{
     Connector, Exchange, Exchanged, ProvedPeer, Target, TaskChannel, TaskOpen, TaskOpened,
 };
+use permguard_host::refusal::Refusal;
 use permguard_host::session::record::Operation;
-use permguard_host::session::{Frame, ProvedRings, Refusal, check_proved, open_frame};
+use permguard_host::session::{Frame, ProvedRings, check_proved, open_frame};
 use permguard_host_core::published::Verified;
 
 use crate::registration::{Sources, SpaceSources};

@@ -221,9 +221,9 @@ impl Composition {
     /// plane id, its changes in its mutation domain `registrations`, numbered by its space's
     /// `security_seq`.
     pub fn serve_registrations(&self, context: &PlaneContext<'_>) {
-        use permguard_host::membership::registration::control::ControlRegistrations;
-        use permguard_host::membership::registration::registrar;
-        use permguard_host::membership::registration::store::SharedRegistrations;
+        use permguard_host::membership::registrations::ControlRegistrations;
+        use permguard_host::registration::registrar;
+        use permguard_host::registration::store::SharedRegistrations;
 
         self.registrations.get_or_init(|| {
             let unserved = |error: &dyn std::fmt::Display| {

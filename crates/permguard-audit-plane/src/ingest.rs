@@ -32,7 +32,7 @@ use permguard_host::audit::checkpoint::{self, Anchor, Keys, envelope_digest};
 use permguard_host::audit::record::{AuditRecord, FactValue, digest_of, genesis};
 use permguard_host::audit::ship::{Ack, Batch};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
-use permguard_host::membership::registration::keys::CredentialKey;
+use permguard_host::registration::keys::CredentialKey;
 use permguard_host_core::ids::PlaneId;
 
 use crate::plane::AuditPlane;

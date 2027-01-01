@@ -22,7 +22,7 @@ use crate::audit::ship::{
 };
 use crate::audit::store::Trails;
 use crate::audit::trail::TrailStore;
-use crate::session::Refusal;
+use crate::refusal::Refusal;
 
 const AUDIT: &str = "permguard://cluster.local/global/local-region/platform/audit-plane/default";
 

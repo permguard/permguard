@@ -1069,7 +1069,7 @@ pub struct SpaceMembers {
     pub secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
     /// The live task sessions of the memberships the space coordinates, by member space and boot:
     /// what its Control Plane's registrations tell a clone from a new boot by (SEC-007).
-    pub sessions: Option<Arc<dyn crate::membership::registration::registrar::Sessions>>,
+    pub sessions: Option<Arc<dyn crate::registration::registrar::Sessions>>,
 }
 
 /// Builds the [`Host`] from the collaborators composition resolved.
@@ -1851,7 +1851,7 @@ pub struct Registration {
     tenant_fences: Option<Arc<FenceGate>>,
     revoked_hosts: Option<Arc<RevocationSlot>>,
     registrations: Option<Arc<RegistrationSlot>>,
-    sessions: Option<Arc<dyn crate::membership::registration::registrar::Sessions>>,
+    sessions: Option<Arc<dyn crate::registration::registrar::Sessions>>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
     volume: Option<(
@@ -2416,15 +2416,12 @@ impl Registration {
     /// Host composes no volume, or gives the Plane no space.
     pub fn registrations(
         &self,
-    ) -> Option<Arc<dyn crate::membership::registration::registrar::RegistrationStore>> {
+    ) -> Option<Arc<dyn crate::registration::registrar::RegistrationStore>> {
         let (Some((root, _)), Some(space)) = (&self.volume, &self.space) else {
             return None;
         };
         Some(Arc::new(
-            crate::membership::registration::store::VolumeRegistrations::new(
-                root,
-                space.plane_id(),
-            ),
+            crate::registration::store::VolumeRegistrations::new(root, space.plane_id()),
         ))
     }
 
@@ -2633,7 +2630,7 @@ impl Registration {
     /// `false` when the Host composes no Peer API slot for the space.
     pub fn serve_registrations(
         &self,
-        registrations: Arc<crate::membership::registration::control::ControlRegistrations>,
+        registrations: Arc<crate::membership::registrations::ControlRegistrations>,
     ) -> Result<bool, CompositionError> {
         let Some(slot) = &self.registrations else {
             return Ok(false);
@@ -2651,9 +2648,7 @@ impl Registration {
     /// The live task sessions of the memberships the Plane's space coordinates: what its
     /// registrations refuse another boot beside as a clone (SEC-007); `None` for a space whose
     /// Host composes no Peer API slot for it.
-    pub fn sessions(
-        &self,
-    ) -> Option<Arc<dyn crate::membership::registration::registrar::Sessions>> {
+    pub fn sessions(&self) -> Option<Arc<dyn crate::registration::registrar::Sessions>> {
         self.sessions.clone()
     }
 
@@ -2668,7 +2663,7 @@ impl Registration {
     /// This Plane's registrations, once handed to the Host.
     pub fn registrations_served(
         &self,
-    ) -> Option<Arc<crate::membership::registration::control::ControlRegistrations>> {
+    ) -> Option<Arc<crate::membership::registrations::ControlRegistrations>> {
         self.registrations.as_ref().and_then(|slot| slot.get())
     }
 
@@ -4147,7 +4142,7 @@ pub trait RunReceipt: Send + Sync {
     /// the Plane does not hold, deleted or never created, and for a tenant fenced `deleting`, so
     /// its producer drops the run; `tenant_fenced` under `suspended`, sent again once `open`;
     /// `store_unavailable` when the Plane cannot say now. A refused batch is kept nowhere.
-    fn receives(&self, resource: &Resource) -> Result<(), crate::session::Refusal>;
+    fn receives(&self, resource: &Resource) -> Result<(), crate::refusal::Refusal>;
 }
 
 /// What a coordinator does of the Hosts the Authority Plane revoked (`req1-iam-community.md`,
@@ -4159,7 +4154,7 @@ pub trait RevokedHosts: Send + Sync {
 
     /// Whether the coordinator runs degraded now: the revocations not read within
     /// `revocation.max_staleness`, so it admits no enrollment and no lease
-    /// (`membership::registration::revocations::Freshness`).
+    /// (`registration::revocations::Freshness`).
     fn degraded(&self) -> bool;
 }
 
@@ -4206,14 +4201,14 @@ impl RevokedHosts for RevocationSlot {
 /// Key registration). Until it is filled, a call there is refused `unavailable`.
 #[derive(Default)]
 pub struct RegistrationSlot(
-    std::sync::OnceLock<Arc<crate::membership::registration::control::ControlRegistrations>>,
+    std::sync::OnceLock<Arc<crate::membership::registrations::ControlRegistrations>>,
 );
 
 impl RegistrationSlot {
     /// `registrations` are served from now on; filled once.
     pub fn fill(
         &self,
-        registrations: Arc<crate::membership::registration::control::ControlRegistrations>,
+        registrations: Arc<crate::membership::registrations::ControlRegistrations>,
     ) -> Result<(), String> {
         self.0
             .set(registrations)
@@ -4221,9 +4216,7 @@ impl RegistrationSlot {
     }
 
     /// The registrations served, once filled.
-    pub fn get(
-        &self,
-    ) -> Option<Arc<crate::membership::registration::control::ControlRegistrations>> {
+    pub fn get(&self) -> Option<Arc<crate::membership::registrations::ControlRegistrations>> {
         self.0.get().cloned()
     }
 }
@@ -4349,7 +4342,7 @@ impl FenceGate {
         &self,
         tenant: permguard_core::identifier::Tenant,
         call: &str,
-    ) -> Result<(), crate::session::Refusal> {
+    ) -> Result<(), crate::refusal::Refusal> {
         let held = match &*self
             .0
             .read()
@@ -4359,7 +4352,7 @@ impl FenceGate {
             Gate::Awaiting => None,
             Gate::Held(fences) => Some(Arc::clone(fences)),
         };
-        let unavailable = |reason: String| crate::session::Refusal {
+        let unavailable = |reason: String| crate::refusal::Refusal {
             code: permguard_core::codes::common::UNAVAILABLE,
             reason,
         };
@@ -4374,7 +4367,7 @@ impl FenceGate {
         if state.serves(FencedCall::Other) {
             Ok(())
         } else {
-            Err(crate::session::Refusal {
+            Err(crate::refusal::Refusal {
                 code: permguard_core::codes::iam::TENANT_FENCED,
                 reason: format!(
                     "the tenant `{tenant}` is fenced `{state}` on this coordinator: it serves no {call} of it"
@@ -4405,7 +4398,7 @@ impl RunReceipts {
 }
 
 impl RunReceipt for RunReceipts {
-    fn receives(&self, resource: &Resource) -> Result<(), crate::session::Refusal> {
+    fn receives(&self, resource: &Resource) -> Result<(), crate::refusal::Refusal> {
         let held = self
             .0
             .read()
@@ -4413,7 +4406,7 @@ impl RunReceipt for RunReceipts {
             .clone();
         match held {
             Some(receipt) => receipt.receives(resource),
-            None => Err(crate::session::Refusal {
+            None => Err(crate::refusal::Refusal {
                 code: permguard_core::codes::stream::STORE_UNAVAILABLE,
                 reason: "no Plane of this Host decides yet which stream runs it keeps".to_owned(),
             }),
@@ -5209,7 +5202,7 @@ mod tests {
             &self,
             _context: &crate::membership::task::TaskContext,
             body: &[u8],
-        ) -> Result<Vec<u8>, crate::session::Refusal> {
+        ) -> Result<Vec<u8>, crate::refusal::Refusal> {
             Ok(body.to_vec())
         }
     }

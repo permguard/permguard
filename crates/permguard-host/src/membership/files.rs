@@ -41,7 +41,7 @@ use permguard_host_core::storage::write::{read_view, replace_view};
 use permguard_host_core::storage::{Dir, StorageError, crash, format, sequence, tombstone};
 
 /// The directory of a space's membership side, below `spaces/<plane_id>/`.
-pub const DIRECTORY: &str = super::registration::store::MEMBERS;
+pub const DIRECTORY: &str = crate::registration::store::MEMBERS;
 pub const FORMAT: &str = "FORMAT";
 pub const JOURNAL: &str = "journal.cborseq";
 pub const SNAPSHOT: &str = "snapshot.cbor";
@@ -280,7 +280,7 @@ impl FileMembers {
         for name in names(&self.dir)? {
             match name.as_str() {
                 // The registry is the registrations' store, carried by theirs.
-                FORMAT | JOURNAL | super::registration::store::REGISTRY => {}
+                FORMAT | JOURNAL | crate::registration::store::REGISTRY => {}
                 SNAPSHOT => {
                     to.replace_summary(&view(&self.dir, SNAPSHOT)?)?;
                     carried += 1;

@@ -216,9 +216,9 @@ fn registrations(
     database: &pg::Database,
     imported: &mut Imported,
 ) -> Result<()> {
-    use permguard_host::membership::registration::host::RegisteredStore as _;
-    use permguard_host::membership::registration::registrar::RegistrationStore as _;
-    use permguard_host::membership::registration::store::{
+    use permguard_host::registration::host::RegisteredStore as _;
+    use permguard_host::registration::registrar::RegistrationStore as _;
+    use permguard_host::registration::store::{
         MEMBERS, REGISTRY, VolumeRegistered, VolumeRegistrations,
     };
 

@@ -200,28 +200,28 @@ fn handles(connected: &Connected, instance: &str) -> Result<Vec<Handle>> {
         Arc::new(consumer_runs(connected)),
         // The registrations: a coordinating space's registry, a row of its plane id, and the
         // Host's own enrollments and registrations, written under the Host's lease.
-        Arc::new(
-            permguard_host::membership::registration::store::SharedRegistrations {
-                space: {
-                    let database = database.clone();
-                    Box::new(move |plane| {
-                        Ok(Arc::new(permguard_host_postgres::registrations::PostgresRegistrations::new(
-                                database.clone(),
-                                plane,
-                            ))
-                                as Arc<
-                                    dyn permguard_host::membership::registration::registrar::RegistrationStore,
-                                >)
-                    })
-                },
-                host: Arc::new(
-                    permguard_host_postgres::registrations::SharedRegistered::new(
-                        database.clone(),
-                        instance,
-                    ),
-                ),
+        Arc::new(permguard_host::registration::store::SharedRegistrations {
+            space: {
+                let database = database.clone();
+                Box::new(move |plane| {
+                    Ok(Arc::new(
+                        permguard_host_postgres::registrations::PostgresRegistrations::new(
+                            database.clone(),
+                            plane,
+                        ),
+                    )
+                        as Arc<
+                            dyn permguard_host::registration::registrar::RegistrationStore,
+                        >)
+                })
             },
-        ),
+            host: Arc::new(
+                permguard_host_postgres::registrations::SharedRegistered::new(
+                    database.clone(),
+                    instance,
+                ),
+            ),
+        }),
     ])
 }
 

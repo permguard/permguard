@@ -41,10 +41,10 @@ use permguard_host::audit::ship::{
     Ack, AuditPlane, Batch, Destination, Heartbeat, HeartbeatAck, Pass, RolledBack, Shipper,
     Shipping, TrailHead, Unreadable,
 };
-use permguard_host::membership::registration::host::Registered;
-use permguard_host::membership::registration::record::Generation;
 use permguard_host::platform::HeldPlatform;
-use permguard_host::session::Refusal;
+use permguard_host::refusal::Refusal;
+use permguard_host::registration::host::Registered;
+use permguard_host::registration::record::Generation;
 use permguard_host_core::ids::PlaneId;
 use tokio::time::Instant;
 
@@ -659,7 +659,7 @@ pub(crate) mod tests {
 
     use std::sync::Mutex;
 
-    use permguard_host::membership::registration::host::{AtCoordinator, Made, SpaceRegistered};
+    use permguard_host::registration::host::{AtCoordinator, Made, SpaceRegistered};
 
     use super::*;
 

@@ -416,10 +416,9 @@ impl SigningCredential {
         if permguard_host_core::x509::key_of(&leaf).as_deref() != Some(thumbprint) {
             return Err("the credential's key changed since the registration named it".to_owned());
         }
-        let alg =
-            crate::membership::registration::keys::Alg::of_jose(signer.alg()).ok_or_else(|| {
-                "the credential's key signs with no algorithm a registration reads".to_owned()
-            })?;
+        let alg = crate::registration::keys::Alg::of_jose(signer.alg()).ok_or_else(|| {
+            "the credential's key signs with no algorithm a registration reads".to_owned()
+        })?;
         envelope
             .add(alg.cose(), kid, |bytes| signer.sign(bytes))
             .map_err(|error| error.to_string())

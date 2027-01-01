@@ -221,8 +221,7 @@ fn members(
         members.registrations = capabilities.slots.registrations.get(&plane_id).cloned();
         // Its open task sessions, what its registrar tells a clone by (SEC-007).
         members.sessions = prepared.memberships.live.get(&plane_id).map(|live| {
-            Arc::clone(live)
-                as Arc<dyn permguard_host::membership::registration::registrar::Sessions>
+            Arc::clone(live) as Arc<dyn permguard_host::registration::registrar::Sessions>
         });
     } else {
         let tasks = own.map(|own| own as Arc<dyn MirrorTasks>);

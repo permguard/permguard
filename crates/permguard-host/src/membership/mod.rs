@@ -33,7 +33,7 @@ pub mod local;
 pub mod member;
 pub mod progress;
 pub mod record;
-pub mod registration;
+pub mod registrations;
 pub mod replay;
 pub mod reset;
 pub mod security;
@@ -568,7 +568,7 @@ pub struct Store {
     revoked_hosts: RwLock<BTreeSet<HostId>>,
     /// When the revocations this side's memberships are held to were last read, against
     /// `revocation.max_staleness`: `None` on a side no Plane reads them for.
-    revocations: RwLock<Option<Arc<registration::revocations::Freshness>>>,
+    revocations: RwLock<Option<Arc<crate::registration::revocations::Freshness>>>,
     /// The `security_seq` of the space whose side this is, on a side that coordinates: each
     /// operation that writes the journal takes its next number, and one record carries every
     /// entry it wrote ([`security`]); `None` numbers nothing.
@@ -1071,7 +1071,7 @@ impl Store {
     /// then every `revocation.refresh`; before the first successful read, and past the bound from
     /// the last one, this coordinator admits nothing (Revocation, bounds; the one rule of
     /// `registration::revocations`).
-    pub fn require_revocations(&self, freshness: Arc<registration::revocations::Freshness>) {
+    pub fn require_revocations(&self, freshness: Arc<crate::registration::revocations::Freshness>) {
         *self
             .revocations
             .write()

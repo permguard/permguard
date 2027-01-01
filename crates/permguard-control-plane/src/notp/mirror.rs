@@ -23,7 +23,7 @@ use permguard_core::fence::FencedCall;
 use permguard_core::identifier::{LedgerId, Tenant, ZoneId};
 use permguard_core::{ApiError, codes};
 use permguard_host::membership::task::{TaskContext, TaskHandler};
-use permguard_host::session::Refusal;
+use permguard_host::refusal::Refusal;
 use permguard_notp::{
     FetchObjectsRequest, GetRefRequest, LedgerIds, ListLedgersAnswer, ListLedgersRequest,
     ListedLedger, MAX_LISTED_LEDGERS, MirrorOperation, MirrorRequest, NegotiatePullRequest,
