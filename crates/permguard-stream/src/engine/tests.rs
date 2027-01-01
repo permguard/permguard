@@ -11718,20 +11718,37 @@ fn a_forked_stream_keeps_no_other_from_being_left() {
             [ledger(other).to_string()],
             "what it held ships"
         );
-        let newest = producer
-            .produced_runs(&ledger(other))
-            .expect("read")
-            .last()
-            .expect("a run")
-            .run;
-        let texts: Vec<String> = producer
-            .produced_records(&ledger(other), &newest, 1, 10)
-            .expect("read")
-            .records
-            .into_iter()
-            .map(|(_, bytes)| String::from_utf8(bytes).expect("text"))
-            .collect();
-        assert!(texts.contains(&format!("stuck-{other}")), "{texts:?}");
+        let texts = |stream| -> Vec<String> {
+            let newest = producer
+                .produced_runs(&ledger(stream))
+                .expect("read")
+                .last()
+                .expect("a run")
+                .run;
+            producer
+                .produced_records(&ledger(stream), &newest, 1, 10)
+                .expect("read")
+                .records
+                .into_iter()
+                .map(|(_, bytes)| String::from_utf8(bytes).expect("text"))
+                .collect()
+        };
+        assert!(texts(other).contains(&format!("stuck-{other}")));
+
+        // Its successor approved, the next round leaves the forked one too, and its records ship.
+        producer
+            .succeed_after_fork(&ledger(forked), [9; 32], None)
+            .expect("approved");
+        producer.retain(&ENDED, &[]).expect("left");
+        assert!(!held(forked), "{forked}");
+        assert!(
+            producer
+                .due(&new)
+                .expect("due")
+                .contains(&ledger(forked).to_string())
+        );
+        let carried = texts(forked);
+        assert!(carried.contains(&format!("stuck-{forked}")), "{carried:?}");
     }
 }
 
