@@ -138,7 +138,9 @@ impl HostStreams {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
     use permguard_core::authz::Resource;
     use permguard_core::identifier::{HostId, Tenant};
@@ -155,8 +157,20 @@ mod tests {
         Inspect, Pass, PassAudit, Passed, StreamDescriptor, StreamIngest,
     };
 
-    /// A consumer of the stream `<0>/<1>` that keeps nothing.
-    struct Empty(&'static str, &'static str);
+    /// A consumer of the stream `<0>/<1>` that keeps nothing, and counts the batches it
+    /// heard another instance took.
+    pub(crate) struct Empty(&'static str, &'static str, AtomicUsize);
+
+    impl Empty {
+        pub(crate) fn of(plane: &'static str, stream_type: &'static str) -> Self {
+            Self(plane, stream_type, AtomicUsize::new(0))
+        }
+
+        /// How many batches it heard another instance took.
+        pub(crate) fn taken_elsewhere(&self) -> usize {
+            self.2.load(Ordering::SeqCst)
+        }
+    }
 
     impl StreamConsumerReads for Empty {
         fn runs(&self, _: &Resource) -> Result<Vec<ConsumedRun>, String> {
@@ -198,7 +212,9 @@ mod tests {
             unreachable!("no task ships it")
         }
         fn relay_to(&self, _: Wake) {}
-        fn heard(&self) {}
+        fn heard(&self) {
+            self.2.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     impl Pass for Empty {
@@ -250,7 +266,7 @@ mod tests {
     }
 
     fn keeping(name: &str, plane: &'static str, stream_type: &'static str) -> Served {
-        Served::default().with_consumer(name, Arc::new(Empty(plane, stream_type)))
+        Served::default().with_consumer(name, Arc::new(Empty::of(plane, stream_type)))
     }
 
     /// The Plane `plane`, which keeps the consumer of `stream`.
@@ -310,8 +326,10 @@ mod tests {
             .hold(
                 None,
                 &fixture(),
-                keeping("fixture/receipts", "fixture", "receipts")
-                    .with_consumer("fixture/receipts", Arc::new(Empty("fixture", "receipts"))),
+                keeping("fixture/receipts", "fixture", "receipts").with_consumer(
+                    "fixture/receipts",
+                    Arc::new(Empty::of("fixture", "receipts")),
+                ),
             )
             .expect_err("one stream twice");
         assert!(

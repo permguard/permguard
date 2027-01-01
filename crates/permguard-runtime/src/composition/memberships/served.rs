@@ -11,15 +11,17 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use permguard_core::planes::settings::FollowedControl;
 use permguard_host::api::{Assurance, Effective, HostApi, Replay};
-use permguard_host::composition::{Backend, Declaration, StreamShipping};
+use permguard_host::backend::Shared;
+use permguard_host::composition::{ArrivalsRelayed, Backend, Declaration, StreamShipping};
 use permguard_host::membership::appraisal::Appraisal;
 use permguard_host::membership::contracts::Contracts;
 use permguard_host::membership::local::{LocalKeys, LocalShipping, LocalTask};
 use permguard_host::membership::service::Coordinating;
 use permguard_host::membership::task::{LiveSessions, SharedSessions, TaskHandlers, Tasks};
-use permguard_host::membership::watch::Hub;
+use permguard_host::membership::watch::{Hub, Relayed};
 use permguard_host::session::CoordinatingSpace;
 use permguard_host::spaces::Space;
+use permguard_host::streams::Served as Streams;
 use permguard_host_core::ids::PlaneId;
 
 use super::super::Composition;
@@ -116,7 +118,13 @@ pub(in crate::composition) fn serve(
             .cloned(),
     );
     let hub = Arc::new(Hub::default());
-    let heard = heard(storage, capabilities, &hub);
+    let shared = storage.backend.shared();
+    let heard = heard(
+        shared.and_then(Shared::handle),
+        shared.and_then(Shared::handle),
+        capabilities.planes.all.as_deref(),
+        &hub,
+    );
     // A member opens every session, so it needs no listener to be one (`1-architecture/3`, A
     // member with no listener): a Host embedded in an application composes the same membership
     // side with no ingress when one of its Data Planes follows a Control Plane, each session
@@ -156,26 +164,27 @@ pub(in crate::composition) fn serve(
     })
 }
 
-/// Listens to the instances this one shares its backend with, when it has one.
-fn heard(storage: &OpenedStorage, capabilities: &Capabilities, hub: &Arc<Hub>) -> Heard {
-    let shared = storage.backend.shared();
+/// Listens to the instances this one shares its backend with, over the relays `hints` and `arrivals`
+/// of that backend: none on a volume, which is one process's.
+fn heard(
+    hints: Option<Arc<Relayed>>,
+    arrivals: Option<Arc<ArrivalsRelayed>>,
+    streams: Option<&Streams>,
+    hub: &Arc<Hub>,
+) -> Heard {
     // On a backend other instances share, a hint published here reaches the watches they
     // hold, and theirs the ones held here (WP-28.4); the listening lasts as the Host serves.
-    let hints = shared
-        .and_then(|shared| shared.handle::<permguard_host::membership::watch::Relayed>())
-        .map(|relayed| {
-            hub.relay_to(Arc::clone(&relayed.0));
-            relayed.0.listen(Arc::downgrade(hub))
-        });
+    let hints = hints.map(|relayed| {
+        hub.relay_to(Arc::clone(&relayed.0));
+        relayed.0.listen(Arc::downgrade(hub))
+    });
     // On a backend other instances share, a batch a consumer here acknowledges wakes the tails
     // waiting on them, and theirs the ones waiting here (iteration 04, WP-33.2).
-    let arrivals = capabilities
-        .planes
-        .all
-        .iter()
-        .flat_map(|streams| streams.consumers())
+    let arrivals = streams
+        .into_iter()
+        .flat_map(Streams::consumers)
         .filter_map(|(name, consumer)| {
-            let relayed = shared?.handle::<permguard_host::composition::ArrivalsRelayed>()?;
+            let relayed = arrivals.as_ref()?;
             // A stream is announced by its type alone.
             let stream = name.rsplit_once('/').map_or(name, |(_, of_type)| of_type);
             let announced = stream.to_owned();
@@ -644,5 +653,116 @@ fn followed_of(identified: &Identified, space: &Space) -> Result<Option<Followed
             permguard_core::planes::settings::followed_control(&placed.served.config)
         }
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use std::sync::{Mutex, Weak};
+
+    use permguard_core::authz::Resource;
+    use permguard_host::composition::ArrivalRelay;
+    use permguard_host::membership::record::{TaskType, WatchHint};
+    use permguard_host::membership::watch::Relay;
+
+    use super::*;
+    use crate::streams::tests::Empty;
+
+    /// What is called with each stream another instance announces.
+    type Heeds = Box<dyn Fn(&str) + Send + Sync>;
+
+    /// A backend two instances share, as the other one sees it: what this one sent, and who
+    /// listens here for as long as its listening is held.
+    #[derive(Default)]
+    struct Elsewhere {
+        sent: Mutex<Vec<String>>,
+        listening: Mutex<Vec<(Weak<()>, Heeds)>>,
+    }
+
+    impl Elsewhere {
+        fn listened_to_by(&self, heeds: Heeds) -> Box<dyn Any + Send + Sync> {
+            let held = Arc::new(());
+            let listening = (Arc::downgrade(&held), heeds);
+            self.listening.lock().expect("held").push(listening);
+            Box::new(held)
+        }
+
+        /// The other instance announces `stream`: how many listened.
+        fn announces(&self, stream: &str) -> usize {
+            let listening = self.listening.lock().expect("held");
+            listening
+                .iter()
+                .filter(|(held, _)| held.strong_count() > 0)
+                .map(|(_, heeds)| heeds(stream))
+                .count()
+        }
+    }
+
+    impl ArrivalRelay for Elsewhere {
+        fn send(&self, stream: &str) {
+            self.sent.lock().expect("held").push(stream.to_owned());
+        }
+
+        fn listen(&self, heard: Heeds) -> Box<dyn Any + Send + Sync> {
+            self.listened_to_by(heard)
+        }
+    }
+
+    impl Relay for Elsewhere {
+        fn send(&self, _: TaskType, _: &Resource, hint: &WatchHint) {
+            self.sent.lock().expect("held").push(hint.key.clone());
+        }
+
+        fn listen(&self, _: Weak<Hub>) -> Box<dyn Any + Send + Sync> {
+            self.listened_to_by(Box::new(|_| {}))
+        }
+    }
+
+    /// WP-28.4, WP-33.2: on a shared backend a Host listens to the hints and the arrivals of the
+    /// other instances for as long as it is served, each arrival heard by the consumers of its
+    /// stream alone, and tells them its own hints.
+    #[test]
+    fn the_other_instances_are_listened_to_for_as_long_as_it_is_held() {
+        let (hints, arrivals) = (
+            Arc::new(Elsewhere::default()),
+            Arc::new(Elsewhere::default()),
+        );
+        let (decisions, events) = (
+            Arc::new(Empty::of("control", "decisions")),
+            Arc::new(Empty::of("control", "events")),
+        );
+        let streams = Streams::default()
+            .with_consumer("control/decisions", Arc::clone(&decisions) as _)
+            .with_consumer("control/events", Arc::clone(&events) as _);
+        let hub = Arc::new(Hub::default());
+
+        let heard = heard(
+            Some(Arc::new(Relayed(Arc::clone(&hints) as _))),
+            Some(Arc::new(ArrivalsRelayed(Arc::clone(&arrivals) as _))),
+            Some(&streams),
+            &hub,
+        );
+
+        hub.publish(
+            TaskType::POLICY_MIRROR,
+            &Resource::parse("plane/control/tenant/platform/profile/native/zone/z1")
+                .expect("a resource"),
+            &WatchHint {
+                key: "ledger/l1".to_owned(),
+                head: "sha256:ab".to_owned(),
+                counter: 3,
+            },
+        );
+        assert_eq!(*hints.sent.lock().expect("held"), ["ledger/l1"]);
+        assert_eq!(hints.announces(""), 1, "the hints are listened to");
+        assert_eq!(arrivals.announces("decisions"), 2, "by each consumer");
+        assert_eq!(
+            (decisions.taken_elsewhere(), events.taken_elsewhere()),
+            (1, 0)
+        );
+        drop(heard);
+        assert_eq!(hints.announces("") + arrivals.announces("decisions"), 0);
     }
 }
