@@ -1000,6 +1000,11 @@ securityContext:
 # storage under `dataPlane.groupDefaults.persistence`, and take `size` and `storageClass` from here
 # when they leave them empty.
 #
+# Every claim is kept: an upgrade that turns its workload off, a rollback and an uninstall leave it,
+# with the keys in it, and its deletion is an operation of its own (`kubectl delete pvc`, NOTES.txt).
+# The same release, installed again in its namespace, takes it back; a release of another name is
+# refused it, with the commands that hand it over.
+#
 # `emptyDir` by default, and that is a real decision rather than a placeholder: with `autogenerate`
 # on, a pod that loses this directory mints itself a new signing key on restart, which is fine for a
 # test environment and wrong for anything issuing tokens somebody else verifies.

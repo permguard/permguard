@@ -37,6 +37,11 @@ is cut.
   `hostControls.storage.backend`, `.postgresql` and `.s3` are refused: they stated one store for every Host of the release.
 - **The Helm chart's all-in-one runs the Planes its configuration names.**
   Its environment named all six, so `authorityPlane.enabled: false` published the Authority Plane elsewhere and still ran one, and `allInOne.extraConfig.runtime.planes` was not read.
+- **The Helm chart keeps the volume of every single workload, as it keeps those of the Data Plane groups.**
+  Before, an uninstall deleted the claim of the Control, Platform, Audit and Inventory Plane and of the all-in-one, with the keys, the state and the trail in it, and so did an upgrade that turned the workload off.
+  Each carries `helm.sh/resource-policy: keep` now, and with `persistence.perReplica` its StatefulSet says `Retain`.
+  An uninstall leaves them: list them with `kubectl get pvc --selector app.kubernetes.io/instance=<release>`, and delete them with `kubectl delete pvc` once nothing needs them.
+  The same release installed again in its namespace takes them back, and a release of another name is refused them, and the names kept in `<fullname>-names`, with the commands that hand them over.
 - **For a gRPC method a document writes in `x-grpc-unmapped-rpcs`, the entry says who may ask it.**
   Each carries an `x-permguard-endpoint`, as an operation does.
 - **A membership's task a server does not know is refused as not served, by its name.**

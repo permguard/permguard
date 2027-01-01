@@ -15,6 +15,7 @@
 //! | bootstrap        | the bundle's identities bound to the infrastructure's sources, the trust root's by `anchor`      |
 //! | bundles judged   | every rendered bundle, each CI shape's too, judged as `authority bootstrap` judges it            |
 //! | Authority Plane  | `authorityPlane.enabled: false`: none runs, the one `platformPlane.authority` names is used      |
+//! | claims           | every claim is kept, and taken back by its own release alone                                     |
 //! | rollout          | a Deployment over a claim, the all-in-one's too, is recreated; one without surges               |
 //! | service links    | no pod, the drain Job's included, takes Service links under a release named `permguard`         |
 //! | development      | the signing ring, the mirror and the decision log composed as the Docker all-in-one; none above |
@@ -25,7 +26,9 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -1096,6 +1099,280 @@ fn every_deployment_over_a_claim_is_recreated() {
             recreated.iter().any(|seen| seen == name),
             "{name} over its claim: {recreated:?}"
         );
+    }
+}
+
+/// Every claim the chart makes outlives the workload that mounts it: turned off, rolled back to a
+/// revision without it or uninstalled, since it holds its Host's keys, state and trail. A claim Helm
+/// makes says so to Helm, and one a StatefulSet makes says so to Kubernetes. Judged from what the
+/// workloads mount, over every shape of CI and every workload, so a workload added without it fails
+/// here.
+#[test]
+fn every_claim_of_every_workload_is_kept() {
+    let mut mounted = BTreeSet::new();
+    let mut judge = |what: &str, rendered: &Rendered| {
+        for claim in rendered.all("PersistentVolumeClaim") {
+            assert_eq!(
+                claim["metadata"]["annotations"]["helm.sh/resource-policy"], "keep",
+                "{what}: {claim}"
+            );
+        }
+        for workload in rendered.all("Deployment") {
+            let volumes = &workload["spec"]["template"]["spec"]["volumes"];
+            for volume in volumes.as_array().into_iter().flatten() {
+                if let Some(claim) = volume["persistentVolumeClaim"]["claimName"].as_str() {
+                    assert!(
+                        rendered.has("PersistentVolumeClaim", claim),
+                        "{what}: {claim} is mounted and the chart makes it"
+                    );
+                    mounted.insert(claim.to_owned());
+                }
+            }
+        }
+        for workload in rendered.all("StatefulSet") {
+            let name = workload["metadata"]["name"].as_str().unwrap();
+            assert_eq!(
+                workload["spec"]["persistentVolumeClaimRetentionPolicy"],
+                json!({ "whenScaled": "Retain", "whenDeleted": "Retain" }),
+                "{what}: {name}"
+            );
+            mounted.insert(format!("{name}/state"));
+        }
+    };
+    for shape in &ci_shapes() {
+        let what = shape.join(" ");
+        judge(
+            &what,
+            &template(shape).unwrap_or_else(|error| panic!("`{what}` renders: {error}")),
+        );
+    }
+    for values in &workloads() {
+        judge(values, &render(values));
+    }
+    let per_replica =
+        format!("persistence: {{ enabled: true, perReplica: true }}\n{SHARED_PLANES}");
+    judge(&per_replica, &render(&per_replica));
+    for workload in [
+        "control-plane",
+        "platform-plane",
+        "audit-plane",
+        "inventory-plane",
+    ] {
+        for claim in [
+            format!("permguard-{workload}"),
+            format!("permguard-{workload}/state"),
+        ] {
+            assert!(mounted.contains(&claim), "{claim} is judged: {mounted:?}");
+        }
+    }
+    for claim in ["permguard-all-in-one", "permguard-data-plane-default/state"] {
+        assert!(mounted.contains(claim), "{claim} is judged: {mounted:?}");
+    }
+}
+
+/// What a cluster serves of what the chart renders: the API and its version, and its resources.
+const SERVED: [(&str, &[(&str, &str)]); 5] = [
+    (
+        "v1",
+        &[
+            ("configmaps", "ConfigMap"),
+            ("persistentvolumeclaims", "PersistentVolumeClaim"),
+            ("services", "Service"),
+            ("serviceaccounts", "ServiceAccount"),
+        ],
+    ),
+    (
+        "apps/v1",
+        &[
+            ("deployments", "Deployment"),
+            ("statefulsets", "StatefulSet"),
+        ],
+    ),
+    (
+        "networking.k8s.io/v1",
+        &[("networkpolicies", "NetworkPolicy")],
+    ),
+    (
+        "policy/v1",
+        &[("poddisruptionbudgets", "PodDisruptionBudget")],
+    ),
+    (
+        "autoscaling/v2",
+        &[("horizontalpodautoscalers", "HorizontalPodAutoscaler")],
+    ),
+];
+
+/// An API server that answers what Helm asks of a cluster before it installs: its discovery
+/// ([`SERVED`]), and `objects` by their path. It lives as long as the test that asks it.
+fn cluster(objects: BTreeMap<String, Value>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mut answers = objects;
+    answers.extend([
+        (
+            "/version".to_owned(),
+            json!({ "major": "1", "minor": "33", "gitVersion": "v1.33.0" }),
+        ),
+        (
+            "/api".to_owned(),
+            json!({ "kind": "APIVersions", "versions": ["v1"] }),
+        ),
+        (
+            "/apis".to_owned(),
+            json!({
+                "kind": "APIGroupList",
+                "apiVersion": "v1",
+                "groups": SERVED
+                    .iter()
+                    .filter_map(|(api, _)| api.split_once('/').map(|(group, version)| (api, group, version)))
+                    .map(|(api, group, version)| {
+                        let version = json!({ "groupVersion": api, "version": version });
+                        json!({ "name": group, "versions": [version], "preferredVersion": version })
+                    })
+                    .collect::<Vec<_>>(),
+            }),
+        ),
+    ]);
+    for (api, resources) in SERVED {
+        let root = if api.contains('/') { "/apis" } else { "/api" };
+        let resources = resources
+            .iter()
+            .map(|(name, kind)| json!({ "name": name, "namespaced": true, "kind": kind, "verbs": ["get"] }))
+            .collect::<Vec<_>>();
+        answers.insert(
+            format!("{root}/{api}"),
+            json!({ "kind": "APIResourceList", "groupVersion": api, "resources": resources }),
+        );
+    }
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("a connection");
+            let mut lines = BufReader::new(stream.try_clone().expect("the connection")).lines();
+            let Some(Ok(request)) = lines.next() else {
+                continue;
+            };
+            // The rest of the head, up to its empty line: a request of Helm's here has no body.
+            for line in lines.by_ref() {
+                if line.is_ok_and(|line| line.is_empty()) {
+                    break;
+                }
+            }
+            let target = request.split(' ').nth(1).unwrap_or_default();
+            let (status, body) = match answers.get(target.split('?').next().unwrap_or_default()) {
+                Some(body) => ("200 OK", body.clone()),
+                None => (
+                    "404 Not Found",
+                    json!({ "kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404 }),
+                ),
+            };
+            let body = body.to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    url
+}
+
+/// [`render_with`] against a cluster that holds `objects`, as `helm install` and `helm upgrade`
+/// render; no kubeconfig of the machine is read.
+fn render_over(values: &str, objects: BTreeMap<String, Value>) -> Result<Rendered, String> {
+    let directory = scratch("kubeconfig");
+    let config = directory.join("config");
+    std::fs::write(&config, "apiVersion: v1\nkind: Config\n").expect("the kubeconfig is written");
+    let rendered = render_with(
+        values,
+        &[
+            "--dry-run=server",
+            "--disable-openapi-validation",
+            "--kube-apiserver",
+            &cluster(objects),
+            "--kubeconfig",
+            config.to_str().unwrap(),
+        ],
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+    rendered
+}
+
+/// What a release left behind is taken back by the release of its name and namespace, by the chart
+/// and by Helm, whose own check of what exists runs here too. To any other it is refused with the
+/// commands that hand it over, where Helm says only that the metadata is not its own.
+#[test]
+fn what_another_release_kept_is_refused_with_what_to_do() {
+    let owned = |path: &str, kind: &str, name: &str, owner: Option<(&str, &str)>| {
+        let annotations = owner.map_or_else(
+            || json!({}),
+            |(release, namespace)| {
+                json!({
+                    "meta.helm.sh/release-name": release,
+                    "meta.helm.sh/release-namespace": namespace,
+                })
+            },
+        );
+        BTreeMap::from([(
+            format!("/api/v1/namespaces/pg/{path}/{name}"),
+            json!({
+                "apiVersion": "v1",
+                "kind": kind,
+                "metadata": {
+                    "name": name,
+                    "namespace": "pg",
+                    "labels": { "app.kubernetes.io/managed-by": "Helm" },
+                    "annotations": annotations,
+                },
+                // The names a release kept, as `names.yaml` writes them.
+                "data": { "control-plane": "default", "audit-plane": "default", "inventory-plane": "default" },
+            }),
+        )])
+    };
+    let claim = ("persistentvolumeclaims", "PersistentVolumeClaim");
+    let names = ("configmaps", "ConfigMap");
+    let all_in_one = ALL_IN_ONE
+        .replace("PERSISTS", "true")
+        .replace("PROFILE", "production");
+    let split = format!("persistence: {{ enabled: true }}\n{SHARED_PLANES}");
+    for (values, (path, kind), name) in [
+        (&split, claim, "permguard-control-plane"),
+        (&split, claim, "permguard-platform-plane"),
+        (&split, claim, "permguard-audit-plane"),
+        (&split, claim, "permguard-inventory-plane"),
+        (&all_in_one, claim, "permguard-all-in-one"),
+        (&split, names, "permguard-names"),
+    ] {
+        for (owner, whose) in [
+            (
+                Some(("older", "pg")),
+                "the release older of the namespace pg owns it",
+            ),
+            (
+                Some(("permguard", "other")),
+                "the release permguard of the namespace other owns it",
+            ),
+            (None, "no release owns it"),
+        ] {
+            let error = render_over(values, owned(path, kind, name, owner))
+                .err()
+                .unwrap_or_else(|| panic!("{name}, {whose}: refused"));
+            let object = format!("{}/{name}", kind.to_lowercase());
+            for said in [
+                format!("{object} exists in the namespace pg, and {whose}"),
+                "fullnameOverride".to_owned(),
+                format!(
+                    "kubectl --namespace pg annotate --overwrite {object} meta.helm.sh/release-name=permguard meta.helm.sh/release-namespace=pg"
+                ),
+                format!(
+                    "kubectl --namespace pg label --overwrite {object} app.kubernetes.io/managed-by=Helm"
+                ),
+            ] {
+                assert!(error.contains(&said), "{name}, {whose}: {said}: {error}");
+            }
+        }
+        let taken = render_over(values, owned(path, kind, name, Some(("permguard", "pg"))))
+            .unwrap_or_else(|error| panic!("{name} is taken back: {error}"));
+        assert!(taken.has(kind, name), "{name} is rendered again");
     }
 }
 
@@ -4169,11 +4446,8 @@ fn d16_the_bootstrap_bundle_states_the_clusters_identities_bound_to_the_infrastr
 }
 
 /// Every shape the CI's chart job renders (`.github/workflows/ci.yml`, `helm chart`), with the same
-/// values files and `--set`s: it renders, and its bootstrap bundle is one `authority bootstrap`
-/// reads and accepts ([`template`]); with the drain controller on, a persisted group's reads
-/// toward its Control Plane among them.
-#[test]
-fn every_ci_shape_renders_a_bundle_authority_bootstrap_accepts() {
+/// values files and `--set`s.
+fn ci_shapes() -> [Vec<String>; 9] {
     let file = |path: &str| chart().join(path).display().to_string();
     let ids = vec!["--values".to_owned(), file("ci/identities.yaml")];
     let mut tls = vec!["--values".to_owned(), file("ci/production-controls.yaml")];
@@ -4198,7 +4472,7 @@ fn every_ci_shape_renders_a_bundle_authority_bootstrap_accepts() {
         &file("ci/production-controls.yaml"),
     ]
     .map(str::to_owned);
-    let shapes = [
+    [
         tls.clone(),
         with(&production, &["--values", &file("ci/identities.yaml")]),
         with(
@@ -4226,8 +4500,15 @@ fn every_ci_shape_renders_a_bundle_authority_bootstrap_accepts() {
                 "controlPlane.hostListener.enabled=true,controlPlane.hostListener.tls.secretName=control-plane-host,dataPlane.hostListener.enabled=true,dataPlane.hostListener.tls.secretName=data-plane-host,dataPlane.drainController.enabled=true,dataPlane.drainController.credential.secretName=reclaim-key,dataPlane.drainController.tls.secretName=reclaim-ca",
             ],
         ),
-    ];
-    for shape in &shapes {
+    ]
+}
+
+/// Every shape of CI renders, and its bootstrap bundle is one `authority bootstrap` reads and
+/// accepts ([`template`]); with the drain controller on, a persisted group's reads toward its
+/// Control Plane among them.
+#[test]
+fn every_ci_shape_renders_a_bundle_authority_bootstrap_accepts() {
+    for shape in &ci_shapes() {
         let rendered = template(shape)
             .unwrap_or_else(|error| panic!("`{}` renders: {error}", shape.join(" ")));
         assert!(
@@ -4236,7 +4517,9 @@ fn every_ci_shape_renders_a_bundle_authority_bootstrap_accepts() {
             shape.join(" ")
         );
     }
-    let drained = template(&shapes[8]).expect("rendered").identity("reclaim");
+    let drained = template(&ci_shapes()[8])
+        .expect("rendered")
+        .identity("reclaim");
     assert!(
         drained["permissions"][0]["assignments"]
             .as_array()

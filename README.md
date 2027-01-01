@@ -840,6 +840,9 @@ A workload that runs the Platform Plane or the Authority Plane takes Secrets alo
 `platformPlane.infrastructure.sources` names the Identity Sources, `x509` or `spiffe`, that prove the partition's Hosts and Planes, and the chart refuses a workload whose credential is of a kind none of them has, as its Host refuses to start on it.
 No value holds an identity: the chart renders the bootstrap bundle its Hosts and Planes need, in the ConfigMap `<fullname>-bootstrap`, which `permguard authority bootstrap` applies once, offline, and the two `apply`s again when the release changes; `task check:chart` checks it.
 Each of the single workloads keeps its state on its own volume or, for the Control, Audit and Inventory Plane, in its `storage`, a PostgreSQL database and an S3 bucket, and the chart refuses at render what its server refuses of either at start.
+No upgrade, rollback or uninstall deletes a volume: each holds its Host's keys, its state and its trail.
+`kubectl get pvc --selector app.kubernetes.io/instance=<release>` lists what a release left, and `kubectl delete pvc` deletes it.
+The same release, installed again in its namespace, takes its volumes back, and a release of another name is refused them with the commands that hand them over.
 `authorityPlane.enabled: false` runs no Authority Plane: the release takes its tokens at the one `platformPlane.authority` names, of another release or of another product, which imports the bundle.
 `tracing` exports every Host's traces over OTLP, `host.otel` of its configuration, and `authorityPlane.egress` names where the Authority Plane's trust fetcher may go, its `allow` list and its forward `proxy`; the chart refuses what each Host refuses of them at start.
 Under `developmentMode` with `autogenerate`, the chart composes what `config.docker-tls.yml` composes, so a fresh install publishes, mirrors and records decisions with no other value.

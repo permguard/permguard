@@ -2,40 +2,13 @@
 Copyright (c) 2022 Nitro Agility S.r.l.
 SPDX-License-Identifier: Apache-2.0
 */}}
+{{- /* A workload whose replicas keep a claim each has its StatefulSet make them (`deployment.yaml`). */ -}}
 {{- range $component, $plane := dict "control-plane" .Values.controlPlane "platform-plane" .Values.platformPlane "audit-plane" .Values.auditPlane "inventory-plane" .Values.inventoryPlane }}
 {{- if and $plane.enabled (include "permguard.persists" (dict "root" $ "plane" $plane)) (not (include "permguard.perReplica" (dict "root" $ "plane" $plane))) }}
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: {{ include "permguard.fullname" $ }}-{{ $component }}
-  labels:
-    {{- include "permguard.componentLabels" (dict "root" $ "component" $component) | nindent 4 }}
-spec:
-  accessModes:
-    {{- toYaml $.Values.persistence.accessModes | nindent 4 }}
-  {{- with $.Values.persistence.storageClass }}
-  storageClassName: {{ . }}
-  {{- end }}
-  resources:
-    requests:
-      storage: {{ $.Values.persistence.size }}
+{{ include "permguard.claim" (dict "root" $ "component" $component) }}
 ---
 {{- end }}
 {{- end }}
 {{- if and .Values.allInOne.enabled (include "permguard.persists" (dict "root" . "plane" .Values.allInOne)) }}
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: {{ include "permguard.fullname" . }}-all-in-one
-  labels:
-    {{- include "permguard.componentLabels" (dict "root" . "component" "all-in-one") | nindent 4 }}
-spec:
-  accessModes:
-    {{- toYaml .Values.persistence.accessModes | nindent 4 }}
-  {{- with .Values.persistence.storageClass }}
-  storageClassName: {{ . }}
-  {{- end }}
-  resources:
-    requests:
-      storage: {{ .Values.persistence.size }}
+{{ include "permguard.claim" (dict "root" . "component" "all-in-one") }}
 {{- end }}

@@ -120,6 +120,15 @@ NOTE: persistence is off, so the control plane keeps its keys and its audit trai
       fine for a test environment and wrong for anything issuing tokens somebody else verifies. Set
       `persistence.enabled=true` for a real installation.
 {{- end }}
+
+
+An uninstall leaves the volumes, and the keys, the state and the trail each holds. List them, and delete
+one once nothing needs what is in it:
+
+  kubectl --namespace {{ .Release.Namespace }} get pvc --selector app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl --namespace {{ .Release.Namespace }} delete pvc <name>
+
+Installed again as {{ .Release.Name }} in {{ .Release.Namespace }}, the release takes them back.
 {{- with (lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "%s-data-plane" (include "permguard.fullname" .))) }}
 
 NOTE: the claim {{ .metadata.name }} of the single-group data plane is kept and no longer mounted.

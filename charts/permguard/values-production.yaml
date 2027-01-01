@@ -132,7 +132,7 @@ dataPlane:
 
 persistence:
   # The control plane's catalog, key ring and audit store live here. Each data plane replica keeps
-  # its own volume, from its group's claim template.
+  # its own volume, from its group's claim template. An uninstall leaves every claim in place.
   enabled: true
   size: 20Gi
 

@@ -221,6 +221,58 @@ Deployment
 {{- end -}}
 
 {{/*
+The claim of a workload that keeps its state on one volume: the one place a single workload's
+claim is written, the all-in-one's too. Takes `(dict "root" $ "component" …)`.
+
+Kept, as the claims of a data plane group are by their StatefulSet: it holds the Host's keys, its
+state and its trail, so Helm deletes it in no upgrade that turns its workload off, in no rollback to
+a revision without it and in no uninstall. Its deletion is an operation of its own. The workload
+turned on again, or the release installed again under its name, takes it back.
+*/}}
+{{- define "permguard.claim" -}}
+{{- $root := .root -}}
+{{- $name := printf "%s-%s" (include "permguard.fullname" $root) .component -}}
+{{- include "permguard.checkKept" (dict "root" $root "kind" "PersistentVolumeClaim" "name" $name "holds" "the keys, the state and the trail of the Host that wrote it") -}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "permguard.componentLabels" (dict "root" $root "component" .component) | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    {{- toYaml $root.Values.persistence.accessModes | nindent 4 }}
+  {{- with $root.Values.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $root.Values.persistence.size }}
+{{- end -}}
+
+{{/*
+What the chart keeps when a release goes is taken back by the release of its name and namespace
+alone: Helm adopts an object whose ownership annotations name the release, and stops at any other
+with a message about metadata. Said here first, with what to do. A render that reads no cluster
+(`helm template`, a GitOps tool) finds nothing. Takes
+`(dict "root" $ "kind" … "name" … "holds" …)`; renders nothing, or refuses.
+*/}}
+{{- define "permguard.checkKept" -}}
+{{- $release := .root.Release -}}
+{{- with (lookup "v1" .kind $release.Namespace .name) -}}
+{{- $annotations := .metadata.annotations | default dict -}}
+{{- $owner := get $annotations "meta.helm.sh/release-name" -}}
+{{- $namespace := get $annotations "meta.helm.sh/release-namespace" -}}
+{{- if not (and (eq (toString $owner) $release.Name) (eq (toString $namespace) $release.Namespace)) -}}
+{{- $object := printf "%s/%s" (lower $.kind) $.name -}}
+{{- fail (printf "%s exists in the namespace %s, and %s, not this release, %s: it holds %s. Install under the name of the release it belongs to, give this release's objects another name (fullnameOverride), or hand it over, once nothing uses it: kubectl --namespace %s annotate --overwrite %s meta.helm.sh/release-name=%s meta.helm.sh/release-namespace=%s && kubectl --namespace %s label --overwrite %s app.kubernetes.io/managed-by=Helm" $object $release.Namespace (ternary (printf "the release %s of the namespace %s owns it" $owner $namespace) "no release owns it" (ne (toString $owner) "")) $release.Name $.holds $release.Namespace $object $release.Name $release.Namespace $release.Namespace $object) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Where a component tells the world to reach it.
 
 A pod binds `0.0.0.0` — it has to, or it answers only itself — and `0.0.0.0` is not an address

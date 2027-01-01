@@ -10,6 +10,7 @@ is not the one kept is refused. Kept when the release is uninstalled, so that in
 over the same volumes names its Planes as before.
 */ -}}
 {{- $names := include "permguard.planeNames" . | fromJson }}
+{{- include "permguard.checkKept" (dict "root" . "kind" "ConfigMap" "name" (printf "%s-names" (include "permguard.fullname" .)) "holds" "the names of that release's Planes") }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
