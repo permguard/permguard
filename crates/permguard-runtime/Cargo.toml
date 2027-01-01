@@ -34,7 +34,7 @@ tracing.workspace = true
 permguard-authority-contract.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
 # The collaborators a build hands a composition, in memory.
-permguard-std = { workspace = true, features = ["audit", "keys", "storage"] }
+permguard-std = { workspace = true, features = ["audit", "keys", "metrics", "storage"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 # The credential certificates whose end the watch reads.
 rcgen.workspace = true

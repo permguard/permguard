@@ -41,6 +41,7 @@ use permguard_decisions::record::{
 };
 use permguard_host::composition::{CarriedFrom, StreamPosition, StreamProducer};
 use permguard_host::secrets::{ZoneHandle, ZonePurpose};
+use permguard_host_core::ids::PlaneId;
 use permguard_stream::engine::RecordCodec as _;
 use tracing::{error, info, warn};
 
@@ -194,6 +195,8 @@ pub struct HostLog {
     producer: StreamProducer,
     /// This Host, every record's `stream.id`, there in hex.
     host_id: HostId,
+    /// The space this log is written in, what its streams are measured under; `None` in none.
+    space: Option<PlaneId>,
     epoch: Epoch,
     permit_rate: f64,
     /// The keys a decision is recorded under now; `None` while the Host holds none for it.
@@ -270,6 +273,7 @@ impl HostLog {
         Self {
             producer,
             host_id,
+            space: None,
             permit_rate: epoch.sampling.parse().unwrap_or(1.0),
             epoch,
             keys: RwLock::new(keys.map(Arc::new)),
@@ -280,6 +284,12 @@ impl HostLog {
             pressure: Mutex::new(BTreeMap::new()),
             measures: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// This log written in `space`, its streams measured apart from another space's.
+    pub fn in_space(mut self, space: PlaneId) -> Self {
+        self.space = Some(space);
+        self
     }
 
     /// This log naming, in each marker, the fingerprint of the zone key its subjects are
@@ -569,16 +579,21 @@ impl HostLog {
     /// Publishes what `measured` found the stream of `key` holding unacknowledged: the gauge is
     /// the fullest stream's, each stream bounded on its own.
     fn publish_spool(&self, key: &str, measured: &permguard_host::composition::PressureMeasure) {
+        let stream = self.space.map_or_else(
+            || key.to_owned(),
+            |space| permguard_host::composition::Spool::stream(space, key),
+        );
         match measured.unacknowledged_bytes {
             Some(bytes) => self.metrics.set_aggregated(
                 &measure::SPOOL_BYTES,
                 Aggregate::Max,
-                key,
+                &stream,
                 bytes as f64,
             ),
-            None => self
-                .metrics
-                .forget_aggregated(&measure::SPOOL_BYTES, Aggregate::Max, key),
+            None => {
+                self.metrics
+                    .forget_aggregated(&measure::SPOOL_BYTES, Aggregate::Max, &stream);
+            }
         }
     }
 
@@ -1032,6 +1047,65 @@ mod pressure_tests {
             spool(),
             vec![512.0],
             "acknowledged, the other is the fullest"
+        );
+    }
+
+    /// Two Data Planes of one Host (`req1-iam-community.md` Host) that hold the decisions of one
+    /// ledger: each space's spool is measured apart, and the gauge reads the fullest of both.
+    #[test]
+    fn each_space_measures_a_spool_of_its_own() {
+        use permguard_core::Recorder as _;
+
+        let registry = Arc::new(permguard_std::metrics::Registry::new());
+        let metrics = Metrics::new(Arc::clone(&registry) as Arc<dyn permguard_core::Recorder>);
+        let ledger = crate::authz::gate::ledger_resource(
+            permguard_core::identifier::Tenant::Platform,
+            ZoneId::from_bytes([0xa1; 16]),
+            LedgerId::from_bytes([1; 16]),
+        );
+        let spaces = [PlaneId::from_bytes([1; 16]), PlaneId::from_bytes([2; 16])];
+        for (space, held) in spaces.into_iter().zip([4_096, 512]) {
+            let holding = Arc::new(Holding::default());
+            lock(&holding.0).insert(ledger.to_string(), held);
+            let log = HostLog::new(
+                StreamProducer::over(holding),
+                HostId::from_bytes([1; 16]),
+                Epoch {
+                    version: "test".to_owned(),
+                    build: None,
+                    engines: BTreeMap::new(),
+                    sampling: "1".to_owned(),
+                },
+                Commitment::new(*b"key", "v1"),
+                Bounds {
+                    max_bytes: 1_000_000,
+                    max_age_secs: 3_600,
+                },
+                metrics.clone(),
+            )
+            .in_space(space);
+            assert_eq!(log.pressure_of(&ledger, &ledger.to_string()), None);
+        }
+
+        let spool = permguard_host::composition::Spool {
+            gauge: measure::SPOOL_BYTES,
+            bytes: 1_000_000,
+            age: std::time::Duration::from_secs(3_600),
+        };
+        assert_eq!(
+            spaces.map(|space| spool.held(&metrics, Some(space))),
+            [Some(4_096.0), Some(512.0)]
+        );
+        assert_eq!(spool.held(&metrics, None), Some(4_096.0));
+        let read: Vec<_> = registry
+            .snapshot()
+            .into_iter()
+            .filter(|sample| sample.metric.name() == measure::SPOOL_BYTES.name())
+            .map(|sample| sample.reading)
+            .collect();
+        assert!(
+            matches!(read[..], [permguard_core::metrics::Reading::Value(4_096.0)]),
+            "{read:?}"
         );
     }
 

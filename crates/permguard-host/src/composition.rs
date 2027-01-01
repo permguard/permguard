@@ -277,12 +277,35 @@ pub enum TenantsHeld {
 /// objective `spool_headroom` and the declared outage by.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spool {
-    /// The gauge of the bytes it holds, one the Plane measures.
+    /// The gauge of the bytes it holds, one the Plane measures: aggregated, each stream under its
+    /// [`Spool::stream`] when the Plane runs in a space, so the Host reads that space's alone.
     pub gauge: permguard_core::metrics::Metric,
     /// The most it may hold.
     pub bytes: u64,
     /// The oldest a record may grow in it.
     pub age: std::time::Duration,
+}
+
+impl Spool {
+    /// What the gauge keeps the stream of `resource` under, in `space`.
+    pub fn stream(space: permguard_host_core::ids::PlaneId, resource: &str) -> String {
+        format!("{space}/{resource}")
+    }
+
+    /// The bytes the fullest stream of this spool holds, in `space` or, for a Plane that runs in
+    /// none, in the process.
+    pub fn held(
+        &self,
+        metrics: &permguard_core::Metrics,
+        space: Option<permguard_host_core::ids::PlaneId>,
+    ) -> Option<f64> {
+        let of_space = space.map_or_else(String::new, |space| Self::stream(space, ""));
+        metrics.aggregated_within(
+            &self.gauge,
+            permguard_core::metrics::Aggregate::Max,
+            |stream| stream.starts_with(&of_space),
+        )
+    }
 }
 
 impl Declaration {

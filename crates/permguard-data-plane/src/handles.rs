@@ -392,6 +392,13 @@ pub(crate) fn host_id(context: &PlaneContext<'_>) -> Option<HostId> {
     registration(context)?.host_id()
 }
 
+#[cfg(feature = "decision-evidence")]
+/// The space this Plane runs in: what its spool is measured under, apart from another Data Plane's
+/// of the same Host. `None` for a plane no Host registered in a space.
+pub(crate) fn space_id(context: &PlaneContext<'_>) -> Option<permguard_host_core::ids::PlaneId> {
+    Some(registration(context)?.space()?.plane_id())
+}
+
 /// Where this Plane counts its decisions and events for its Host's Inventory report: the Host's
 /// counters and this Plane's space. `None` for a plane no Host registered in a space, or a Host
 /// that counts nothing.

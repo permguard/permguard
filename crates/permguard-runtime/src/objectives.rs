@@ -157,7 +157,7 @@ pub fn shipping_degradation(stalled: &[(String, Duration)], bound: Duration) -> 
 pub struct Measures {
     /// Seconds since the stalest mirror last synchronized.
     pub mirror_age: Option<f64>,
-    /// Bytes the spool of a Plane holds, and the most it may hold.
+    /// Bytes the spool nearest its capacity holds, and the most it may hold.
     pub spool: Option<(f64, u64)>,
     /// How far the Host's trails stand behind its Audit Plane; `None` when this process ships no
     /// trail.
@@ -370,8 +370,11 @@ pub struct Sources {
     /// The Host's backups, on its volume or on `postgresql-s3`: the interval since the last one
     /// finalized is measured from them.
     pub backups: Option<Arc<dyn permguard_host::operations::backup::BackupStore>>,
-    /// The spool a Plane of this process keeps, by its declaration.
-    pub spool: Option<permguard_host::composition::Spool>,
+    /// The spool each Plane of this process keeps, by its declaration, with the space it runs in.
+    pub spools: Vec<(
+        Option<permguard_host_core::ids::PlaneId>,
+        permguard_host::composition::Spool,
+    )>,
     /// The Host's guarded time: a monitor never reads a clock of its own.
     pub time: Arc<permguard_host::time::TimeGuard>,
     /// When the volume was created, in seconds: without a finalized backup, the backup interval
@@ -579,6 +582,16 @@ pub fn expired(expires_at: Option<i64>, now: i64) -> Option<i64> {
     expires_at.filter(|at| *at <= now)
 }
 
+/// Of the bytes each spool holds and the most it may hold, those of the one nearest its capacity; a
+/// spool of no capacity is measured against none.
+fn fullest(spools: impl Iterator<Item = (f64, u64)>) -> Option<(f64, u64)> {
+    #[allow(clippy::cast_precision_loss)]
+    let used = |(held, capacity): &(f64, u64)| held / *capacity as f64;
+    spools
+        .filter(|(_, capacity)| *capacity > 0)
+        .max_by(|one, other| used(one).total_cmp(&used(other)))
+}
+
 fn measure(sources: &Sources, stalls: &Mutex<Stalls>) -> Measures {
     use permguard_core::metrics::Reading;
 
@@ -608,9 +621,9 @@ fn measure(sources: &Sources, stalls: &Mutex<Stalls>) -> Measures {
     let qualification_expired_at = expired(sources.qualification_expires_at, sources.time.now());
     Measures {
         mirror_age: gauge("permguard_sync_mirror_age_seconds"),
-        spool: sources
-            .spool
-            .and_then(|spool| Some((gauge(spool.gauge.name())?, spool.bytes))),
+        spool: fullest(sources.spools.iter().filter_map(|(space, spool)| {
+            Some((spool.held(&sources.metrics, *space)?, spool.bytes))
+        })),
         audit: sources.audit.as_ref().map(|lag| lag.measure(now)),
         audit_verdict_stands: false,
         since_backup,
@@ -663,6 +676,17 @@ mod tests {
             .filter(|(_, hold)| hold.is_some())
             .map(|(objective, _)| *objective)
             .collect()
+    }
+
+    /// Several Planes of one kind, each with a spool of its own capacity: the one nearest its
+    /// capacity is judged, whatever the others hold.
+    #[test]
+    fn the_spool_nearest_its_capacity_is_the_one_judged() {
+        assert_eq!(fullest([].into_iter()), None);
+        assert_eq!(
+            fullest([(900.0, 10_000), (90.0, 100), (5_000.0, 0)].into_iter()),
+            Some((90.0, 100))
+        );
     }
 
     #[test]
@@ -1103,7 +1127,7 @@ mod tests {
                     health: health.clone(),
                     metrics: shipped.metrics.clone(),
                     backups: None,
-                    spool: None,
+                    spools: Vec::new(),
                     time: Arc::clone(&world.time),
                     volume_created: world.time.now_secs(),
                     qualification_expires_at: None,

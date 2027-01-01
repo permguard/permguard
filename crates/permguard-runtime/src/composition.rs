@@ -472,6 +472,24 @@ impl Composition {
             .collect()
     }
 
+    /// What each Plane `config` selects declares under the configuration of its own space: one for
+    /// each entry of a section that is a list, with that entry.
+    fn declared_by_space<'a>(&self, config: &'a Config) -> Vec<(Declaration, &'a Config)> {
+        self.plane_declarations
+            .iter()
+            .filter_map(|declare| Some((declare, declare(config)?.0)))
+            .flat_map(|(declare, plane)| {
+                let entries = match config.plane_instances(plane) {
+                    [] => std::slice::from_ref(config),
+                    entries => entries,
+                };
+                entries
+                    .iter()
+                    .filter_map(|entry| Some((declare(entry)?.2, entry)))
+            })
+            .collect()
+    }
+
     /// The audit actions the selected Planes register themselves (HX-5), which the audit trails
     /// open with beside the Host's registry.
     fn plane_actions(&self, config: &Config) -> Vec<permguard_host::audit::ActionSchema> {
@@ -1370,7 +1388,7 @@ impl Composition {
         out: &mut dyn Write,
     ) -> Result<()> {
         let admission::Admitted { shutdown, declared } = self.admit(config)?;
-        let storage = self.open_storage(config, config_file, &declared)?;
+        let storage = self.open_storage(config, config_file)?;
         let (time, jobs, objectives) = (&storage.time, &storage.jobs, &storage.objectives);
         let claimed = storage.backend.claimed();
         let volume = claimed.map(|claimed| &claimed.volume);
@@ -1479,9 +1497,10 @@ impl Composition {
             permguard_host::composition::RingId,
             Arc<permguard_host::keys::ring::Ring>,
         )> = Vec::new();
-        for declaration in declared.iter().filter(|declaration| {
-            permguard_host::credential::Space::of_plane(declaration.plane()).is_none()
-        }) {
+        for declaration in declared
+            .iter()
+            .filter(|declaration| runs_in_no_space(declaration))
+        {
             for (ring, custody) in kept_rings(declaration)? {
                 let opened = permguard_offline::factories::plane_ring_for(
                     config,
@@ -2965,7 +2984,17 @@ impl Composition {
                 health: context.health().clone(),
                 metrics: context.metrics().clone(),
                 backups: backups.clone(),
-                spool: declared.iter().find_map(Declaration::spool),
+                spools: placed
+                    .iter()
+                    .map(|placed| (Some(placed.space.plane_id()), &placed.declaration))
+                    .chain(
+                        declared
+                            .iter()
+                            .filter(|declaration| runs_in_no_space(declaration))
+                            .map(|declaration| (None, declaration)),
+                    )
+                    .filter_map(|(space, declaration)| Some((space, declaration.spool()?)))
+                    .collect(),
                 time: Arc::clone(time),
                 volume_created: volume
                     .as_ref()
@@ -3583,6 +3612,12 @@ pub fn record_build(identity: &ProductIdentity, config: &Config, host: &str) {
             "development mode is on: configurations a production profile refuses are accepted"
         );
     }
+}
+
+/// Whether the Plane of `declaration` is of a kind the workspace does not know, which runs in no
+/// space.
+fn runs_in_no_space(declaration: &Declaration) -> bool {
+    permguard_host::credential::Space::of_plane(declaration.plane()).is_none()
 }
 
 /// The key sets `declaration` keeps, refused before one is opened when any is not its Plane's.

@@ -99,12 +99,11 @@ impl OpenedStorage {
 impl Composition {
     /// Opens the storage `config`, read from `config_file`, names, and reports in the configuration
     /// what it found: the qualification of the volume, the backups' recovery key and the
-    /// objectives, judged against what the Planes `declared`.
+    /// objectives, judged against what each Plane states.
     pub(super) fn open_storage(
         &self,
         config: &Config,
         config_file: &Path,
-        declared: &[Declaration],
     ) -> Result<OpenedStorage> {
         let settings = self
             .load(config_file)?
@@ -171,7 +170,12 @@ impl Composition {
             .load(config_file)?
             .objectives()
             .with_context(|| format!("in the configuration file {}", config_file.display()))?;
-        let validation = objectives_checked(&config, declared, &objectives, &settings)?;
+        let validation = objectives_checked(
+            &config,
+            &self.declared_by_space(&config),
+            &objectives,
+            &settings,
+        )?;
         let config = config.with_objectives_report(objectives.report(validation));
 
         Ok(OpenedStorage {
@@ -466,23 +470,28 @@ fn qualify_volume(
 /// from `production`, reported below. Answers the validation state discovery publishes.
 fn objectives_checked(
     config: &Config,
-    declared: &[Declaration],
+    declared: &[(Declaration, &Config)],
     objectives: &permguard_core::objectives::Objectives,
     storage: &permguard_core::volume::VolumeConfig,
 ) -> Result<&'static str> {
     use permguard_core::codes::storage as codes;
 
-    // What a member mirrors of its coordinator.
-    let follows = declared.iter().any(|declaration| {
-        declaration.takes_part_as(permguard_host::membership::record::Role::Member)
-    });
+    // What each member mirrors of its coordinator, and the spool of each Plane: the one that
+    // alarms last, none at all before any, is the one an objective may find too late.
+    let alarms_after = declared
+        .iter()
+        .filter(|(declaration, config)| {
+            declaration.takes_part_as(permguard_host::membership::record::Role::Member)
+                && config.mirrors_enabled()
+        })
+        .map(|(_, config)| config.mirrors_stale_after())
+        .reduce(|one, other| Some(one?.max(other?)));
     let limits = permguard_core::objectives::Limits {
-        mirrors_stale_after: (follows && config.mirrors_enabled())
-            .then(|| config.mirrors_stale_after()),
+        mirrors_stale_after: alarms_after,
         decision_spool_age: declared
             .iter()
-            .find_map(Declaration::spool)
-            .map(|spool| spool.age),
+            .filter_map(|(declaration, _)| Some(declaration.spool()?.age))
+            .max(),
         audit_ship_max_lag: config.audit_ship_max_lag(),
         audit_ship_interval: config.audit_ship_interval(),
         backup_retention: config.backup_retention(),
@@ -545,7 +554,7 @@ mod tests {
 
     fn opened(host: &TestHost, composition: &Composition) -> Result<OpenedStorage> {
         let config = host.config(composition, &[]);
-        composition.open_storage(&config, &host.file(), &[])
+        composition.open_storage(&config, &host.file())
     }
 
     /// ISO-014: the storage of a Host is its own while it is open, and is given back when it is
@@ -606,5 +615,87 @@ mod tests {
         }
 
         opened(&host, &host.composition()).expect("the next start");
+    }
+
+    /// Several Data Planes of one Host (`req1-iam-community.md` Host): the objectives are judged
+    /// against what each entry of the list states, the staleness it alarms at and the age of its
+    /// spool, and never against the Host's own configuration, which holds none of them.
+    #[test]
+    fn the_objectives_are_judged_against_each_entry_of_a_list() {
+        use permguard_core::config::{
+            SETTING_LOG_SPOOL_AGE, SETTING_MIRRORS_ENABLED, SETTING_MIRRORS_STALE_AFTER,
+        };
+
+        let host = TestHost::new("storage-objectives");
+        host.stating(
+            "objectives:\n  data_loss: 1h\n  recovery_time: 4h\n  max_volume_size: 100G\n  \
+             membership_offline_grace: 72h\n  mirror_staleness: 15m\n  evidence_shipping_lag: 1h\n  \
+             spool_headroom: 20%\n  audit_ingestion_lag: 3h\n  audit_acknowledgement_lag: 3h\n  \
+             audit_silence: 3h\n  backup_interval: 24h\n  restore_test_interval: 7d\n  \
+             key_recovery_owner: security-operations\noperations:\n  backup:\n    retention: 30d\n\
+             storage:\n  quotas:\n    host:\n      bytes: 50G\n",
+        );
+        let composition = host.composition().with_plane_declaration(|config| {
+            let declaration = Declaration::new("data")
+                .task(
+                    &permguard_host::membership::contracts::POLICY_MIRROR,
+                    permguard_host::membership::record::ContractRole::Consumer,
+                )
+                .spools(permguard_host::composition::Spool {
+                    gauge: permguard_core::metrics::Metric::gauge("demo_spool_bytes", "Held."),
+                    bytes: config.log_spool_bytes(),
+                    age: config.log_spool_age(),
+                });
+            Some(("data", true, declaration))
+        });
+        let entry = |stale_after: &str, spool_age: &str| {
+            Config::from_layers(
+                permguard_core::BuildSettings::new("9.9.9", "2026", "Test Holder"),
+                [
+                    SETTING_MIRRORS_ENABLED,
+                    SETTING_MIRRORS_STALE_AFTER,
+                    SETTING_LOG_SPOOL_AGE,
+                ],
+                permguard_core::Layers::new().with_environment(vec![
+                    (SETTING_MIRRORS_ENABLED.to_owned(), "true".to_owned()),
+                    (
+                        SETTING_MIRRORS_STALE_AFTER.to_owned(),
+                        stale_after.to_owned(),
+                    ),
+                    (SETTING_LOG_SPOOL_AGE.to_owned(), spool_age.to_owned()),
+                ]),
+            )
+            .expect("the configuration of an entry")
+        };
+        let validation = |entries: Vec<Config>| {
+            let config = host
+                .config(&composition, &[])
+                .with_plane_instances("data", entries);
+            let storage = composition
+                .open_storage(&config, &host.file())
+                .expect("opens");
+            let report = storage.config.objectives_report().expect("reported");
+            report.validation.clone()
+        };
+
+        assert_eq!(
+            validation(vec![entry("12m", "48m"), entry("5m", "30m")]),
+            "validated"
+        );
+        assert_eq!(
+            validation(vec![entry("12m", "48m"), entry("13m", "30m")]),
+            "incomplete",
+            "the second alarms past the margin of `mirror_staleness`"
+        );
+        assert_eq!(
+            validation(vec![entry("12m", "49m"), entry("5m", "30m")]),
+            "incomplete",
+            "the spool of the first ages past the margin of `evidence_shipping_lag`"
+        );
+        assert_eq!(
+            validation(vec![entry("12m", "48m"), entry("0s", "30m")]),
+            "incomplete",
+            "the second alarms on no stale mirror"
+        );
     }
 }

@@ -641,6 +641,36 @@ impl Metrics {
         self.set(metric, &[], gauge.aggregate);
     }
 
+    /// The aggregate over the resources `within` admits alone: what one part of the process measures
+    /// of a gauge every part shares. `None` while none of them has a value.
+    pub fn aggregated_within(
+        &self,
+        metric: &Metric,
+        how: Aggregate,
+        within: impl Fn(&str) -> bool,
+    ) -> Option<f64> {
+        let held = self
+            .resources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let values: HashMap<String, f64> = held
+            .get(metric.name())?
+            .values
+            .iter()
+            .filter(|(resource, _)| within(resource))
+            .map(|(resource, value)| (resource.clone(), *value))
+            .collect();
+        if values.is_empty() {
+            return None;
+        }
+        let mut admitted = Aggregated {
+            values,
+            aggregate: 0.0,
+        };
+        admitted.recompute(how);
+        Some(admitted.aggregate)
+    }
+
     /// Forgets one resource of an aggregated gauge, when the resource is gone, and republishes.
     pub fn forget_aggregated(&self, metric: &Metric, how: Aggregate, resource: &str) {
         if self.recorder.is_none() {
@@ -1055,6 +1085,28 @@ mod tests {
         let recorded = recorder.0.lock().expect("the recorder is not poisoned");
         let values: Vec<f64> = recorded.iter().map(|(_, _, value)| *value).collect();
         assert_eq!(values, [3.0, 9.0, 3.0, 200.0, 100.0]);
+    }
+
+    #[test]
+    fn test_what_a_part_of_the_process_measures_is_read_apart() {
+        let bytes = Metric::gauge("permguard_test_bytes", "Bytes.");
+        let (_, metrics) = labelled();
+        for (resource, value) in [("one/a", 3.0), ("one/b", 5.0), ("two/a", 9.0)] {
+            metrics.set_aggregated(&bytes, Aggregate::Max, resource, value);
+        }
+
+        let of = |how, part: &str| {
+            metrics.aggregated_within(&bytes, how, |resource| resource.starts_with(part))
+        };
+        assert_eq!(of(Aggregate::Max, "one/"), Some(5.0));
+        assert_eq!(of(Aggregate::Sum, "one/"), Some(8.0));
+        assert_eq!(of(Aggregate::Min, ""), Some(3.0));
+        assert_eq!(of(Aggregate::Max, "three/"), None);
+        let other = Metric::gauge("permguard_test_other", "Other.");
+        assert_eq!(
+            metrics.aggregated_within(&other, Aggregate::Max, |_| true),
+            None
+        );
     }
 
     #[test]

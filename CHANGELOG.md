@@ -109,6 +109,10 @@ is cut.
   `dataPlane.events.pull.mode: shared-bounded` with its `max_staleness`: an entry's history was imported once a minute, so a bound below that refused decisions `history_stale`; now the Host imports for all of them every half of the tightest bound.
   `operations.streams.acknowledged_retention`, how long an acknowledged batch is kept, is one for the Host: it applied to every entry and still does.
   A Host whose section is a mapping is not affected.
+- **The objectives of a Data Plane given in a list are judged by its own entry.**
+  Before, `objectives.mirror_staleness`, `evidence_shipping_lag` and `spool_headroom` were judged against `dataPlane.mirrors.stale_after` and `dataPlane.decisions.log.spool` of the Host's own configuration, which holds none of an entry's.
+  Now the start judges them against the entry that alarms last, so `operations.objectives.validation` in discovery can change, and from `production` a start whose entries do not fit their objectives is refused `objectives_inconsistent`.
+  `spool_headroom` is measured for each Data Plane against the bytes its own entry allows, so readiness is held when the spool of any of them runs out of it; the metric and its labels do not change.
 - **A restore takes a volume on which a Plane that runs in no space keeps data.**
   Before, `spaces/<nil>` was read as no space's directory, and the restore was refused.
   A restore for disaster recovery still refuses, before it changes anything, a volume that holds producer runs of such a Plane: `permguard restore` does not know that Plane and cannot roll them over.

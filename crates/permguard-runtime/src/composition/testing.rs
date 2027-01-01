@@ -127,6 +127,12 @@ impl TestHost {
         .expect("the configuration file");
     }
 
+    /// Writes `sections` after what the configuration file states.
+    pub(super) fn stating(&self, sections: &str) {
+        let stated = std::fs::read_to_string(self.file()).expect("the configuration file");
+        std::fs::write(self.file(), stated + sections).expect("the configuration file");
+    }
+
     pub(super) fn file(&self) -> PathBuf {
         self.directory.join("config.yml")
     }

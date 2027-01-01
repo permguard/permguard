@@ -684,3 +684,151 @@ async fn iso_007_a_plane_that_cannot_open_its_state_stops_the_start() {
     );
     assert_eq!(runs.load(Ordering::SeqCst), 0, "the server host never ran");
 }
+
+/// The gauge of the spool each Data Plane of a list keeps.
+const SPOOL: permguard_core::metrics::Metric =
+    permguard_core::metrics::Metric::gauge("demo_spool_bytes", "Bytes the spool holds.");
+
+/// What a server host reads of the readiness once a spool holds so many bytes.
+struct Spooling {
+    /// The space of each Data Plane, by the bytes its entry lets its spool hold.
+    spaces:
+        Arc<std::sync::Mutex<std::collections::BTreeMap<u64, permguard_host_core::ids::PlaneId>>>,
+    /// The spool that fills, by its capacity, and the bytes it holds.
+    holds: (u64, f64),
+    read: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl ServerHost for Spooling {
+    fn name(&self) -> &'static str {
+        "spooling"
+    }
+
+    fn run<'a>(
+        &'a self,
+        context: &'a ServerContext<'a>,
+        _shutdown: BoxFuture<'a, ()>,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let space = self.spaces.lock().expect("not poisoned")[&self.holds.0];
+            context.metrics().set_aggregated(
+                &SPOOL,
+                permguard_core::metrics::Aggregate::Max,
+                &permguard_host::composition::Spool::stream(space, "the stream"),
+                self.holds.1,
+            );
+            // Two looks of the monitor, whatever the first one saw.
+            tokio::time::sleep(permguard_runtime::objectives::PASS * 2).await;
+            let holds = context.health().lifecycle().holds();
+            *self.read.lock().expect("not poisoned") = holds.get("spool_headroom").cloned();
+            Ok(())
+        })
+    }
+}
+
+/// Several Data Planes of one Host (`req1-iam-community.md` Host): `spool_headroom` is judged on
+/// the spool of each entry of the list against the bytes that entry gives it, never against the
+/// Host's own configuration.
+#[tokio::test(start_paused = true)]
+async fn the_spool_of_each_entry_of_a_list_is_judged_against_its_own_bytes() {
+    use permguard_core::config::SETTING_LOG_SPOOL_BYTES;
+
+    for (name, holds, held) in [
+        ("spool-small", (1_000, 900.0), true),
+        ("spool-large", (1_000_000, 900.0), false),
+    ] {
+        let (file, _) = fixture(name);
+        let stated = std::fs::read_to_string(&file).expect("the configuration");
+        std::fs::write(&file, stated + "objectives:\n  spool_headroom: 20%\n")
+            .expect("the configuration");
+        let spaces = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+        let read = Arc::new(std::sync::Mutex::new(None));
+        let opened = Arc::clone(&spaces);
+        let composed = reading_nothing(
+            Composition::new(
+                ProductIdentity::new("demo-x", "Demo X", "A tagline", "Demo X CLI", "<art>"),
+                BuildSettings::new("9.9.9", "2026", "Test Holder"),
+                Box::new(Spooling {
+                    spaces,
+                    holds,
+                    read: Arc::clone(&read),
+                }),
+                Box::new(MemoryStorage::new()),
+                Box::new(RecordingAuditSink::new()),
+            )
+            .with_host_credential_provisioner(|config, host_id| {
+                permguard_host::credential::testing::provision_host(config, host_id)
+                    .map_err(anyhow::Error::msg)
+            })
+            .with_shutdown_signal(|| Box::pin(std::future::pending())),
+        )
+        .with_metrics(permguard_core::Metrics::new(Arc::new(
+            permguard_std::metrics::Registry::new(),
+        )))
+        .with_declared_settings(permguard_core::planes::settings::DATA_CREDENTIAL.settings())
+        .with_declared_settings([SETTING_LOG_SPOOL_BYTES])
+        .with_plane_declaration(|config| {
+            let spool = permguard_host::composition::Spool {
+                gauge: SPOOL,
+                bytes: config.log_spool_bytes(),
+                age: config.log_spool_age(),
+            };
+            Some((
+                "data",
+                true,
+                permguard_host::composition::Declaration::new("data").spools(spool),
+            ))
+        })
+        .with_plane_open(
+            "data",
+            Arc::new(move |opening| {
+                let space = opening.space.expect("a Data Plane runs in its space");
+                opened
+                    .lock()
+                    .expect("not poisoned")
+                    .insert(opening.config.log_spool_bytes(), space.plane_id());
+                Ok(permguard_host::composition::Opened::default())
+            }),
+        );
+
+        let entry = |plane: &str, bytes: &str| {
+            let directory = file.parent().expect("the fixture directory");
+            let (cert, key) = (
+                directory.join(format!("{plane}.pem")),
+                directory.join(format!("{plane}.key")),
+            );
+            permguard_host::credential::testing::write_credential(
+                &cert,
+                &key,
+                &format!(
+                    "permguard://cluster.local/global/local-region/platform/data-plane/{plane}"
+                ),
+            )
+            .expect("the credential of the entry");
+            let keys = permguard_core::planes::settings::DATA_CREDENTIAL;
+            composed
+                .config_from(
+                    Some(&file),
+                    [
+                        (keys.cert, cert.display().to_string()),
+                        (keys.key, key.display().to_string()),
+                        (SETTING_LOG_SPOOL_BYTES, bytes.to_owned()),
+                    ]
+                    .map(|(key, value)| (key.to_owned(), value)),
+                )
+                .expect("the configuration of the entry")
+        };
+        let config = composed
+            .config_from(Some(&file), [])
+            .expect("the Host's configuration")
+            .with_plane_instances("data", vec![entry("one", "1000"), entry("two", "1000000")]);
+
+        composed
+            .serve(&config, &file, &mut Vec::new())
+            .await
+            .expect("the start");
+
+        let said = read.lock().expect("not poisoned").clone();
+        assert_eq!(said.is_some(), held, "{name}: {said:?}");
+    }
+}

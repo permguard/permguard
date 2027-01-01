@@ -276,6 +276,10 @@ pub fn host_log(context: &PlaneContext<'_>) -> Option<Arc<HostLog>> {
             },
             context.metrics().clone(),
         );
+        let log = match crate::handles::space_id(context) {
+            Some(space) => log.in_space(space),
+            None => log,
+        };
         log.refresh_keys();
         // A version naming another key than the one this spool recorded refuses the start.
         if let Some(refused) = log.key_refusal() {

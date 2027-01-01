@@ -220,7 +220,7 @@ mod tests {
 
     fn storage(host: &TestHost, composition: &Composition) -> OpenedStorage {
         composition
-            .open_storage(&host.config(composition, &[]), &host.file(), &[])
+            .open_storage(&host.config(composition, &[]), &host.file())
             .expect("the storage")
     }
 
