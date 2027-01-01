@@ -17,7 +17,7 @@ use permguard_core::planes::settings::EgressProxyPassword;
 use permguard_core::volume::VolumeConfig;
 use permguard_core::{Config, SecretStore};
 use permguard_host::backend::Shared;
-use permguard_host::composition::Declaration;
+use permguard_host::composition::{Backend, Declaration};
 use permguard_host::jobs::Jobs;
 use permguard_host::time::TimeGuard;
 use permguard_host_core::storage::gate;
@@ -60,6 +60,14 @@ pub(super) struct ClaimedVolume {
 }
 
 impl HostBackend {
+    /// The same as every store opens over it.
+    pub(super) fn open(&self) -> Backend<'_> {
+        match self {
+            Self::Files(claimed) => Backend::Volume(&claimed.volume),
+            Self::Shared(shared) => Backend::Shared(shared),
+        }
+    }
+
     pub(super) fn claimed(&self) -> Option<&ClaimedVolume> {
         match self {
             Self::Files(claimed) => Some(claimed),
@@ -552,6 +560,11 @@ mod tests {
         let held = host.claimed().expect_err("claimed twice");
         assert!(format!("{held:#}").contains("LOCK is held"), "{held:#}");
         assert!(gate::scope_for(&host.volume()).is_some(), "not charged");
+        assert_eq!(
+            host.open_files().is_empty(),
+            !cfg!(any(target_os = "linux", target_os = "macos")),
+            "the files of a process are named on Linux and macOS"
+        );
         let clock = Arc::downgrade(&storage.time);
         drop(storage);
         assert!(
@@ -559,6 +572,7 @@ mod tests {
             "still charged to the quota of a start that ended"
         );
         assert_eq!(Weak::strong_count(&clock), 0, "the clock is still held");
+        assert_eq!(host.open_files(), [""; 0]);
         host.claimed().expect("the claim is given back");
         opened(&host, &composition).expect("opens again in the same process");
     }
@@ -587,6 +601,7 @@ mod tests {
                 gate::scope_for(&host.volume()).is_none(),
                 "{why}: still charged to the quota of a start that failed"
             );
+            assert_eq!(host.open_files(), [""; 0], "{why}");
             host.claimed().expect("the claim is given back");
         }
 

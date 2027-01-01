@@ -551,7 +551,7 @@
       "paths": [
         "crates/permguard-host/src/authz/authority.rs",
         "crates/permguard-outbound/src/authority_refresh.rs",
-        "crates/permguard-runtime/src/composition.rs"
+        "crates/permguard-runtime/src/composition/identity/mapped.rs"
       ],
       "line": "Contact::Attested|Self::Attested =>|^\\s*Attested,$",
       "reason": "`Contact::Attested`, how a Host first came to trust the Authority Plane's Host identity, over a connection proved under `platform.anchor`: written as `attested` into every Host's trail, a persisted record outside this iteration's stores, which `restore reconcile` reads back as written"

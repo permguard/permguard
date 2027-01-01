@@ -117,7 +117,7 @@ impl Credentials {
             Watched::Certificate(path) => permguard_host::credential::validity_of(path),
             Watched::Svid { socket, id } => {
                 let client = self.svids.as_ref().ok_or("no SVID client")?;
-                let chain = crate::composition::off_the_runtime(|| client.svid(socket, id))?;
+                let chain = off_the_runtime(|| client.svid(socket, id))?;
                 let leaf = chain
                     .first()
                     .ok_or("the Workload API gave no certificate")?;
@@ -205,6 +205,19 @@ pub async fn watch(credentials: Credentials, recorder: AuditRecorder, time: Arc<
             }
         }
     }
+}
+
+/// Runs `work`, which blocks on a runtime of its own, on a thread outside the one the caller runs
+/// on: a runtime is never started inside another.
+pub(crate) fn off_the_runtime<T: Send>(
+    work: impl FnOnce() -> Result<T, String> + Send,
+) -> Result<T, String> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(work)
+            .join()
+            .unwrap_or_else(|_| Err("the read stopped unexpectedly".to_owned()))
+    })
 }
 
 #[cfg(test)]

@@ -6075,7 +6075,7 @@ gate:
       - crates/permguard-host/src/session/tests.rs::sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_its_own_memberships
       - crates/permguard-host/src/spaces/tests.rs::sec_018_an_instance_without_the_lease_never_adds_a_space
       - crates/permguard-host/src/spaces/tests.rs::sec_018_the_lease_holder_adds_a_space_and_every_instance_reads_the_same_record
-      - crates/permguard-runtime/src/composition.rs::sec_018_several_planes_of_one_kind_are_each_kept_under_its_plane_id
+      - crates/permguard-runtime/src/composition/identity/spaces.rs::sec_018_several_planes_of_one_kind_are_each_kept_under_its_plane_id
       - crates/permguard-host-postgres-s3/tests/audit.rs::sec_018_two_spaces_of_one_kind_keep_their_own_trails_on_postgresql_and_s3
   "SEC-019":
     tests:
@@ -6465,8 +6465,8 @@ gate:
       - crates/permguard-authority-plane/src/bench/spiffe.rs::an_svid_never_proves_the_trust_root_at_token
       - crates/permguard-authority-plane/src/identities/check.rs::an_identity_of_people_or_of_the_trust_root_admits_no_spiffe_source
       - crates/permguard-conformance/tests/chart.rs::sec_050_no_svid_on_a_workload_of_the_trust_root
-      - crates/permguard-runtime/src/composition.rs::sec_050_an_svid_on_a_space_of_the_trust_root_is_refused
-      - crates/permguard-runtime/src/composition.rs::sec_050_svids_are_taken_wherever_the_trust_root_does_not_run
+      - crates/permguard-runtime/src/composition/identity/spaces.rs::sec_050_an_svid_on_a_space_of_the_trust_root_is_refused
+      - crates/permguard-runtime/src/composition/identity/spaces.rs::sec_050_svids_are_taken_wherever_the_trust_root_does_not_run
   "SEC-051":
     retired_by: "SEC-059"
   "SEC-052":
@@ -6491,7 +6491,7 @@ gate:
       - crates/permguard-authority-plane/src/identities/check.rs::sec_054_the_infrastructure_s_identities_admit_only_the_platform_s_sources
       - crates/permguard-host/src/platform/tests.rs::sec_054_a_credential_of_a_kind_no_infrastructure_source_has_is_refused_naming_its_setting
       - crates/permguard-host/src/platform/tests.rs::sec_054_the_first_document_without_a_source_of_a_held_credential_stops_the_host
-      - crates/permguard-runtime/src/composition.rs::sec_054_the_start_checks_each_spaces_credential_by_its_kind_outside_the_trust_root
+      - crates/permguard-runtime/src/composition/identity/spaces.rs::sec_054_the_start_checks_each_spaces_credential_by_its_kind_outside_the_trust_root
   "SEC-055":
     tests:
       - crates/permguard-authority-plane-server/tests/binary.rs::sec_055_a_volume_of_another_release_is_refused_at_start

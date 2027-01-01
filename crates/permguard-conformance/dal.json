@@ -254,6 +254,10 @@
       "reason": "the process's composition root: where the Host's stores are opened on the volume it claimed"
     },
     {
+      "path": "crates/permguard-runtime/src/composition/identity/host.rs",
+      "reason": "the Host identity opened on the volume this process claimed, and the file its witness is mounted in"
+    },
+    {
       "path": "crates/permguard-runtime/src/composition/storage.rs",
       "reason": "the phase of a start that claims the volume, or opens the shared backend instead"
     },

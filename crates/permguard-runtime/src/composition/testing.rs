@@ -8,6 +8,7 @@
 //! | --------------------------- | ------------------------------- |
 //! | somebody waiting for a stop | [`TestHost::stops_listened_to`] |
 //! | the claim on the volume     | [`TestHost::claimed`]           |
+//! | a file of the volume open   | [`TestHost::open_files`]        |
 
 #![allow(clippy::expect_used)]
 
@@ -16,13 +17,38 @@ use std::sync::{Arc, Weak};
 
 use anyhow::Result;
 use permguard_core::{
-    BoxFuture, BuildSettings, Config, ProductIdentity, ServerContext, ServerHost,
+    BoxFuture, BuildSettings, Config, Layers, ProductIdentity, ServerContext, ServerHost,
 };
 use permguard_host_core::storage::volume::Volume;
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::storage::MemoryStorage;
 
 use super::Composition;
+
+#[cfg(target_os = "linux")]
+fn open_files() -> Vec<PathBuf> {
+    std::fs::read_dir("/proc/self/fd")
+        .expect("the process's files")
+        .filter_map(|held| std::fs::read_link(held.ok()?.path()).ok())
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn open_files() -> Vec<PathBuf> {
+    let listed = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-n", "-P", "-F", "n", "-p", &std::process::id().to_string()])
+        .output()
+        .expect("lsof runs");
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix('n').map(PathBuf::from))
+        .collect()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn open_files() -> Vec<PathBuf> {
+    Vec::new()
+}
 
 /// A server host that binds nothing and returns when it is asked to stop.
 struct Headless;
@@ -152,6 +178,19 @@ impl TestHost {
         )
     }
 
+    /// The files of this Host the process holds open, in their order: where the system names them
+    /// for a process of its own, which Linux and macOS do.
+    pub(super) fn open_files(&self) -> Vec<String> {
+        let root = self.directory.canonicalize().expect("the test's directory");
+        let mut held = open_files()
+            .into_iter()
+            .filter(|path| path.starts_with(&root))
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>();
+        held.sort();
+        held
+    }
+
     /// How many futures wait for this Host's stop.
     pub(super) fn stops_listened_to(&self) -> usize {
         Arc::strong_count(&self.stop) - 1
@@ -162,4 +201,35 @@ impl Drop for TestHost {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.directory);
     }
+}
+
+/// A space of this Host, `plane` its Plane or the Host's own, attested by the SVID `id` from
+/// the Workload API when given, by nothing stated otherwise.
+pub(super) fn space_of(
+    plane: &'static str,
+    svid: Option<&str>,
+) -> (&'static str, permguard_host::credential::Space, Arc<Config>) {
+    let space = if plane == permguard_core::server::HOST_IDENTIFIER {
+        permguard_host::credential::HOST
+    } else {
+        permguard_host::credential::Space::of_plane(plane).expect("a Plane's space")
+    };
+    let stated: Vec<(String, String)> = svid
+        .map(|id| {
+            vec![
+                (
+                    space.keys.spiffe_socket.to_owned(),
+                    "unix:///run/spire/sockets/agent.sock".to_owned(),
+                ),
+                (space.keys.spiffe_id.to_owned(), id.to_owned()),
+            ]
+        })
+        .unwrap_or_default();
+    let config = Config::from_layers(
+        BuildSettings::new("9.9.9", "2026", "Test Holder"),
+        space.keys.settings().map(str::to_owned).to_vec(),
+        Layers::new().with_environment(stated),
+    )
+    .expect("the layers build a config");
+    (plane, space, Arc::new(config))
 }

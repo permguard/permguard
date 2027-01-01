@@ -20,6 +20,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSITION_ROOTS=(
     "crates/permguard-runtime/src/composition.rs"
+    "crates/permguard-runtime/src/composition/identity.rs"
+    "crates/permguard-runtime/src/composition/identity/host.rs"
+    "crates/permguard-runtime/src/composition/identity/mapped.rs"
     "crates/permguard-runtime/src/composition/storage.rs"
     "crates/permguard-embedded/src/lib.rs"
     "crates/permguard-server/src/app.rs"

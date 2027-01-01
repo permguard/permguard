@@ -30,6 +30,7 @@
 //! | ----------- | ---------------------------------------------------------------------------- |
 //! | `admission` | chooses the backend, listens for the stop, judges process and volume private |
 //! | `storage`   | claims the volume or opens the shared backend; the clock, the secrets        |
+//! | `identity`  | opens who the Host and its Planes are, and the trail of what they do         |
 
 use std::env;
 use std::io::Write;
@@ -37,23 +38,23 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use permguard_core::identifier::{HostId, Uuid};
-
+use permguard_core::identifier::HostId;
 use permguard_core::{
     AuditRecorder, AuditSink, BoxFuture, BuildSettings, Config, ConfigFile, ConfigSection,
-    KeyManager, Layers, LogFormat, Metrics, ProductIdentity, Pseudonymizer, SecretStore,
-    ServerContext, ServerHost, Service, Storage, Value,
+    KeyManager, Layers, Metrics, ProductIdentity, Pseudonymizer, SecretStore, ServerContext,
+    ServerHost, Service, Storage, Value,
 };
 
 use permguard_host::composition::Declaration;
-use permguard_offline::custodian_for;
 use permguard_offline::keys::resolve_root;
 
-use crate::banner::Banner;
 use crate::task_slots::TaskSlots;
 use crate::tasks::Tasks;
 
+use identity::{Placed, ServedSpace, by_key};
+
 mod admission;
+mod identity;
 mod storage;
 #[cfg(test)]
 mod testing;
@@ -921,132 +922,6 @@ impl Composition {
         factory(config, rings)
     }
 
-    /// The Host identity of `volume`: opened when provisioned; provisioned here only under the
-    /// `development` profile, refused otherwise until `permguard host identity provision` ran
-    /// (owner decision of 2026-10-08); matched to `host.identity.witness`, which the
-    /// `production` profile and above require. Answers whether this start provisioned it.
-    fn host_identity_for(
-        &self,
-        config: &Config,
-        volume: &permguard_host_core::storage::volume::Volume,
-        time: &Arc<permguard_host::time::TimeGuard>,
-        custodian: &Arc<permguard_host::keys::custody::Custodian>,
-    ) -> Result<(
-        Arc<permguard_host::identity::Identity>,
-        bool,
-        Config,
-        permguard_host::keys::custody::Prepared,
-    )> {
-        use permguard_host::identity::{self, Identity, IdentityError};
-        use permguard_host_core::rings::HOST_IDENTITY;
-
-        let (_, keys) = identity::directories(volume).with_context(|| {
-            format!(
-                "opening the identity directory on {}",
-                volume.host().path().display()
-            )
-        })?;
-        // A reset a crash interrupted is completed offline before the Host starts: its INIT may
-        // already be gone, and provisioning over it would leave the old keys and rings behind.
-        if identity::reset::marked(volume)
-            .map_err(|error| anyhow::anyhow!("{error}"))?
-            .is_some()
-        {
-            bail!(
-                "an identity reset began on this volume and did not complete: run `permguard host \
-                 identity reset run --volume {}` to complete it",
-                volume.root().display()
-            );
-        }
-        let witness = permguard_host::identity::witness_of(volume)
-            .map_err(|error| anyhow::anyhow!("{error}"))
-            .context("reading the Host identity's INIT")?;
-        // Before anything is written to the identity: its custody, a relaxation of the Host the
-        // profile may forbid (owner decision of 2026-10-08, until the custody providers of
-        // WP-3.2), and its witness, which a replaced or rolled-back volume fails.
-        let config = custody_checked(config, custodian)?;
-        // The identity's keys through its custody's provider (WP-3.2): a `file` custody seals a
-        // key it finds in plaintext, and rewraps one the previous KEK wrapped, before it opens.
-        let stored = identity::stored_public(
-            permguard_host_core::storage::Dir::open(keys.path())
-                .context("opening the identity's keys")?,
-        );
-        let mut prepared = permguard_host::keys::custody::Prepared::default();
-        let (opened, provisioned) = if witness.is_some() {
-            let host_id = identity::host_id_of(volume)
-                .map_err(|error| anyhow::anyhow!("{error}"))?
-                .context("the identity's INIT names no Host")?;
-            let suite = identity::suite_of(volume)
-                .map_err(|error| anyhow::anyhow!("{error}"))?
-                .unwrap_or(identity::Suite::Ed25519Sha256V1);
-            let (provider, done) = custodian
-                .provider(
-                    HOST_IDENTITY,
-                    host_id,
-                    std::sync::Arc::new(permguard_host::keys::slots::files::FileSlots::new(keys)),
-                    stored,
-                    suite,
-                )
-                .map_err(|error| anyhow::anyhow!("{error}"))
-                .context("preparing the custody of the Host identity's keys")?;
-            prepared = done;
-            (Identity::open(volume, provider), false)
-        } else {
-            let suite = config
-                .host_identity_suite()
-                .and_then(identity::Suite::from_name)
-                .unwrap_or(identity::Suite::Ed25519Sha256V1);
-            let now = time.now_secs();
-            (
-                Identity::provision_with(
-                    volume,
-                    |host_id| {
-                        custodian
-                            .provider(
-                                HOST_IDENTITY,
-                                *host_id,
-                                std::sync::Arc::new(
-                                    permguard_host::keys::slots::files::FileSlots::new(keys),
-                                ),
-                                stored,
-                                suite,
-                            )
-                            .map(|(provider, _)| provider)
-                            .map_err(IdentityError::from)
-                    },
-                    suite,
-                    now,
-                    now.saturating_mul(1000),
-                ),
-                true,
-            )
-        };
-        let opened = opened
-            .map_err(|error| anyhow::anyhow!("{error}"))
-            .with_context(|| {
-                format!(
-                    "opening the Host identity on {}",
-                    volume.host().path().display()
-                )
-            })?;
-        if provisioned
-            && let Some(expected) = config.host_identity_witness()
-            && expected != opened.witness()
-        {
-            bail!("`host.identity.witness` names another identity than the one just provisioned");
-        }
-        // What a reset provisions the next identity with (WP-4.1): the same custody, its keys
-        // bound to the `host_id` the reset mints.
-        let provisioner =
-            permguard_offline::volume::provisioner(custodian, volume, opened.suite())?;
-        Ok((
-            Arc::new(opened.with_provisioner(provisioner)),
-            provisioned,
-            config,
-            prepared,
-        ))
-    }
-
     /// The Host-local `audit.pseudonym` root (WP-3.3), when pseudonymisation is on: resolved
     /// from the secret store, at least 256 bits, witnessed per reference and version on the
     /// volume, and bound to this Host. A version that now yields other material refuses the start.
@@ -1379,163 +1254,6 @@ impl Composition {
         planes
     }
 
-    /// The identifier of the Host, `…/host/<host_id>`, and of each Plane this Host serves, each the
-    /// one URI SAN of its credential, with the configuration it is read from; in development,
-    /// under `autogenerate`, the one provisioning wrote when none is configured. Every space needs
-    /// one at start (`req1-iam-community.md` Run a Plane with its credential): a space without a
-    /// credential, or a Host whose credential names another `host_id`, stops the start.
-    fn served_spaces(
-        &self,
-        config: &Config,
-        host_id: HostId,
-        mapped: &MappedIdentifiers<'_>,
-    ) -> Result<Vec<ServedSpace>> {
-        use permguard_host::credential::{
-            HOST, check_key, own_identifier_if_any, svid_of, unnamed_chain,
-        };
-
-        // An unfederated Host (`req1-iam-community.md` Trust: federated or unfederated) holds no
-        // credential and runs no space: its identifier is `<host.namespace>infrastructure-host/
-        // <host_id>`, which its identity states, and a Plane that needs a space stops the start.
-        if !config.host_trust().is_federated() {
-            self.refuse_spaces_unfederated(config)?;
-            let namespace = config.host_namespace().context(
-                "an unfederated Host names its `host.namespace`, checked when the configuration \
-                 is read",
-            )?;
-            let identifier = permguard_core::trust::infrastructure_host(namespace, host_id)
-                .map_err(anyhow::Error::msg)?;
-            return Ok(vec![ServedSpace {
-                plane: permguard_core::server::HOST_IDENTIFIER,
-                space: HOST,
-                config: Arc::new(config.clone()),
-                identifier,
-            }]);
-        }
-        if let Some(provisioner) = &self.host_credential {
-            provisioner(config, host_id).context("preparing the Host's development credential")?;
-        }
-        let mut spaces = vec![(
-            permguard_core::server::HOST_IDENTIFIER,
-            HOST,
-            Arc::new(config.clone()),
-        )];
-        spaces.extend(self.plane_configs(config));
-        refuse_svid_on_trust_root(&spaces)?;
-        let trust_root = spaces.iter().any(|(_, space, _)| is_trust_root(space.kind));
-        let mut served = Vec::new();
-        for (key, space, config) in spaces {
-            // A space proved by an X.509-SVID takes the identifier the published Identity Sources
-            // map its SPIFFE ID to (Authority Plane and SPIFFE, One SVID per space), and one proved
-            // by a certificate an external PKI names by its own names the one they map those
-            // names to (An external PKI).
-            let identifier = match svid_of(&config, &space).map_err(anyhow::Error::msg)? {
-                Some((socket, id)) => Some(mapped.svid(&space, &socket, &id)?),
-                None => match unnamed_chain(&config, &space).map_err(anyhow::Error::msg)? {
-                    Some(_) if trust_root => bail!(
-                        "{}'s certificate names no Permguard ID, and this Host runs the trust \
-                         root: every space of a Host that runs the Platform Plane or the \
-                         Authority Plane proves itself under `platform.anchor` by a certificate \
-                         whose URI SAN is its identifier, before any mapping can be read; give it \
-                         one ({}.cert and .key)",
-                        space.what,
-                        space.section
-                    ),
-                    Some(chain) => Some(mapped.certificate(&space, &chain)?),
-                    None => own_identifier_if_any(&config, &space).map_err(anyhow::Error::msg)?,
-                },
-            };
-            let Some(identifier) = identifier else {
-                bail!(
-                    "{} has no credential: every space starts with its own, its certificate and \
-                     key in `{}.cert` and `{}.key` (or the development one `autogenerate` writes)",
-                    space.what,
-                    space.section,
-                    space.section
-                );
-            };
-            if space.kind == permguard_core::identifier::Kind::Host
-                && identifier.name().map(|name| name.as_str())
-                    != Some(host_id.hyphenated().as_str())
-            {
-                bail!(
-                    "the Host's credential names `{identifier}`, not this Host, whose \
-                     `host_id` is {}: give it a credential of its own (credential.cert and .key)",
-                    host_id.hyphenated()
-                );
-            }
-            // The Platform Plane of the Host's own org and partition, and the authority that
-            // attests it and the Authority Plane, read now so a wrong one stops the start
-            // (`req1-iam-community.md` Run a Plane with its credential, Who the server is): every
-            // Host names it, the only Plane its configuration names.
-            if space.kind == permguard_core::identifier::Kind::Host {
-                let platform = config.platform().context(
-                    "`platform` names no Platform Plane: every Host reads the partition's \
-                     Authority, Audit and Inventory Plane from its Platform Plane, named by its \
-                     `url`, its `identifier` and the `anchor` its credential chains to",
-                )?;
-                platform.check_host(&identifier)?;
-                permguard_host::authz::server::PlatformAnchor::read(
-                    &config.resolve(platform.anchor()),
-                )
-                .map_err(anyhow::Error::msg)?;
-            }
-            // A Data Plane follows a Control Plane of its own org and partition, in any region
-            // (`req1-iam-community.md` Run a Plane with its credential, Memberships).
-            if space.kind == permguard_core::identifier::Kind::DataPlane
-                && let Some(control) = permguard_core::planes::settings::followed_control(&config)?
-                && (control.identifier.org() != identifier.org()
-                    || control.identifier.partition() != identifier.partition())
-            {
-                bail!(
-                    "`dataPlane.control.identifier` is `{}`, of another org or partition than \
-                     the Data Plane `{identifier}`: a Data Plane follows a Control Plane of its \
-                     own org and partition",
-                    control.identifier
-                );
-            }
-            // No private key is readable by anyone but its owner, on every platform (SEC-015).
-            if let Some(report) = check_key(&config, &space, config.assurance().profile())
-                .map_err(anyhow::Error::msg)?
-            {
-                tracing::warn!(
-                    event.name = "host.credential_key_mode",
-                    component = "server",
-                    code = permguard_core::codes::storage::MODE,
-                    "{report}"
-                );
-            }
-            served.push(ServedSpace {
-                plane: key,
-                space,
-                config,
-                identifier,
-            });
-        }
-        Ok(served)
-    }
-
-    /// Refuses a Plane that needs a space on an unfederated Host: Permguard's Planes each run in a
-    /// space of their own, which only a federated Host keeps (SEC-049).
-    fn refuse_spaces_unfederated(&self, config: &Config) -> Result<()> {
-        if config.host_trust().is_federated() {
-            return Ok(());
-        }
-        let spaces: Vec<&str> = self
-            .plane_configs(config)
-            .into_iter()
-            .map(|(plane, _, _)| plane)
-            .collect();
-        if !spaces.is_empty() {
-            bail!(
-                "an unfederated Host (`host.trust: unfederated`) runs no space, and the {} Plane \
-                 needs one: run it on a federated Host, or leave it out of `runtime.planes`",
-                spaces.join(", ")
-            );
-        }
-        Ok(())
-    }
-
     /// The credentials of this Host and of each Plane it runs, configured or provisioned, a
     /// certificate or an X.509-SVID, watched for their end (`req1-iam-community.md` Run a Plane with its
     /// credential).
@@ -1653,399 +1371,45 @@ impl Composition {
     ) -> Result<()> {
         let admission::Admitted { shutdown, declared } = self.admit(config)?;
         let storage = self.open_storage(config, config_file, &declared)?;
-        let config = &storage.config;
         let (time, jobs, objectives) = (&storage.time, &storage.jobs, &storage.objectives);
-        let secrets = storage.secrets(self);
         let claimed = storage.backend.claimed();
         let volume = claimed.map(|claimed| &claimed.volume);
         let shared = storage.backend.shared();
-        // The identity's witness before the custody writes the key-encryption key's.
-        // Each ring's provider, from its custody (WP-3.2): the identity's first.
-        let witnesses = match (&volume, &shared) {
-            (Some(volume), _) => {
-                identity_witness_checked(
-                    config,
-                    permguard_host::identity::witness_of(volume)
-                        .map_err(|error| anyhow::anyhow!("{error}"))
-                        .context("reading the Host identity's INIT")?,
-                    &format!("on {}", volume.root().display()),
-                )?;
-                permguard_host::secrets::Witnesses::open(volume)
-                    .map_err(|error| anyhow::anyhow!("{error}"))
-                    .context("opening the secrets' witnesses")?
-            }
-            (None, Some(shared)) => {
-                identity_witness_checked(
-                    config,
-                    permguard_host::identity::provisioned_in(
-                        shared.identity.as_ref(),
-                        &shared.home,
-                    )
-                    .map_err(|error| anyhow::anyhow!("{error}"))
-                    .context("reading the Host identity's INIT")?
-                    .map(|provisioned| provisioned.witness),
-                    &format!("in the `{}` backend", shared.backend),
-                )?;
-                permguard_host::secrets::Witnesses::new(Arc::clone(&shared.witnesses))
-            }
-            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-        };
-        let custodian = custodian_for(config, secrets, &witnesses)?;
-
-        // The Host identity (WP-2.2), before anything is recorded under it: opened and verified,
-        // or provisioned when the profile allows it, and matched to its external witness.
-        let (host_identity, provisioned, config, identity_custody) = match (&volume, &shared) {
-            (Some(volume), _) => self.host_identity_for(config, volume, time, &custodian)?,
-            (None, Some(shared)) => host_identity_shared(config, shared, time, &custodian)?,
-            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-        };
-        let config = &config;
-
-        // Who this Host and each Plane it runs are, from their credentials, before any Plane's
-        // state opens: every space starts with its own (`req1-iam-community.md` Run a Plane with
-        // its credential).
-        let mapped = MappedIdentifiers {
-            client: self.svid_client.as_deref(),
-            config,
-            volume,
-            shared,
-            now: &|| time.now_secs(),
-            wait: PUBLISHED_WAIT,
-            read: std::sync::OnceLock::new(),
-        };
-        let served = self.served_spaces(config, host_identity.host_id(), &mapped)?;
-        let host_served = served
-            .iter()
-            .find(|served| served.plane == permguard_core::server::HOST_IDENTIFIER)
-            .context("the Host's own credential is read first")?;
-        // The Host's spaces (`req1-iam-community.md` Host, Configuration and runtime state): the
-        // registry, reconciled with the Planes this configuration runs, the one record every
-        // component reads them from: `host/spaces.cbor` on the volume, a table of the Host's
-        // shared state on `postgresql-s3`, written under the Host's lease; a start whose
-        // configuration names other spaces is refused `spaces_mismatch`.
-        let registry = match (&volume, &shared) {
-            (Some(volume), _) => opened_spaces(
-                &permguard_host::spaces::VolumeSpaces::new(volume),
-                &served,
-                time,
-            )?,
-            (None, Some(shared)) => opened_spaces(&*(shared.spaces)(), &served, time)?,
-            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-        };
-        // Each Plane under its key and in its space: several of one kind, each in its own.
-        let placed = placed(&served, &registry, |served| self.declaration_of(served))?;
-        let spaces: Option<
-            std::collections::BTreeMap<&'static str, permguard_host::spaces::Space>,
-        > = Some(
-            placed
-                .iter()
-                .map(|placed| (placed.key, placed.space.clone()))
-                .collect(),
-        );
-        // Each space's credential as the Host serves and shows it, a key the custody holds opened
-        // and matched to its certificate now, so one the custody does not hold stops the start
-        // (`req1-iam-community.md` The key is the identity).
-        let space_credentials = if config.host_trust().is_federated() {
-            space_credentials(host_served, &placed, &custodian)?
-        } else {
-            Vec::new()
-        };
-
-        tracing::info!(
-            event.name = "host.identity_opened",
-            host_id = %host_identity.host_id().hyphenated(),
-            epoch = host_identity.epoch(),
-            fingerprint = %host_identity.fingerprint(),
-            boot_id = %Uuid::from_bytes(host_identity.boot_id()),
-            provisioned,
-            "the Host identity is open"
-        );
-
-        if config.log_format() == LogFormat::Terminal {
-            let banner = Banner::new(&self.identity, config);
-
-            write!(out, "{}", banner.render_full()).context("writing the startup banner")?;
-            out.flush().context("flushing the startup banner")?;
-        }
-
-        // The Host-local pseudonym root (WP-3.3): the sinks' policy for the resource `host`, and
-        // the audit engine's per-resource pseudonyms below.
-        let pseudonym_root =
-            self.pseudonym_root_for(config, secrets, &witnesses, host_identity.host_id())?;
-        let pseudonymizer: Option<Arc<dyn Pseudonymizer>> = match &pseudonym_root {
-            Some(local) => Some(Arc::new(
-                local
-                    .pseudonymizer(permguard_host::audit::HOST)
-                    .map_err(|error| anyhow::anyhow!("{error}"))?,
-            )),
-            None => None,
-        };
-
-        // Before the first record is written, not after: the damage a silent key change does is
-        // done by the records made under it.
-        // Per Host (BUG-0079): a reset's new identity derives new keys under the same labels.
-        let host_scope = permguard_host::identity::witness::HostScope::new(
-            &host_identity.host_id(),
-            host_identity
-                .was_reset()
-                .context("reading the identities a reset retired")?,
-        );
-        let file_versions;
-        let versions: &dyn permguard_host::identity::witness::VersionWitnesses = match &shared {
-            Some(shared) => shared.versions.as_ref(),
-            None => {
-                file_versions = permguard_host::identity::witness::files::FileVersionWitnesses::new(
-                    config.working_dir(),
-                );
-                &file_versions
-            }
-        };
-        crate::witness::check_for(versions, pseudonymizer.as_deref(), &host_scope)?;
-
-        let destination = self.audit_for(config)?;
-        // The audit engine (WP-3.5): every record of the process in a trail per (class,
-        // resource), in the space that acted: the Host's own under `host/audit/trails`, each
-        // Plane's under `spaces/<plane_id>/audit/trails` as the registry opened above names the
-        // spaces, whatever `audit.destination` says; the sink the destination chose sees every
-        // record too, the log stream by default, nothing under `file` (owner decisions of
-        // 2026-10-07).
-        let audit_engine = {
-            use permguard_host::audit::{Engine, Stamp, config_revision};
-
-            let settings = config.effective_settings();
-            let revision = config_revision(
-                settings
-                    .iter()
-                    .map(|setting| (setting.key.as_str(), setting.value.as_deref())),
-            );
-            let stamp = Stamp {
-                host_id: host_identity.host_id(),
-                boot_id: host_identity.boot_id(),
-                build: config.version().to_owned(),
-                config_revision: revision,
-            };
-            let pseudonyms =
-                pseudonym_root.map(permguard_host::audit::pseudonym::ResourcePseudonyms::new);
-            let registry = permguard_host::audit::registry_with(self.plane_actions(config));
-            Arc::new(
-                match (&volume, &shared) {
-                    (Some(volume), _) => {
-                        Engine::open_with(volume, registry, stamp, Arc::clone(time), pseudonyms)
-                    }
-                    (None, Some(shared)) => Engine::over_registry(
-                        Arc::clone(&shared.trails),
-                        Vec::new(),
-                        registry,
-                        stamp,
-                        Arc::clone(time),
-                        pseudonyms,
-                    ),
-                    (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-                }
-                .map_err(|error| anyhow::anyhow!("{error}"))
-                .context("opening the audit trails")?,
-            )
-        };
-        // Every record names the Audit Plane the record held names when it is written
-        // (`req1-iam-community.md` Audit Plane, Bound), from the first record of this start: an
-        // engine on a volume names the one the volume holds as it opens; one on a shared backend
-        // is told here, before any record, the platform record itself followed once the trail
-        // signs (below), so its own records name a key.
-        if let (None, Some(shared)) = (&volume, &shared)
-            && let Ok(Some(record)) =
-                permguard_host::platform::PlatformStore::load(shared.platform.as_ref())
-        {
-            audit_engine.name_audit_plane(record.audit().identifier.to_string());
-        }
-        // The Audit Plane's own space keeps its trail in its own store, never shipped (Audit Plane,
-        // One per Host): the records of its registrations stay there.
-        for placed in &placed {
-            if placed.space.kind() == permguard_core::identifier::Kind::AuditPlane {
-                audit_engine.keep_unshipped(*placed.space.plane_id().as_bytes());
-            }
-        }
-        // On a shared backend the cursors of an audit query are issued under one root every
-        // instance holds, sealed by the `file` custody's key-encryption key bound to this Host: the
-        // next page is answered by whichever instance it reaches (WP-28.6).
-        if let Some(shared) = &shared {
-            let sealer = custodian
-                .sealer(host_identity.host_id())
-                .map_err(anyhow::Error::msg)
-                .context("sealing the audit queries' cursor root")?;
-            let root = (shared.audit_cursor_root)(Arc::new(sealer))
-                .map_err(anyhow::Error::msg)
-                .context("reading the audit queries' cursor root")?;
-            audit_engine
-                .cursors_from_root(&root)
-                .map_err(|error| anyhow::anyhow!("{error}"))
-                .context("keying the audit queries' cursors")?;
-        }
-        // Sealed `access` and `operations` days older than `audit.retention` go; sealed
-        // `security` ones only past `audit.retention_security`, kept for ever when it is unset
-        // (owner decisions of 2026-10-07 and 2026-10-11).
-        audit_engine.retain_for(config.audit_retention());
-        if let Some(retention) = config.audit_retention_security() {
-            audit_engine.retain_security_for(retention);
-        }
-        if let Some(witness) = &self.checkpoint_witness {
-            audit_engine.witness_with(Arc::clone(witness));
-        }
-        let also = match config.audit_destination() {
-            permguard_core::AuditDestination::Tracing => Some(destination),
-        };
-        // The security-mutation journal (WP-3.6), its records written as every other record is:
-        // the audit engine under the privacy policy, and the destination too. Its open intents
-        // are resolved once each domain is open, the grants just below.
-        let projection: Arc<dyn permguard_host::operations::mutation::Projection> =
-            Arc::new(permguard_host::operations::mutation::HostProjection::new(
-                Arc::clone(&audit_engine),
-                pseudonymizer.clone(),
-                also.clone(),
-            ));
-        // On files the engine is also what a backup's barrier holds (WP-7.8).
-        let file_mutations = match &volume {
-            Some(volume) => Some(Arc::new(
-                permguard_host::operations::mutation::Mutations::open(
-                    volume,
-                    Arc::clone(&projection),
-                    Arc::clone(time),
-                )
-                .with_context(|| {
-                    format!(
-                        "opening the mutation journal on {}",
-                        volume.host().path().display()
-                    )
-                })?,
-            )),
-            None => None,
-        };
-        let mutations: Arc<dyn permguard_host::operations::mutation::Engine> =
-            match (&file_mutations, &shared) {
-                (Some(engine), _) => Arc::clone(engine) as _,
-                (None, Some(shared)) => (shared.mutations)(projection),
-                (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-            };
-        // A rotation of the identity a crash left open is resolved now; the grants are below.
-        mutations
-            .recover(&permguard_host::identity::Identities(&host_identity))
-            .map_err(anyhow::Error::msg)
-            .context("recovering the identity mutations a crash left open")?;
-        // So is a settlement of `restore reconcile` a crash stopped once its marker was written: a
-        // space takes no number while it stands open.
-        if let Some(volume) = &volume {
-            mutations
-                .recover(&permguard_host::restore::Restores(
-                    &permguard_host::restore::VolumeRestore(volume),
-                ))
-                .map_err(anyhow::Error::msg)
-                .context("recovering the restore a crash left open")?;
-        }
-        // The provisioning is recorded by the start that provisions, or, when that start was
-        // refused before it could record it, by the next one: a Host identity never goes without
-        // its record (BUG-0084). An identity a reset provisioned is recorded by the reset, under
-        // `host:<host_id>`; a trail whose older part retention deleted is not second-guessed.
-        let host_id = host_identity.host_id().hyphenated();
-        let reset_target = format!("host:{host_id}");
-        let unrecorded = !provisioned
-            && audit_engine
-                .holds(
-                    permguard_host::audit::Class::Security,
-                    permguard_host::audit::HOST,
-                    &[
-                        (
-                            permguard_host::identity::AUDIT_PROVISIONED,
-                            host_id.as_str(),
-                        ),
-                        (
-                            permguard_host::identity::reset::AUDIT_RESET,
-                            reset_target.as_str(),
-                        ),
-                    ],
-                )
-                .map_err(|error| anyhow::anyhow!("{error}"))
-                .context("reading the record of the identity's provisioning")?
-                == Some(false);
-        if unrecorded {
-            tracing::warn!(
-                event.name = "host.identity_provisioning_recorded_late",
-                component = "host",
-                "the Host identity had no provisioning record: a start refused after it provisioned \
-                 the identity; recorded now"
-            );
-        }
-        if provisioned || unrecorded {
-            audit_engine
-                .append(
-                    &permguard_core::AuditEvent::new(
-                        permguard_host::identity::AUDIT_PROVISIONED,
-                        permguard_core::Subject::System("host"),
-                    )
-                    .on(&host_identity.host_id().hyphenated()),
-                    None,
-                )
-                .map_err(|error| anyhow::anyhow!("{error}"))
-                .context("recording the identity's provisioning")?;
-        }
-        // What the identity's custody did at this start: its keys sealed in place or rewrapped.
-        for (kind, slots) in [
-            (
-                permguard_host::keys::record::Kind::Sealed,
-                &identity_custody.sealed,
-            ),
-            (
-                permguard_host::keys::record::Kind::Rewrapped,
-                &identity_custody.rewrapped,
-            ),
-        ] {
-            for slot in slots {
-                permguard_host::keys::ring::Recorder::record(
-                    audit_engine.as_ref(),
-                    permguard_host_core::rings::HOST_IDENTITY,
-                    &permguard_host::keys::record::Entry {
-                        seq: 0,
-                        kind,
-                        kid: format!("{}:epoch-{slot}", permguard_host_core::rings::HOST_IDENTITY),
-                        epoch: host_identity.epoch(),
-                        at: time.now_secs(),
-                        operation_id: None,
-                        reason: None,
-                        jwk: None,
-                        compromised_at: None,
-                    },
-                );
-            }
-        }
-        let audit: Arc<dyn AuditSink> = Arc::new(permguard_host::audit::HostAuditSink::new(
-            Arc::clone(&audit_engine),
-            also,
-        ));
+        let identified = self.open_identity(&storage, out)?;
+        let config = &identified.config;
+        let (host_identity, custodian) = (&identified.identity, &identified.custodian);
+        let (host_served, placed) = (&identified.host, &identified.placed);
+        let space_credentials = &identified.credentials;
+        let pseudonymizer = &identified.pseudonymizer;
+        let (audit_engine, audit) = (&identified.trails, &identified.audit);
+        let (mutations, file_mutations) = (&identified.mutations, &identified.file_mutations);
         // The slots each space's own Plane fills once it registers, one for each space whose Plane
         // declares that it does. Which stream runs the space keeps of what it receives (Tenants on
         // the volume, Filed on receipt).
         let run_receipts = slots::<permguard_host::composition::RunReceipts>(
-            &placed,
+            placed,
             Declaration::is_receiving_runs,
         );
         // Which batches of the history it imports over `events.import` it keeps (Filed on receipt).
         let import_receipts = slots::<permguard_host::composition::RunReceipts>(
-            &placed,
+            placed,
             Declaration::is_receiving_imports,
         );
         // The tenant fences the memberships it coordinates are held to (Tenants).
         let fence_gates = slots::<permguard_host::composition::FenceGate>(
-            &placed,
+            placed,
             Declaration::is_fencing_tenants,
         );
         // Where it hands the Hosts it learned are revoked: the coordinator of the memberships of
         // its space, which suspends theirs (Revocation).
         let revocation_slots = slots::<permguard_host::composition::RevocationSlot>(
-            &placed,
+            placed,
             Declaration::is_learning_revoked_hosts,
         );
         // Where it hands the registrations its space coordinates, which the Peer API serves by the
         // space the token's `aud` names (Key registration).
         let registration_slots = slots::<permguard_host::composition::RegistrationSlot>(
-            &placed,
+            placed,
             Declaration::is_coordinating_registrations,
         );
         // The Host's rings (WP-3.1): its own under `host/keys`, every set bound by the identity and
@@ -2061,11 +1425,11 @@ impl Composition {
                 (None, None) => unreachable!("a process is on a volume or on a shared backend"),
             },
             host_id: host_identity.host_id(),
-            custodian: Arc::clone(&custodian),
+            custodian: Arc::clone(custodian),
             time: Arc::clone(time),
-            binder: Some(Arc::clone(&host_identity) as Arc<dyn permguard_host::keys::ring::Binder>),
+            binder: Some(Arc::clone(host_identity) as Arc<dyn permguard_host::keys::ring::Binder>),
             recorder: Some(
-                Arc::clone(&audit_engine) as Arc<dyn permguard_host::keys::ring::Recorder>
+                Arc::clone(audit_engine) as Arc<dyn permguard_host::keys::ring::Recorder>
             ),
         };
         let keys = self
@@ -2089,9 +1453,7 @@ impl Composition {
             permguard_host::composition::RingId,
             Arc<permguard_host::keys::ring::Ring>,
         )> = Vec::new();
-        let mut keepers: Vec<&Placed<'_>> = placed.iter().collect();
-        keepers.sort_by_key(|placed| placed.key);
-        for placed in keepers {
+        for placed in by_key(placed) {
             let plane_id = placed.space.plane_id();
             for (ring, custody) in kept_rings(&placed.declaration)? {
                 let opened = permguard_offline::factories::plane_ring_for(
@@ -2145,7 +1507,7 @@ impl Composition {
         // The Host's own operations ring, which the Host registers with its own space.
         let host_operations = keys.clone();
         let key_registry = Arc::new(permguard_host::keys::registry::Registry::new(
-            Some(Arc::clone(&host_identity)),
+            Some(Arc::clone(host_identity)),
             keys.iter()
                 .cloned()
                 .chain(space_rings.iter().map(|(_, _, ring)| Arc::clone(ring)))
@@ -2158,7 +1520,7 @@ impl Composition {
             .context("recovering the key ring mutations a crash left open")?;
         // No ring publishes, activates, retires or archives a key while a backup barrier holds:
         // the snapshot holds the rings it was inventoried with (BUG-0207).
-        if let Some(engine) = &file_mutations {
+        if let Some(engine) = file_mutations {
             for ring in key_registry.rings() {
                 ring.set_hold(Arc::new(engine.barrier()));
             }
@@ -2195,7 +1557,7 @@ impl Composition {
             let Some(open) = self.plane_opens.get(plane) else {
                 continue;
             };
-            for instance in instances_of(plane, &placed, config) {
+            for instance in instances_of(plane, placed, config) {
                 let Some((_, _, declaration)) = declare(&instance.config) else {
                     continue;
                 };
@@ -2223,7 +1585,7 @@ impl Composition {
                     backend,
                     streams: keys.as_ref().map(|operations| {
                         permguard_host::composition::StreamOpening {
-                            identity: &host_identity,
+                            identity: host_identity,
                             operations,
                             time,
                             retention: &retention,
@@ -2320,7 +1682,7 @@ impl Composition {
         for side in sides.iter() {
             // A member's leases are written once a backup barrier lowers, as the rings' maintenance
             // waits: the snapshot holds the memberships it was inventoried with (BUG-0475).
-            if let Some(engine) = &file_mutations {
+            if let Some(engine) = file_mutations {
                 side.store.set_hold(Arc::new(engine.barrier()));
             }
             mutations
@@ -2345,7 +1707,7 @@ impl Composition {
                 // Every change of the memberships it coordinates is a security mutation of the
                 // Control Plane's space, replayed by `restore reconcile` (Restore and clone).
                 side.store
-                    .number_security(Arc::clone(&mutations), side.space.plane_id());
+                    .number_security(Arc::clone(mutations), side.space.plane_id());
                 side.store.require_revocations(Arc::new(
                     permguard_host::membership::registration::revocations::Freshness::new(
                         config.revocation_max_staleness(),
@@ -2433,11 +1795,11 @@ impl Composition {
         // in its database for every instance until its backup ends or it expires: a start
         // records aborted what expired while no instance ran.
         let backups: Option<Arc<dyn permguard_host::operations::backup::BackupStore>> =
-            match (&volume, &file_mutations, &shared) {
+            match (&volume, file_mutations, &shared) {
                 (Some(volume), Some(engine), _) => {
                     let backups = permguard_host::operations::backup::Backups::open(
                         volume,
-                        plane_rules(&placed),
+                        plane_rules(placed),
                     )
                     .with_context(|| {
                         format!("opening the backups on {}", volume.host().path().display())
@@ -2464,7 +1826,7 @@ impl Composition {
                     )))
                 }
                 (None, None, Some(shared)) => {
-                    let backups = (shared.backups)(Arc::clone(&mutations));
+                    let backups = (shared.backups)(Arc::clone(mutations));
                     if let Some(ended) = backups.expire(time.now_secs()) {
                         tracing::warn!(
                             event.name = "host.backup_cut",
@@ -2497,13 +1859,13 @@ impl Composition {
                 (None, None) => unreachable!("a process is on a volume or on a shared backend"),
             };
         audit_engine.gate_retention_with(Arc::new(permguard_host::audit::ship::ShippedFloor {
-            engine: Arc::clone(&audit_engine),
+            engine: Arc::clone(audit_engine),
             shipped: Arc::clone(&shipped_store),
         }));
         // How far the trails stand behind the Audit Plane: the shipper tells it each
         // acknowledgement (`ShipLag::acknowledged`), the objectives' pass measures it.
         let ship_lag = Arc::new(permguard_host::audit::lag::ShipLag::new(
-            Arc::clone(&audit_engine),
+            Arc::clone(audit_engine),
             Arc::clone(&shipped_store),
             time.now_secs(),
         ));
@@ -2521,7 +1883,7 @@ impl Composition {
             tasks.hold("the reload listener", listen(Arc::clone(handler)));
         }
 
-        let recorder = self.recorder(&audit, pseudonymizer.as_ref());
+        let recorder = self.recorder(audit, pseudonymizer.as_ref());
         let mut context = self
             .context(config, pseudonymizer.as_deref(), keys)
             .with_audit(audit.as_ref())
@@ -2559,7 +1921,7 @@ impl Composition {
         if let Some(report) = config.storage_report() {
             context.health().lifecycle().set_storage(report.clone());
         }
-        if let Some(engine) = &file_mutations {
+        if let Some(engine) = file_mutations {
             engine.observe(context.health().clone());
         }
         // `production` admits the ring in files on this volume, and the Host says so until it
@@ -2621,17 +1983,17 @@ impl Composition {
                             },
                         )?,
                     ),
-                    trail: Arc::clone(&audit_engine),
+                    trail: Arc::clone(audit_engine),
                 },
                 (None, Some(shared)) => AuthzStores {
                     bootstrap: Arc::clone(&shared.bootstrap),
                     held: Arc::clone(&shared.held),
-                    trail: Arc::clone(&audit_engine),
+                    trail: Arc::clone(audit_engine),
                 },
                 (None, None) => unreachable!("a process is on a volume or on a shared backend"),
             },
             time,
-            &mutations,
+            mutations,
         )?;
         context = context.with_authenticator(authenticator);
         // The platform record (`req1-iam-community.md` Platform Plane): every space reads the
@@ -2643,8 +2005,8 @@ impl Composition {
         // stops the Host when it names none of a kind; the trust root is excepted, SEC-050 governs
         // it.
         let held_credentials = permguard_host::platform::held_credentials(
-            served
-                .iter()
+            std::iter::once(host_served)
+                .chain(placed.iter().map(|placed| &placed.served))
                 .map(|served| (&served.space, served.config.as_ref())),
         )
         .map_err(anyhow::Error::msg)?;
@@ -2653,7 +2015,7 @@ impl Composition {
             .host_trust()
             .is_federated()
             .then(|| -> Result<_> {
-                let held = self.platform_record(config, volume, shared, &audit_engine)?;
+                let held = self.platform_record(config, volume, shared, audit_engine)?;
                 let Some(credentials) = held_credentials else {
                     return Ok(Arc::new(held));
                 };
@@ -2673,7 +2035,7 @@ impl Composition {
         // (`req1-iam-community.md` Audit Plane, Bound): told again at each record the Host
         // follows.
         if let Some(platform) = &platform {
-            let engine = Arc::clone(&audit_engine);
+            let engine = Arc::clone(audit_engine);
             platform.follow(Box::new(move |record| {
                 engine.name_audit_plane(record.audit().identifier.to_string());
             }));
@@ -2745,7 +2107,7 @@ impl Composition {
             permguard_core::server::HOST_IDENTIFIER,
             host_served.identifier.clone(),
         );
-        for placed in &placed {
+        for placed in placed {
             context = context.with_identifier(placed.key, placed.served.identifier.clone());
         }
         // What the Audit Plane acknowledged of the Host's trails, and how far they stand behind
@@ -2763,7 +2125,7 @@ impl Composition {
         // An unfederated Host has no Audit Plane to witness anything: it composes no witness.
         if let Some(platform) = &platform {
             let witness = Arc::new(permguard_host::audit::witness::Witness::new(
-                Arc::clone(&audit_engine),
+                Arc::clone(audit_engine),
                 Arc::clone(&shipped_store),
                 Arc::clone(platform),
                 config.assurance().profile()
@@ -2783,7 +2145,7 @@ impl Composition {
         }
         // The spaces the Peer API serves, each by its credential.
         context = context.with_extension(Arc::new(permguard_host::credential::PeerApiSpaces::of(
-            &space_credentials,
+            space_credentials,
         )));
         // Every space's credential, what a Plane proves who it is with.
         context = context.with_extension(Arc::new(permguard_host::credential::SpaceCredentials(
@@ -3094,8 +2456,8 @@ impl Composition {
                 let coordinating = Arc::new(permguard_host::membership::service::Coordinating {
                     space: side.space.clone(),
                     store: Arc::clone(&side.store),
-                    mutations: Arc::clone(&mutations),
-                    identity: Arc::clone(&host_identity),
+                    mutations: Arc::clone(mutations),
+                    identity: Arc::clone(host_identity),
                     keys: Arc::clone(&key_registry),
                     contracts: Arc::clone(&contracts),
                     time: Arc::clone(time),
@@ -3143,7 +2505,7 @@ impl Composition {
             }
             let session_context = permguard_host::session::Context {
                 time: Arc::clone(time),
-                audit: Some(Arc::clone(&audit_engine)),
+                audit: Some(Arc::clone(audit_engine)),
                 metrics: context.metrics().clone(),
             };
             // How this Host, as a member, reaches the Control Planes its spaces follow: each
@@ -3187,8 +2549,8 @@ impl Composition {
                     permguard_host::audit::Class::Security.as_str(),
                     permguard_host::audit::HOST
                 ),
-                mutations: Some(Arc::clone(&mutations)),
-                identity: Some(Arc::clone(&host_identity)),
+                mutations: Some(Arc::clone(mutations)),
+                identity: Some(Arc::clone(host_identity)),
                 time: Arc::clone(time),
                 // Membership sessions: what the listener's configuration amounts to, the
                 // PeerChannel refusing when it serves none, and the Control Plane spaces a
@@ -3204,7 +2566,7 @@ impl Composition {
                     Some(report) => report(config),
                     None => Vec::new(),
                 },
-                audit: Some(Arc::clone(&audit_engine)),
+                audit: Some(Arc::clone(audit_engine)),
                 // The membership side of each space: a Control Plane's coordinates, a Data
                 // Plane's follows its Control Plane (Host Space Capabilities, Membership sides).
                 memberships: sides
@@ -3260,10 +2622,9 @@ impl Composition {
             let api = api.with_peer_planes(Arc::clone(&peer_planes));
             // The spaces of this Host, what a call about a space's own key sets is checked against.
             let api = api.with_spaces(
-                spaces
-                    .iter()
-                    .flat_map(std::collections::BTreeMap::values)
-                    .cloned()
+                by_key(placed)
+                    .into_iter()
+                    .map(|placed| placed.space.clone())
                     .collect(),
             );
             // Every stream the Host ships, judged by a drain, a reset and the shipping watch.
@@ -3488,7 +2849,7 @@ impl Composition {
                 })
                 .collect();
             Ok(crate::registering::drive(Driving {
-                identity: Arc::clone(&host_identity),
+                identity: Arc::clone(host_identity),
                 store,
                 jobs: jobs.clone(),
                 coordinators: Arc::clone(&in_process),
@@ -3506,7 +2867,7 @@ impl Composition {
                 local: local.clone(),
                 shipping: ships.then(|| crate::audit_ship::Shipped {
                     shipping: permguard_host::audit::ship::Shipping::new(
-                        Arc::clone(&audit_engine),
+                        Arc::clone(audit_engine),
                         Arc::clone(&shipped_store),
                         host_identity.host_id(),
                     )
@@ -3528,7 +2889,7 @@ impl Composition {
                             })
                             .collect(),
                     ),
-                    engine: Arc::clone(&audit_engine),
+                    engine: Arc::clone(audit_engine),
                     host_id: host_identity.host_id(),
                     metrics: context.metrics().clone(),
                     lag: Arc::clone(&ship_lag),
@@ -3592,7 +2953,7 @@ impl Composition {
         tasks.spawn(
             "the audit sweep",
             crate::checkpoints::sweep(
-                Arc::clone(&audit_engine),
+                Arc::clone(audit_engine),
                 jobs.clone(),
                 config.audit_checkpoint_interval(),
             ),
@@ -3673,7 +3034,7 @@ impl Composition {
             "the streams' collection",
             crate::stream_gc::drive(
                 passes,
-                Arc::clone(&audit_engine),
+                Arc::clone(audit_engine),
                 Arc::clone(time),
                 jobs.clone(),
             ),
@@ -3868,7 +3229,7 @@ impl Composition {
             .host_id(host_identity.host_id())
             // A Plane's security mutations run in the Host's transaction (WP-3.6): the Control
             // Plane's ref updates (WP-7.12).
-            .mutations(Arc::clone(&mutations))
+            .mutations(Arc::clone(mutations))
             // What the Control Plane's garbage collection keeps (WP-7.3c), read against the
             // security trail that recorded each hold (BUG-0365).
             .holds(Arc::new(permguard_host::holds::trail::TrailChecked::new(
@@ -3882,7 +3243,7 @@ impl Composition {
                         unreachable!("a process is on a volume or on a shared backend")
                     }
                 },
-                Arc::clone(&audit_engine) as Arc<dyn permguard_host::holds::trail::SecurityTrail>,
+                Arc::clone(audit_engine) as Arc<dyn permguard_host::holds::trail::SecurityTrail>,
             )))
             .watch_hub(watch_hub);
         // Each stream lives in the space of the Plane that opened it (Host Space Capabilities,
@@ -3934,8 +3295,8 @@ impl Composition {
             host = host.volume(volume);
         }
         // Each Plane's space, from the Host's registry: every handle a Plane is given acts in it.
-        for (plane, space) in spaces.iter().flatten() {
-            host = host.space(*plane, space.clone());
+        for placed in by_key(placed) {
+            host = host.space(placed.key, placed.space.clone());
         }
         // Each space's key sets rotate with the Host's other rings, and sign for the Plane of that
         // space alone.
@@ -4042,7 +3403,7 @@ impl Composition {
                         inner,
                         principal,
                         Arc::clone(&members_joined),
-                        Some(Arc::clone(&audit_engine)),
+                        Some(Arc::clone(audit_engine)),
                         context.health().clone(),
                         Arc::clone(time),
                     ));
@@ -4073,7 +3434,7 @@ impl Composition {
             let Some((plane, _, _)) = declare(config) else {
                 continue;
             };
-            for instance in instances_of(plane, &placed, config) {
+            for instance in instances_of(plane, placed, config) {
                 let Some((_, required, declaration)) = declare(&instance.config) else {
                     continue;
                 };
@@ -4089,10 +3450,8 @@ impl Composition {
                 // A Plane whose space a `dr` restore left awaiting `restore reconcile` stays in
                 // Load, its domain routes answering `restore_not_reconciled`, until reconcile has
                 // run.
-                if let (Some(restored), Some(space)) = (
-                    &restored,
-                    spaces.as_ref().and_then(|spaces| spaces.get(key)),
-                ) && restored.awaits(space.plane_id())
+                if let (Some(restored), Some(space)) = (&restored, instance.space)
+                    && restored.awaits(space.plane_id())
                 {
                     context.health().lifecycle().wait(
                         key,
@@ -4240,358 +3599,8 @@ fn kept_rings(
         .with_context(|| format!("reading the key sets of the {} plane", declaration.plane()))
 }
 
-/// A space this Host serves, the Host's own or a Plane's: what its credential names, read from the
-/// configuration of that space.
-struct ServedSpace {
-    /// The kind's Plane id (`control`), or [`permguard_core::server::HOST_IDENTIFIER`].
-    plane: &'static str,
-    space: permguard_host::credential::Space,
-    config: Arc<Config>,
-    identifier: permguard_core::identifier::PermguardId,
-}
-
-/// Whether `kind` is a Plane of the trust root, which every Host proves under `platform.anchor`
-/// before any SPIFFE mapping can be read: the Platform Plane or the Authority Plane.
-fn is_trust_root(kind: permguard_core::identifier::Kind) -> bool {
-    use permguard_core::identifier::Kind;
-    matches!(kind, Kind::PlatformPlane | Kind::AuthorityPlane)
-}
-
-/// Refuses an X.509-SVID on any space of a Host that runs the Platform Plane or the Authority
-/// Plane, before anything is read (`req1-iam-community.md` Authority Plane and SPIFFE, Trust root;
-/// SEC-050). A space's SVID takes the identifier the published rules give it, read from the
-/// Identity Sources the Host holds in force, else from the Authority Plane its platform record
-/// names: on such a Host that read reaches this very process before it listens, so the Host would
-/// start only while the Identity Sources it holds are in force, and never again once it stayed
-/// stopped past their expiry, an hour after they were signed. The two Planes' own spaces are
-/// refused an SVID by their own rule, as the start reads their identifiers
-/// ([`MappedIdentifiers::svid`]).
-fn refuse_svid_on_trust_root(
-    spaces: &[(&'static str, permguard_host::credential::Space, Arc<Config>)],
-) -> Result<()> {
-    let Some(root) = spaces
-        .iter()
-        .map(|(_, space, _)| space)
-        .find(|space| is_trust_root(space.kind))
-    else {
-        return Ok(());
-    };
-    for (_, space, config) in spaces {
-        if is_trust_root(space.kind) {
-            continue;
-        }
-        if permguard_host::credential::svid_of(config, space)
-            .map_err(anyhow::Error::msg)?
-            .is_some()
-        {
-            bail!(
-                "{}'s credential is an SVID, and this Host runs {}: an SVID's identifier is what \
-                 the Authority Plane's published Identity Sources map it to, which this Host would \
-                 read from itself before it listens, and could not once the ones it holds expire, \
-                 an hour after they were signed. Every space of a Host that runs the Platform Plane \
-                 or the Authority Plane proves itself by a certificate under `platform.anchor`: \
-                 give it one (`{}.cert` and `.key`), or let `autogenerate` write the development \
-                 one; prove by SVIDs the Hosts that run neither",
-                space.what,
-                root.what,
-                space.section
-            );
-        }
-    }
-    Ok(())
-}
-
-/// How long a Host asks again, at start, for the documents that map the identifiers of its spaces
-/// while they fail (`req1-iam-community.md` Authority Plane and SPIFFE; An external PKI): with the
-/// first SVID's 30 s, a start stays within the 120 s a lab waits for its Host to answer.
-const PUBLISHED_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// The first pause before those documents are asked again, doubled each time up to
-/// [`PUBLISHED_AGAIN_AT_MOST`]: the rule the first SVID is waited for by.
-const PUBLISHED_AGAIN_FIRST: std::time::Duration = std::time::Duration::from_millis(100);
-
-/// The longest pause between two asks for those documents.
-const PUBLISHED_AGAIN_AT_MOST: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// The identifiers of this Host's spaces proved by an X.509-SVID or by a certificate an external
-/// PKI names by its own names (`req1-iam-community.md` Authority Plane and SPIFFE, One SVID per
-/// space; An external PKI; Who the server is): what the published rules give each SPIFFE ID or
-/// certificate's names, read from the published Identity Sources the Host holds in force, else
-/// from the Authority Plane its platform record names, or, with none held, the Platform Plane's
-/// document names, each server proved under `platform.anchor`. That read is asked again while it
-/// fails, for [`Self::wait`] at most, and what it gave, or why it gave nothing, is kept for every
-/// space.
-struct MappedIdentifiers<'a> {
-    client: Option<&'a dyn SvidClient>,
-    config: &'a Config,
-    volume: Option<&'a permguard_host_core::storage::volume::Volume>,
-    shared: Option<&'a permguard_host::backend::Shared>,
-    /// The time, seconds since the epoch, each document is checked against: taken again at each
-    /// ask, so a document read late is checked against the time it is read at.
-    now: &'a (dyn Fn() -> u64 + Sync),
-    /// How long the documents are asked again while they fail: [`PUBLISHED_WAIT`], but in a test.
-    wait: std::time::Duration,
-    /// The documents read and the time they were read at, or why none were.
-    read: std::sync::OnceLock<Result<(Published, u64), String>>,
-}
-
-impl MappedIdentifiers<'_> {
-    /// The identifier of `space`, proved by the SVID `id` the Workload API at `socket` gives.
-    fn svid(
-        &self,
-        space: &permguard_host::credential::Space,
-        socket: &str,
-        id: &str,
-    ) -> Result<permguard_core::identifier::PermguardId> {
-        // The Platform Plane and the Authority Plane are proved under `platform.anchor` by a URI
-        // SAN of their own identifier, before any mapping can be read (Who the server is).
-        if is_trust_root(space.kind) {
-            bail!(
-                "{}'s credential is an SVID: every Host and client proves it under \
-                 `platform.anchor` by the identifier its certificate names, before any SPIFFE \
-                 mapping is read; give it a certificate ({}.cert and .key)",
-                space.what,
-                space.section
-            );
-        }
-        // An SVID where the platform record the Host holds names no `spiffe` source is refused by
-        // its setting before any mapping is read (`req1-iam-community.md` The infrastructure's
-        // sources, At the Host; SEC-054).
-        if let Some(record) = self.record().map_err(anyhow::Error::msg)? {
-            permguard_host::platform::check_credentials(
-                &record,
-                &[permguard_host::platform::HeldCredential {
-                    setting: space.section,
-                    kind: permguard_core::platform::SourceKind::Spiffe,
-                }],
-            )
-            .map_err(anyhow::Error::msg)?;
-        }
-        let client = self.client.context(
-            "this build reads no SVID from the Workload API: give the space a certificate",
-        )?;
-        let chain = off_the_runtime(|| client.svid(socket, id))
-            .map_err(|why| anyhow::anyhow!("reading {}'s SVID {id}: {why}", space.what))?;
-        let (read, at) = self
-            .read
-            .get_or_init(|| self.published())
-            .as_ref()
-            .map_err(|why| anyhow::anyhow!("{why}"))
-            .with_context(|| {
-                format!(
-                    "{}'s identifier is what the published Identity Sources map the SVID {id} to",
-                    space.what
-                )
-            })?;
-        permguard_host::authz::server::mapped_space(
-            &read.document,
-            read.record.infrastructure(),
-            &chain,
-            space.kind,
-            permguard_core::platform::SourceKind::Spiffe,
-            *at,
-        )
-        .map_err(|why| anyhow::anyhow!("{why}"))
-        .with_context(|| {
-            format!(
-                "`{}` is an SVID, {id}, which maps to no identifier of {}: the \
-                     infrastructure's identities admit only the sources the platform's \
-                     `infrastructure.sources` names",
-                space.section, space.what
-            )
-        })
-    }
-
-    /// The identifier of `space`, proved by `chain`, its certificate and intermediates, DER, a
-    /// certificate an external PKI names by its own names alone.
-    fn certificate(
-        &self,
-        space: &permguard_host::credential::Space,
-        chain: &[Vec<u8>],
-    ) -> Result<permguard_core::identifier::PermguardId> {
-        // A certificate where the platform record the Host holds names no `x509` source is
-        // refused by its setting before any mapping is read (SEC-054).
-        if let Some(record) = self.record().map_err(anyhow::Error::msg)? {
-            permguard_host::platform::check_credentials(
-                &record,
-                &[permguard_host::platform::HeldCredential {
-                    setting: space.section,
-                    kind: permguard_core::platform::SourceKind::X509,
-                }],
-            )
-            .map_err(anyhow::Error::msg)?;
-        }
-        let (read, at) = self
-            .read
-            .get_or_init(|| self.published())
-            .as_ref()
-            .map_err(|why| anyhow::anyhow!("{why}"))
-            .with_context(|| {
-                format!(
-                    "{}'s identifier is what the published Identity Sources map the names of its \
-                     certificate to",
-                    space.what
-                )
-            })?;
-        permguard_host::authz::server::mapped_space(
-            &read.document,
-            read.record.infrastructure(),
-            chain,
-            space.kind,
-            permguard_core::platform::SourceKind::X509,
-            *at,
-        )
-        .map_err(|why| anyhow::anyhow!("{why}"))
-        .with_context(|| {
-            format!(
-                "`{}` is a certificate that names no Permguard ID, whose names map to no \
-                     identifier of {}: the infrastructure's identities admit only the sources the \
-                     platform's `infrastructure.sources` names",
-                space.section, space.what
-            )
-        })
-    }
-
-    /// The platform record the Host holds, none before its first start read one.
-    fn record(&self) -> Result<Option<permguard_core::platform::PlatformRecord>, String> {
-        use permguard_host::platform::PlatformStore as _;
-        match (self.volume, self.shared) {
-            (Some(volume), _) => {
-                permguard_host::platform::VolumePlatform::new(volume.root()).load()
-            }
-            (None, Some(shared)) => shared.platform.load(),
-            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-        }
-    }
-
-    /// The published Identity Sources in force and the platform record that names the
-    /// infrastructure's sources among them, with the time they are checked against: the ones the
-    /// Host holds, else read now, asked again while the read fails, for [`Self::wait`] at most;
-    /// past it, why the last ask failed.
-    fn published(&self) -> Result<(Published, u64), String> {
-        let store: Arc<dyn permguard_host::authz::held::HeldStore> =
-            match (self.volume, self.shared) {
-                (Some(volume), _) => Arc::new(
-                    permguard_host::authz::held::files::FileHeld::open(volume)
-                        .map_err(|error| error.to_string())?,
-                ),
-                (None, Some(shared)) => Arc::clone(&shared.held),
-                (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-            };
-        let now = (self.now)();
-        let held =
-            permguard_host::authz::AuthorityTrust::kept_in(store, None, now).identity_sources(now);
-        let record = self.record()?;
-        if let (Some(document), Some(record)) = (held, &record) {
-            return Ok((
-                Published {
-                    document,
-                    record: record.clone(),
-                },
-                now,
-            ));
-        }
-        let named = self
-            .config
-            .platform()
-            .ok_or("`platform` names no Platform Plane")?;
-        let anchor = Arc::new(permguard_host::authz::server::PlatformAnchor::read(
-            &self.config.resolve(named.anchor()),
-        )?);
-        let client = self
-            .client
-            .ok_or("this build reads no published Identity Sources")?;
-        asked_again(self.wait, || {
-            let (anchor, now) = (Arc::clone(&anchor), (self.now)());
-            off_the_runtime(|| {
-                client.published(
-                    named.url(),
-                    named.identifier(),
-                    anchor,
-                    record.as_ref(),
-                    now,
-                )
-            })
-            .map(|published| (published, now))
-        })
-        .map_err(|why| {
-            format!(
-                "the published Identity Sources were not read within {}s, asked again while the \
-                 read failed; its last answer: {why}",
-                self.wait.as_secs()
-            )
-        })
-    }
-}
-
-/// What `read` answers, asked again while it fails, after a pause that doubles from
-/// [`PUBLISHED_AGAIN_FIRST`] to [`PUBLISHED_AGAIN_AT_MOST`], for `bound` at most: past it, why its
-/// last ask failed. The first failure is logged, once, so a start that waits says why.
-fn asked_again<T>(
-    bound: std::time::Duration,
-    mut read: impl FnMut() -> Result<T, String>,
-) -> Result<T, String> {
-    let until = std::time::Instant::now() + bound;
-    let mut pauses = published_pauses();
-    let mut first = true;
-    loop {
-        let why = match read() {
-            Ok(read) => return Ok(read),
-            Err(why) => why,
-        };
-        let pause = pauses.next().unwrap_or(PUBLISHED_AGAIN_AT_MOST);
-        if std::time::Instant::now() + pause >= until {
-            return Err(why);
-        }
-        if first {
-            first = false;
-            tracing::warn!(
-                event.name = "host.identity_sources_unread",
-                component = "host",
-                error = %why,
-                wait_secs = bound.as_secs(),
-                "the published Identity Sources that map this Host's identifiers were not read: \
-                 asked again while the read fails"
-            );
-        }
-        std::thread::sleep(pause);
-    }
-}
-
-/// The pauses between two asks for the documents that map a space's identifier, in turn: from
-/// [`PUBLISHED_AGAIN_FIRST`], doubled each time up to [`PUBLISHED_AGAIN_AT_MOST`].
-fn published_pauses() -> impl Iterator<Item = std::time::Duration> {
-    std::iter::successors(Some(PUBLISHED_AGAIN_FIRST), |pause| {
-        Some((*pause * 2).min(PUBLISHED_AGAIN_AT_MOST))
-    })
-}
-
-/// Runs `work`, which blocks on a runtime of its own, on a thread outside the one the caller runs
-/// on: a runtime is never started inside another.
-pub(crate) fn off_the_runtime<T: Send>(
-    work: impl FnOnce() -> Result<T, String> + Send,
-) -> Result<T, String> {
-    std::thread::scope(|scope| {
-        scope
-            .spawn(work)
-            .join()
-            .unwrap_or_else(|_| Err("the read stopped unexpectedly".to_owned()))
-    })
-}
-
-/// A Plane this Host runs: the key its handles, identifier and lifecycle are kept under, the kind's
-/// Plane id when the Host runs one Plane of the kind, else one of its space's own; and its space,
-/// from the registry.
-struct Placed<'a> {
-    served: &'a ServedSpace,
-    key: &'static str,
-    space: permguard_host::spaces::Space,
-    /// What the Plane declares under the configuration of this space.
-    declaration: Declaration,
-}
-
 /// What the Planes of this Host declare of their spaces for a backup, by the kind of each.
-fn plane_rules(placed: &[Placed<'_>]) -> permguard_host::spaces::rules::PlaneRules {
+fn plane_rules(placed: &[Placed]) -> permguard_host::spaces::rules::PlaneRules {
     placed
         .iter()
         .filter_map(|placed| Some((placed.space.kind(), placed.declaration.storage_rules()?)))
@@ -4603,7 +3612,7 @@ fn plane_rules(placed: &[Placed<'_>]) -> permguard_host::spaces::rules::PlaneRul
 
 /// One empty slot of `T` for each space whose Plane declares the part `takes` reads.
 fn slots<T: Default>(
-    placed: &[Placed<'_>],
+    placed: &[Placed],
     takes: impl Fn(&Declaration) -> bool,
 ) -> std::collections::BTreeMap<permguard_host_core::ids::PlaneId, Arc<T>> {
     placed
@@ -4624,7 +3633,7 @@ struct Instance<'a> {
 /// this release gives no space, an extension's, one, as the process.
 fn instances_of<'a>(
     plane: &'static str,
-    placed: &'a [Placed<'_>],
+    placed: &'a [Placed],
     config: &Config,
 ) -> Vec<Instance<'a>> {
     let instances: Vec<Instance<'a>> = placed
@@ -4646,99 +3655,6 @@ fn instances_of<'a>(
     instances
 }
 
-/// The Planes `served` names, each given its key and its space in `registry`. Several Planes of
-/// one kind are told apart by their plane id alone, on a volume and on the shared backend alike:
-/// each keeps its state, and its audit trails, under its own plane id.
-fn placed<'a>(
-    served: &'a [ServedSpace],
-    registry: &permguard_host::spaces::Spaces,
-    declares: impl Fn(&ServedSpace) -> Result<Declaration>,
-) -> Result<Vec<Placed<'a>>> {
-    let planes: Vec<&ServedSpace> = served
-        .iter()
-        .filter(|served| served.plane != permguard_core::server::HOST_IDENTIFIER)
-        .collect();
-    planes
-        .iter()
-        .map(|served| {
-            let space = registry.of(&served.identifier).cloned().with_context(|| {
-                format!("{} has no space in the Host's registry", served.space.what)
-            })?;
-            let several = planes
-                .iter()
-                .filter(|other| other.plane == served.plane)
-                .count()
-                > 1;
-            let key = if several {
-                permguard_host::spaces::qualified(served.plane, space.plane_id())
-            } else {
-                served.plane
-            };
-            Ok(Placed {
-                served,
-                key,
-                space,
-                declaration: declares(served)?,
-            })
-        })
-        .collect()
-}
-
-/// Each space's credential, the Host's first: `served` read again with its source and key, in
-/// the space the registry holds for it, a key `custodian` holds opened and matched to its certificate.
-fn space_credentials(
-    host: &ServedSpace,
-    planes: &[Placed<'_>],
-    custodian: &permguard_host::keys::custody::Custodian,
-) -> Result<Vec<permguard_host::credential::SpaceCredential>> {
-    use permguard_host::credential::SpaceCredential;
-
-    std::iter::once((host, None))
-        .chain(
-            planes
-                .iter()
-                .map(|placed| (placed.served, Some(placed.space.plane_id()))),
-        )
-        .map(|(served, plane_id)| {
-            SpaceCredential::read(
-                &served.config,
-                &served.space,
-                plane_id,
-                served.identifier.clone(),
-                custodian,
-            )
-            .map_err(anyhow::Error::msg)
-        })
-        .collect()
-}
-
-/// The Host's spaces kept in `registry`: reconciled with the Planes `served` names, each added
-/// space recorded in the log.
-fn opened_spaces(
-    registry: &dyn permguard_host::spaces::SpaceStore,
-    served: &[ServedSpace],
-    time: &permguard_host::time::TimeGuard,
-) -> Result<permguard_host::spaces::Spaces> {
-    let configured: Vec<_> = served
-        .iter()
-        .filter(|served| served.plane != permguard_core::server::HOST_IDENTIFIER)
-        .map(|served| served.identifier.clone())
-        .collect();
-    let reconciled =
-        permguard_host::spaces::open(registry, &configured, time.now_secs().saturating_mul(1000))
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
-    for space in &reconciled.added {
-        tracing::info!(
-            event.name = "host.space_added",
-            component = "host",
-            plane_id = %space.plane_id(),
-            identifier = %space.identifier(),
-            "a new space, recorded in the Host's registry"
-        );
-    }
-    Ok(reconciled.spaces)
-}
-
 /// When the volume was created, in seconds: its `VOLUME_ID`, written once, at creation. Read from
 /// the file, so a restart never moves it; the guarded time when it cannot be read.
 fn volume_created(
@@ -4757,159 +3673,6 @@ fn volume_created(
     .map_or_else(|| time.now_secs(), |since| since.as_secs())
 }
 
-/// The custody of the Host identity's keys, judged before anything is written to it: a
-/// relaxation of the Host the profile may forbid (owner decision of 2026-10-08). Answers the
-/// configuration with the relaxation it carries.
-fn custody_checked(
-    config: &Config,
-    custodian: &permguard_host::keys::custody::Custodian,
-) -> Result<Config> {
-    use permguard_core::assurance::Relaxation;
-    use permguard_core::config::KeyCustody;
-
-    let config = match custodian.custody_of(permguard_host_core::rings::HOST_IDENTITY) {
-        KeyCustody::Development => config
-            .clone()
-            .with_host_relaxation(Relaxation::CustodyPlaintext),
-        KeyCustody::File | KeyCustody::Pkcs11 | KeyCustody::Kms => config.clone(),
-    };
-    config
-        .assurance()
-        .check(&config.relaxations_in_force())
-        .map_err(|refused| {
-            anyhow::anyhow!(
-                "{refused}; keys held in plaintext are the `development` custody: set \
-                 `operations.keys.custody` to `file`, `pkcs11` or `kms`"
-            )
-        })?;
-    Ok(config)
-}
-
-/// The Host identity a shared backend keeps (iteration 03, WP-28.1): opened and verified, or
-/// provisioned when the profile allows it, under the deployment's id, its keys through their
-/// custody in the backend's slots. What [`Composition::host_identity_for`] does on a volume.
-fn host_identity_shared(
-    config: &Config,
-    shared: &permguard_host::backend::Shared,
-    time: &Arc<permguard_host::time::TimeGuard>,
-    custodian: &Arc<permguard_host::keys::custody::Custodian>,
-) -> Result<(
-    Arc<permguard_host::identity::Identity>,
-    bool,
-    Config,
-    permguard_host::keys::custody::Prepared,
-)> {
-    use permguard_host::identity::{self, Home, Identity, IdentityError};
-    use permguard_host_core::rings::HOST_IDENTITY;
-
-    // A reset a crash interrupted is completed offline before the Host starts.
-    if identity::reset::marked_in(shared.identity.as_ref())
-        .map_err(|error| anyhow::anyhow!("{error}"))?
-        .is_some()
-    {
-        bail!(
-            "an identity reset began in the `{}` backend and did not complete: complete it \
-             before a start",
-            shared.backend
-        );
-    }
-    let config = custody_checked(config, custodian)?;
-    let provisioned = identity::provisioned_in(shared.identity.as_ref(), &shared.home)
-        .map_err(|error| anyhow::anyhow!("{error}"))
-        .context("reading the Host identity's INIT")?;
-    // One home for every instance: the deployment's id. The claim generation a volume gives a
-    // start has no counterpart here; a boot id per instance is WP-28.5's.
-    let home = Home {
-        id: shared.home,
-        generation: 0,
-    };
-    let provider_for = |host_id: &HostId, suite| {
-        custodian.provider(
-            HOST_IDENTITY,
-            *host_id,
-            Arc::clone(&shared.identity_slots),
-            identity::stored_public_in(Arc::clone(&shared.identity)),
-            suite,
-        )
-    };
-    let mut prepared = permguard_host::keys::custody::Prepared::default();
-    let (opened, fresh) = match &provisioned {
-        Some(held) => {
-            let suite = held.suite.unwrap_or(identity::Suite::Ed25519Sha256V1);
-            let (provider, done) = provider_for(&held.host_id, suite)
-                .map_err(|error| anyhow::anyhow!("{error}"))
-                .context("preparing the custody of the Host identity's keys")?;
-            prepared = done;
-            (
-                Identity::open_in(Arc::clone(&shared.identity), home, provider),
-                false,
-            )
-        }
-        None => {
-            let suite = config
-                .host_identity_suite()
-                .and_then(identity::Suite::from_name)
-                .unwrap_or(identity::Suite::Ed25519Sha256V1);
-            let now = time.now_secs();
-            (
-                Identity::provision_in(
-                    Arc::clone(&shared.identity),
-                    home,
-                    |host_id| {
-                        provider_for(host_id, suite)
-                            .map(|(provider, _)| provider)
-                            .map_err(IdentityError::from)
-                    },
-                    suite,
-                    now,
-                    now.saturating_mul(1000),
-                ),
-                true,
-            )
-        }
-    };
-    let opened = opened
-        .map_err(|error| anyhow::anyhow!("{error}"))
-        .with_context(|| {
-            format!(
-                "opening the Host identity in the `{}` backend",
-                shared.backend
-            )
-        })?;
-    if fresh
-        && let Some(expected) = config.host_identity_witness()
-        && expected != opened.witness()
-    {
-        bail!("`host.identity.witness` names another identity than the one just provisioned");
-    }
-    // What a reset provisions the next identity with (WP-4.1): the same custody, in the same
-    // slots, its keys bound to the `host_id` the reset mints.
-    let (slots, store, custody, suite) = (
-        Arc::clone(&shared.identity_slots),
-        Arc::clone(&shared.identity),
-        Arc::clone(custodian),
-        opened.suite(),
-    );
-    let provisioner: permguard_host::identity::reset::Provisioner = Arc::new(move |host_id| {
-        custody
-            .provider(
-                HOST_IDENTITY,
-                *host_id,
-                Arc::clone(&slots),
-                identity::stored_public_in(Arc::clone(&store)),
-                suite,
-            )
-            .map(|(provider, _)| provider)
-            .map_err(IdentityError::from)
-    });
-    Ok((
-        Arc::new(opened.with_provisioner(provisioner)),
-        fresh,
-        config,
-        prepared,
-    ))
-}
-
 /// The stores the Host's authorization reads: the recovery principal's commitment, what it
 /// holds of the Authority Plane, and the trail its first contact with the Authority Plane's Host
 /// identity is recorded in.
@@ -4917,93 +3680,6 @@ struct AuthzStores {
     bootstrap: Arc<dyn permguard_host::authz::BootstrapStore>,
     held: Arc<dyn permguard_host::authz::held::HeldStore>,
     trail: Arc<permguard_host::audit::Engine>,
-}
-
-/// The most bytes a witness file holds: `sha256:`, 64 hex characters, and room for line ends.
-const WITNESS_FILE_MAX_BYTES: u64 = 128;
-
-/// The Host identity's witness on `volume`, checked against `config` before anything is written
-/// to the volume — the key-encryption key's witness included (WP-3.2): a replaced or rolled-back
-/// volume, or one never provisioned where the profile requires it, is refused first.
-fn identity_witness_checked(
-    config: &Config,
-    witness: Option<String>,
-    place: &str,
-) -> Result<Option<String>> {
-    use permguard_core::assurance::{AssuranceProfile, Control};
-
-    let assurance = config.assurance();
-    // The witness from its file, when the orchestrator mounts one per replica: a file not there
-    // yet is a witness not recorded yet, said below as one. A witness is a line: a file that is
-    // not a regular one, or longer than one, holds none.
-    let from_file = match config.host_identity_witness_file() {
-        Some(path) => match std::fs::metadata(path) {
-            Ok(meta) if !meta.is_file() || meta.len() > WITNESS_FILE_MAX_BYTES => bail!(
-                "`host.identity.witness_file` {} is not a file holding one witness",
-                path.display()
-            ),
-            Ok(_) => Some(
-                std::fs::read_to_string(path)
-                    .with_context(|| {
-                        format!("reading `host.identity.witness_file` {}", path.display())
-                    })?
-                    .trim()
-                    .to_owned(),
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                return Err(anyhow::anyhow!(
-                    "reading `host.identity.witness_file` {}: {error}",
-                    path.display()
-                ));
-            }
-        },
-        None => None,
-    };
-    if let Some(stated) = from_file.as_deref() {
-        let hex = stated.strip_prefix("sha256:").unwrap_or_default();
-        if hex.len() != 64
-            || !hex
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        {
-            bail!(
-                "`host.identity.witness_file` holds no witness: `sha256:` and 64 lowercase hex \
-                 characters, as `permguard host identity provision` prints it"
-            );
-        }
-    }
-    let expected = config.host_identity_witness().or(from_file.as_deref());
-    if witness.is_none() && assurance.profile() != AssuranceProfile::Development {
-        bail!(
-            "the Host identity is not provisioned {place}: under the `{}` profile it is \
-             created by `permguard host identity provision` before the first start, which \
-             prints the witness to keep outside where the identity is kept",
-            assurance.profile()
-        );
-    }
-    match (expected, &witness) {
-        (Some(expected), Some(held)) if expected != held => bail!(
-            "`host.identity.witness` does not match this volume's identity: the volume was \
-             replaced or rolled back, or the witness is another Host's"
-        ),
-        // The value is not printed here: a witness copied from the volume it is meant to check
-        // checks nothing. It is the one recorded at provisioning, outside the volume.
-        (None, Some(_)) if assurance.requires(Control::IdentityWitness) => bail!(
-            "the `{}` profile requires `host.identity.witness`, the value `permguard host \
-             identity provision` printed and the operator kept outside the volume{}",
-            assurance.profile(),
-            config
-                .host_identity_witness_file()
-                .map(|path| format!(
-                    ", in {}: record it there (a chart prints it in the Pod's `identity` log)",
-                    path.display()
-                ))
-                .unwrap_or_default()
-        ),
-        _ => {}
-    }
-    Ok(witness)
 }
 
 impl Composition {
@@ -5181,832 +3857,6 @@ mod tests {
         );
         let failed = ended(Err(anyhow::anyhow!("no port")), vec!["the audit sweep"]);
         assert_eq!(failed.expect_err("it failed").to_string(), "no port");
-    }
-
-    fn served(path: &str) -> ServedSpace {
-        ServedSpace {
-            plane: "control",
-            space: permguard_host::credential::Space::of_plane("control").expect("a space"),
-            config: Arc::new(Config::default()),
-            identifier: permguard_core::identifier::PermguardId::parse(&format!(
-                "permguard://cluster.local/global/local-region/platform/{path}"
-            ))
-            .expect("an identifier"),
-        }
-    }
-
-    /// Two Control Planes of one Host, in the registry of a volume.
-    fn two_control_planes(
-        root: &std::path::Path,
-    ) -> (Vec<ServedSpace>, permguard_host::spaces::Spaces) {
-        let volume = permguard_host_core::storage::volume::Volume::claim(
-            root,
-            permguard_core::assurance::AssuranceProfile::Development,
-        )
-        .expect("claimed");
-        let served = vec![
-            served("control-plane/billing"),
-            served("control-plane/payments"),
-        ];
-        let configured: Vec<_> = served.iter().map(|a| a.identifier.clone()).collect();
-        let registry = permguard_host::spaces::open(
-            &permguard_host::spaces::VolumeSpaces::new(&volume),
-            &configured,
-            1_800_000_000_000,
-        )
-        .expect("the registry")
-        .spaces;
-        (served, registry)
-    }
-
-    /// SEC-018, Instances (`req1-iam-community.md`): two Planes of one kind are each kept under its
-    /// own plane id, on a volume and on `postgresql-s3` alike, and one Plane of a kind keeps the
-    /// kind's key.
-    #[test]
-    fn sec_018_several_planes_of_one_kind_are_each_kept_under_its_plane_id() {
-        let root = std::env::temp_dir().join(format!("pg-placed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("a folder");
-        let (served, registry) = two_control_planes(&root);
-        let declares = |served: &ServedSpace| Ok(Declaration::new(served.plane));
-        let kept = placed(&served, &registry, declares).expect("kept apart");
-        let keys: Vec<_> = kept.iter().map(|placed| placed.key).collect();
-        for (placed, key) in kept.iter().zip(&keys) {
-            assert_eq!(
-                *key,
-                permguard_host::spaces::qualified("control", placed.space.plane_id()),
-                "each under its own plane id"
-            );
-        }
-        assert_ne!(keys[0], keys[1]);
-        // One Plane of a kind keeps the kind's key.
-        let one = placed(&served[..1], &registry, declares).expect("one Plane of a kind");
-        assert_eq!(one[0].key, "control");
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    /// A space of this Host, `plane` its Plane or the Host's own, attested by the SVID `id` from
-    /// the Workload API when given, by nothing stated otherwise.
-    fn space_of(
-        plane: &'static str,
-        svid: Option<&str>,
-    ) -> (&'static str, permguard_host::credential::Space, Arc<Config>) {
-        let space = if plane == permguard_core::server::HOST_IDENTIFIER {
-            permguard_host::credential::HOST
-        } else {
-            permguard_host::credential::Space::of_plane(plane).expect("a Plane's space")
-        };
-        let stated: Vec<(String, String)> = svid
-            .map(|id| {
-                vec![
-                    (
-                        space.keys.spiffe_socket.to_owned(),
-                        "unix:///run/spire/sockets/agent.sock".to_owned(),
-                    ),
-                    (space.keys.spiffe_id.to_owned(), id.to_owned()),
-                ]
-            })
-            .unwrap_or_default();
-        let config = Config::from_layers(
-            permguard_core::BuildSettings::new("9.9.9", "2026", "Test Holder"),
-            space.keys.settings().map(str::to_owned).to_vec(),
-            Layers::new().with_environment(stated),
-        )
-        .expect("the layers build a config");
-        (plane, space, Arc::new(config))
-    }
-
-    const HOST: &str = permguard_core::server::HOST_IDENTIFIER;
-
-    /// Authority Plane and SPIFFE, Trust root (`req1-iam-community.md`), SEC-050: an SVID on any
-    /// space of a Host that runs the Authority Plane or the Platform Plane stops the start, naming
-    /// the space, the Plane that makes it the trust root, and the certificate to give instead.
-    #[test]
-    fn sec_050_an_svid_on_a_space_of_the_trust_root_is_refused() {
-        let said = refuse_svid_on_trust_root(&[
-            space_of(
-                HOST,
-                Some("spiffe://acme.com/global/eu-west-1/platform/host/01a26437"),
-            ),
-            space_of("authority", None),
-        ])
-        .expect_err("the Host's own SVID beside the Authority Plane")
-        .to_string();
-        assert!(
-            said.starts_with(
-                "the Host's credential is an SVID, and this Host runs the Authority Plane"
-            ),
-            "{said}"
-        );
-        assert!(said.contains("`platform.anchor`"), "{said}");
-        assert!(said.contains("(`credential.cert` and `.key`)"), "{said}");
-
-        let said = refuse_svid_on_trust_root(&[
-            space_of(HOST, None),
-            space_of("platform", None),
-            space_of(
-                "data",
-                Some("spiffe://acme.com/global/eu-west-1/platform/data-plane/dp-01"),
-            ),
-        ])
-        .expect_err("a Data Plane's SVID beside the Platform Plane")
-        .to_string();
-        assert!(
-            said.starts_with(
-                "the Data Plane's credential is an SVID, and this Host runs the Platform Plane"
-            ),
-            "{said}"
-        );
-        assert!(
-            said.contains("(`dataPlane.credential.cert` and `.key`)"),
-            "{said}"
-        );
-    }
-
-    /// SEC-054, D29 (`req1-iam-community.md` The infrastructure's sources, At the Host): the
-    /// credentials the start checks against `infrastructure.sources` are each space's, by the
-    /// setting that states it and its kind, an SVID `spiffe`, anything else `x509`; a Host that
-    /// runs the Platform Plane or the Authority Plane, the trust root, is checked against none,
-    /// SEC-050 governing it; and a certificate in a SPIFFE-only platform or an SVID in a CA-only
-    /// one stops the start, naming the setting.
-    #[test]
-    fn sec_054_the_start_checks_each_spaces_credential_by_its_kind_outside_the_trust_root() {
-        use permguard_core::platform::SourceKind;
-        use permguard_host::platform::{HeldCredential, check_credentials, held_credentials};
-        let spaces = [
-            space_of(HOST, None),
-            space_of(
-                "data",
-                Some("spiffe://acme.com/global/eu-west-1/platform/data-plane/dp-01"),
-            ),
-        ];
-        let held = held_credentials(
-            spaces
-                .iter()
-                .map(|(_, space, config)| (space, config.as_ref())),
-        )
-        .expect("read")
-        .expect("no trust root on this Host");
-        assert_eq!(
-            held,
-            [
-                HeldCredential {
-                    setting: "credential",
-                    kind: SourceKind::X509
-                },
-                HeldCredential {
-                    setting: "dataPlane.credential",
-                    kind: SourceKind::Spiffe
-                },
-            ]
-        );
-        let platform = permguard_host::platform::testing::record("https://localhost:8443")
-            .expect("the development record, its source `local` of kind x509");
-        let said = check_credentials(&platform, &held).expect_err("an SVID in a CA-only platform");
-        assert!(
-            said.starts_with("`dataPlane.credential` is an SVID, of kind `spiffe`"),
-            "{said}"
-        );
-        for trust_root in ["authority", "platform"] {
-            let spaces = [
-                space_of(HOST, None),
-                space_of(trust_root, None),
-                space_of("data", None),
-            ];
-            assert_eq!(
-                held_credentials(
-                    spaces
-                        .iter()
-                        .map(|(_, space, config)| (space, config.as_ref()))
-                ),
-                Ok(None),
-                "{trust_root}: the trust root is checked under `platform.anchor`"
-            );
-        }
-    }
-
-    /// SEC-054, D29 (`req1-iam-community.md` The infrastructure's sources, At the Host): on a Host
-    /// that holds a platform record naming no `spiffe` source, a space configured with an SVID is
-    /// refused by its setting before its SVID is read or mapped.
-    #[test]
-    fn sec_054_an_svid_the_platform_record_names_no_source_of_is_refused_by_its_setting() {
-        use permguard_host::platform::PlatformStore as _;
-        let root = std::env::temp_dir().join(format!("pg-svid-record-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("a folder");
-        let volume = permguard_host_core::storage::volume::Volume::claim(
-            &root,
-            permguard_core::assurance::AssuranceProfile::Development,
-        )
-        .expect("claimed");
-        let record = permguard_host::platform::testing::record("https://localhost:8443")
-            .expect("the development record, its source `local` of kind x509");
-        permguard_host::platform::VolumePlatform::new(volume.root())
-            .store(&record)
-            .expect("held");
-        let (_, space, config) = space_of(
-            "data",
-            Some("spiffe://acme.com/global/eu-west-1/platform/data-plane/dp-01"),
-        );
-        let mapped = MappedIdentifiers {
-            client: None,
-            config: &config,
-            volume: Some(&volume),
-            shared: None,
-            now: &permguard_core::time::unix_now,
-            wait: PUBLISHED_WAIT,
-            read: std::sync::OnceLock::new(),
-        };
-        let said = mapped
-            .svid(
-                &space,
-                "unix:///run/spire/sockets/agent.sock",
-                "spiffe://acme.com/global/eu-west-1/platform/data-plane/dp-01",
-            )
-            .expect_err("no `spiffe` source in the record")
-            .to_string();
-        assert!(
-            said.starts_with("`dataPlane.credential` is an SVID, of kind `spiffe`"),
-            "{said}"
-        );
-        assert!(said.contains("only local (x509)"), "{said}");
-        drop(volume);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    /// SEC-050: a Host that runs neither Plane of the trust root takes SVIDs for any of its spaces;
-    /// the trust root with certificates alone starts; and the trust root's own SVID is left to its
-    /// own rule, which names the Plane, as the start reads its identifier.
-    #[test]
-    fn sec_050_svids_are_taken_wherever_the_trust_root_does_not_run() {
-        refuse_svid_on_trust_root(&[
-            space_of(
-                HOST,
-                Some("spiffe://acme.com/global/eu-west-1/platform/host/01a26437"),
-            ),
-            space_of(
-                "control",
-                Some("spiffe://acme.com/global/eu-west-1/platform/control-plane/billing"),
-            ),
-            space_of(
-                "data",
-                Some("spiffe://acme.com/global/eu-west-1/platform/data-plane/dp-01"),
-            ),
-        ])
-        .expect("no trust root on this Host");
-        refuse_svid_on_trust_root(&[
-            space_of(HOST, None),
-            space_of("platform", None),
-            space_of("authority", None),
-            space_of("control", None),
-        ])
-        .expect("every space by a certificate");
-        refuse_svid_on_trust_root(&[
-            space_of(HOST, None),
-            space_of(
-                "authority",
-                Some("spiffe://acme.com/global/eu-west-1/platform/authority-plane"),
-            ),
-        ])
-        .expect("the Authority Plane's own SVID is refused by its own rule");
-    }
-
-    /// The Workload API of a test: the one SVID it gives.
-    struct OneSvid(Vec<u8>);
-
-    impl permguard_host::first_contact::SvidKeys for OneSvid {
-        fn read(
-            &self,
-            _socket: &str,
-            _id: &str,
-        ) -> Result<(Vec<u8>, permguard_host::first_contact::Zeroizing<Vec<u8>>), String> {
-            Err("no key is read here".to_owned())
-        }
-    }
-
-    impl SvidClient for OneSvid {
-        fn svid(&self, _socket: &str, _id: &str) -> Result<Vec<Vec<u8>>, String> {
-            Ok(vec![self.0.clone()])
-        }
-
-        fn published(
-            &self,
-            _url: &str,
-            _platform: &permguard_core::identifier::PermguardId,
-            _anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
-            _record: Option<&permguard_core::platform::PlatformRecord>,
-            _now: u64,
-        ) -> Result<Published, String> {
-            Err("the Identity Sources the Host holds are in force: nothing is read".to_owned())
-        }
-    }
-
-    /// `req1-iam-community.md` Authority Plane and SPIFFE (One SVID per space), D29: a space proved
-    /// by an SVID takes, at start, the identifier its source's rules give its SPIFFE ID, read from
-    /// the published Identity Sources the Host holds on its volume, when the identity that covers
-    /// it admits that source beside a CA; one the identity does not admit maps to nothing.
-    #[test]
-    fn an_svid_space_takes_its_identifier_from_the_identity_sources_the_host_holds() {
-        use permguard_authority_contract::published::{
-            IdentityState, MapRule, PublishedIdentity, PublishedIdentitySource, SourceKind,
-        };
-        use permguard_host::authz::authority::Contact;
-        use permguard_host::authz::testing::{ISSUER, TestAuthority, identity_source};
-        use permguard_host_core::x509::testing::Ca;
-
-        let root = std::env::temp_dir().join(format!(
-            "permguard-runtime-svid-held-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("a folder");
-        let volume = permguard_host_core::storage::volume::Volume::claim(
-            &root,
-            permguard_core::assurance::AssuranceProfile::Development,
-        )
-        .expect("claimed");
-        let now = permguard_core::time::unix_now();
-        let publisher = TestAuthority::new();
-        let trust = permguard_host::authz::AuthorityTrust::kept_in(
-            Arc::new(
-                permguard_host::authz::held::files::FileHeld::open(&volume).expect("the store"),
-            ),
-            Some(ISSUER),
-            now,
-        );
-        trust
-            .accept_keys(&publisher.key_set(), now, Contact::Attested)
-            .expect("the key sets");
-        let planes = "permguard://acme.com/global/eu-west-1/platform/control-plane/";
-        let spire = Ca::new("acme SPIRE", None);
-        let spiffe = |name: &str, identities: &[&str]| PublishedIdentitySource {
-            r#type: permguard_authority_contract::published::SourceType::Administration,
-            name: name.to_owned(),
-            kind: SourceKind::Spiffe,
-            anchors: vec![spire.pem()],
-            trust_domain: Some("acme.com".to_owned()),
-            map: vec![MapRule {
-                spiffe: Some("spiffe://acme.com/global/{region}/platform/{kind}/{name}".to_owned()),
-                uri: None,
-                dns: None,
-                subject: None,
-                permguard: "permguard://acme.com/global/{region}/platform/{kind}/{name}".to_owned(),
-            }],
-            identities: identities
-                .iter()
-                .map(|identity| PublishedIdentity {
-                    identifier: (*identity).to_owned(),
-                    subject: None,
-                    state: IdentityState::Active,
-                })
-                .collect(),
-            ..identity_source(name, planes)
-        };
-        // The platform record the Host holds names both among the infrastructure's sources.
-        let development =
-            permguard_host::platform::testing::record("https://localhost:8443").expect("a record");
-        let held = permguard_host::platform::document::sealed(
-            development.platform().clone(),
-            vec![
-                permguard_core::platform::InfrastructureSource {
-                    name: "acme-ca".to_owned(),
-                    kind: SourceKind::X509,
-                },
-                permguard_core::platform::InfrastructureSource {
-                    name: "acme-spire".to_owned(),
-                    kind: SourceKind::Spiffe,
-                },
-            ],
-            development.authority().clone(),
-            development.audit().clone(),
-            development.inventory().clone(),
-        )
-        .expect("the record");
-        {
-            use permguard_host::platform::PlatformStore as _;
-            permguard_host::platform::VolumePlatform::new(volume.root())
-                .store(&held)
-                .expect("held");
-        }
-        let id = "spiffe://acme.com/global/eu-west-1/platform/control-plane/billing";
-        let (svid, _) = spire.issue_server(id, &[]);
-        let (_, space, config) = space_of("control", Some(id));
-        let identifier = |sources: Vec<PublishedIdentitySource>, revision: u64| {
-            trust
-                .accept_identity_sources(&publisher.identity_sources(revision, now, sources), now)
-                .expect("held");
-            let client = OneSvid(svid.clone());
-            MappedIdentifiers {
-                client: Some(&client),
-                config: &config,
-                volume: Some(&volume),
-                shared: None,
-                now: &|| now,
-                wait: PUBLISHED_WAIT,
-                read: std::sync::OnceLock::new(),
-            }
-            .svid(&space, "unix:///run/spire/sockets/agent.sock", id)
-        };
-        assert_eq!(
-            identifier(
-                vec![
-                    identity_source("acme-ca", planes),
-                    spiffe("acme-spire", &[planes])
-                ],
-                1
-            )
-            .expect("mapped")
-            .to_string(),
-            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
-        );
-        // The identity of `billing` admits the CA alone: the trust domain proves nothing for it.
-        let carved = PublishedIdentitySource {
-            r#type: permguard_authority_contract::published::SourceType::Administration,
-            identities: vec![
-                PublishedIdentity {
-                    identifier: planes.to_owned(),
-                    subject: None,
-                    state: IdentityState::Active,
-                },
-                PublishedIdentity {
-                    identifier:
-                        "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
-                            .to_owned(),
-                    subject: Some(
-                        "permguard://acme.com/global/eu-west-1/platform/control-plane/billing"
-                            .to_owned(),
-                    ),
-                    state: IdentityState::Active,
-                },
-            ],
-            ..identity_source("acme-ca", planes)
-        };
-        let refused =
-            identifier(vec![carved, spiffe("acme-spire", &[planes])], 2).expect_err("not admitted");
-        assert!(
-            format!("{refused:#}").contains("does not admit"),
-            "{refused:#}"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// The Platform Plane and the Authority Plane of a test: each ask of the published Identity
-    /// Sources refused `refusals` times, then answered with what `answer` makes; every ask kept,
-    /// whether it held a platform record and the time it was asked at.
-    struct Answering {
-        svid: Vec<u8>,
-        refusals: usize,
-        answer: Box<dyn Fn() -> Published + Send + Sync>,
-        asked: std::sync::Mutex<Vec<(bool, u64)>>,
-    }
-
-    impl Answering {
-        fn asked(&self) -> Vec<(bool, u64)> {
-            self.asked.lock().expect("the asks").clone()
-        }
-    }
-
-    impl permguard_host::first_contact::SvidKeys for Answering {
-        fn read(
-            &self,
-            _socket: &str,
-            _id: &str,
-        ) -> Result<(Vec<u8>, permguard_host::first_contact::Zeroizing<Vec<u8>>), String> {
-            Err("no key is read here".to_owned())
-        }
-    }
-
-    impl SvidClient for Answering {
-        fn svid(&self, _socket: &str, _id: &str) -> Result<Vec<Vec<u8>>, String> {
-            Ok(vec![self.svid.clone()])
-        }
-
-        fn published(
-            &self,
-            _url: &str,
-            _platform: &permguard_core::identifier::PermguardId,
-            _anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
-            record: Option<&permguard_core::platform::PlatformRecord>,
-            now: u64,
-        ) -> Result<Published, String> {
-            let mut asked = self.asked.lock().expect("the asks");
-            asked.push((record.is_some(), now));
-            if asked.len() <= self.refusals {
-                return Err(format!(
-                    "ask {}: the {} at https://localhost:8443 refused the connection",
-                    asked.len(),
-                    if record.is_some() {
-                        "Authority Plane"
-                    } else {
-                        "Platform Plane"
-                    }
-                ));
-            }
-            Ok((self.answer)())
-        }
-    }
-
-    /// What the F5 tests share: a Host's volume, holding the platform record or not, a Control
-    /// Plane space configured with the SVID [`F5_SVID`] or a certificate of the external PKI
-    /// `pki`, the Platform Plane named with its anchor, and the published Identity Sources the
-    /// Planes answer with: `acme-spire`, which maps SPIFFE IDs, and `corp-pki`, which maps DNS
-    /// names.
-    struct F5Host {
-        root: std::path::PathBuf,
-        volume: permguard_host_core::storage::volume::Volume,
-        space: permguard_host::credential::Space,
-        config: Arc<Config>,
-        svid: Vec<u8>,
-        certificate: Vec<u8>,
-        answer: Arc<dyn Fn() -> Published + Send + Sync>,
-    }
-
-    const F5_SVID: &str = "spiffe://acme.com/global/eu-west-1/platform/control-plane/billing";
-    const F5_BILLING: &str = "permguard://acme.com/global/eu-west-1/platform/control-plane/billing";
-
-    impl F5Host {
-        fn new(tag: &str, record_held: bool) -> Self {
-            use permguard_authority_contract::published::{
-                MapRule, PublishedIdentitySource, SourceKind,
-            };
-            use permguard_host::authz::authority::Contact;
-            use permguard_host::authz::testing::{ISSUER, TestAuthority, identity_source};
-            use permguard_host_core::x509::testing::Ca;
-
-            let root = std::env::temp_dir().join(format!("pg-f5-{tag}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(&root).expect("a folder");
-            let volume = permguard_host_core::storage::volume::Volume::claim(
-                &root,
-                permguard_core::assurance::AssuranceProfile::Development,
-            )
-            .expect("claimed");
-            let planes = "permguard://acme.com/global/eu-west-1/platform/control-plane/";
-            let (spire, pki) = (Ca::new("acme SPIRE", None), Ca::new("corp PKI", None));
-            let mapped =
-                |name: &str, kind: SourceKind, ca: &Ca, rule: MapRule| PublishedIdentitySource {
-                    r#type: permguard_authority_contract::published::SourceType::Administration,
-                    kind,
-                    anchors: vec![ca.pem()],
-                    trust_domain: (kind == SourceKind::Spiffe).then(|| "acme.com".to_owned()),
-                    map: vec![rule],
-                    ..identity_source(name, planes)
-                };
-            let sources = vec![
-                mapped(
-                    "acme-spire",
-                    SourceKind::Spiffe,
-                    &spire,
-                    MapRule {
-                        spiffe: Some(
-                            "spiffe://acme.com/global/{region}/platform/{kind}/{name}".to_owned(),
-                        ),
-                        uri: None,
-                        dns: None,
-                        subject: None,
-                        permguard: "permguard://acme.com/global/{region}/platform/{kind}/{name}"
-                            .to_owned(),
-                    },
-                ),
-                mapped(
-                    "corp-pki",
-                    SourceKind::X509,
-                    &pki,
-                    MapRule {
-                        spiffe: None,
-                        uri: None,
-                        dns: Some("{name}.cp.acme.internal".to_owned()),
-                        subject: None,
-                        permguard:
-                            "permguard://acme.com/global/eu-west-1/platform/control-plane/{name}"
-                                .to_owned(),
-                    },
-                ),
-            ];
-            // What the Authority Plane publishes, read by a trust of its own: never the Host's.
-            let now = permguard_core::time::unix_now();
-            let publisher = TestAuthority::new();
-            let published = permguard_host::authz::AuthorityTrust::in_memory(Some(ISSUER));
-            published
-                .accept_keys(&publisher.key_set(), now, Contact::Attested)
-                .expect("the key sets");
-            published
-                .accept_identity_sources(&publisher.identity_sources(1, now, sources), now)
-                .expect("the Identity Sources");
-            let document = published
-                .identity_sources(now)
-                .expect("the Identity Sources in force");
-            let development = permguard_host::platform::testing::record("https://localhost:8443")
-                .expect("a record");
-            let record = permguard_host::platform::document::sealed(
-                development.platform().clone(),
-                vec![
-                    permguard_core::platform::InfrastructureSource {
-                        name: "acme-spire".to_owned(),
-                        kind: SourceKind::Spiffe,
-                    },
-                    permguard_core::platform::InfrastructureSource {
-                        name: "corp-pki".to_owned(),
-                        kind: SourceKind::X509,
-                    },
-                ],
-                development.authority().clone(),
-                development.audit().clone(),
-                development.inventory().clone(),
-            )
-            .expect("the record");
-            if record_held {
-                use permguard_host::platform::PlatformStore as _;
-                permguard_host::platform::VolumePlatform::new(volume.root())
-                    .store(&record)
-                    .expect("held");
-            }
-            let anchor = root.join("platform-anchor.pem");
-            std::fs::write(&anchor, Ca::new("platform anchor", None).pem()).expect("the anchor");
-            let space =
-                permguard_host::credential::Space::of_plane("control").expect("a Plane's space");
-            let config = Config::from_layers(
-                permguard_core::BuildSettings::new("9.9.9", "2026", "Test Holder"),
-                space.keys.settings().map(str::to_owned).to_vec(),
-                Layers::new().with_environment(vec![
-                    (
-                        space.keys.spiffe_socket.to_owned(),
-                        "unix:///run/spire/sockets/agent.sock".to_owned(),
-                    ),
-                    (space.keys.spiffe_id.to_owned(), F5_SVID.to_owned()),
-                    (
-                        permguard_core::config::SETTING_PLATFORM_URL.to_owned(),
-                        "https://localhost:8443".to_owned(),
-                    ),
-                    (
-                        permguard_core::config::SETTING_PLATFORM_IDENTIFIER.to_owned(),
-                        record.platform().to_string(),
-                    ),
-                    (
-                        permguard_core::config::SETTING_PLATFORM_ANCHOR.to_owned(),
-                        anchor.display().to_string(),
-                    ),
-                ]),
-            )
-            .expect("the layers build a config");
-            let (svid, _) = spire.issue_server(F5_SVID, &[]);
-            let (certificate, _) = pki.issue_named(&[], &["billing.cp.acme.internal"]);
-            Self {
-                root,
-                volume,
-                space,
-                config: Arc::new(config),
-                svid,
-                certificate,
-                answer: Arc::new(move || Published {
-                    document: document.clone(),
-                    record: record.clone(),
-                }),
-            }
-        }
-
-        /// The Planes of this Host, refusing `refusals` asks.
-        fn planes(&self, refusals: usize) -> Answering {
-            let answer = Arc::clone(&self.answer);
-            Answering {
-                svid: self.svid.clone(),
-                refusals,
-                answer: Box::new(move || answer()),
-                asked: std::sync::Mutex::new(Vec::new()),
-            }
-        }
-
-        /// The identifier of the Control Plane space, mapped through `planes` at `now`, asked
-        /// again for `wait` at most: by its SVID, or by its certificate.
-        fn identifier(
-            &self,
-            planes: &Answering,
-            now: &(dyn Fn() -> u64 + Sync),
-            wait: std::time::Duration,
-            by_svid: bool,
-        ) -> Result<permguard_core::identifier::PermguardId> {
-            let mapped = MappedIdentifiers {
-                client: Some(planes),
-                config: &self.config,
-                volume: Some(&self.volume),
-                shared: None,
-                now,
-                wait,
-                read: std::sync::OnceLock::new(),
-            };
-            let first = self.mapped(&mapped, by_svid);
-            // A second space shares what the first read: the Planes are not asked again.
-            let asked = planes.asked().len();
-            let second = self.mapped(&mapped, !by_svid);
-            assert_eq!(planes.asked().len(), asked, "read once for every space");
-            assert_eq!(
-                first.as_ref().ok().map(ToString::to_string),
-                second.as_ref().ok().map(ToString::to_string),
-                "the same documents for every space"
-            );
-            first
-        }
-
-        fn mapped(
-            &self,
-            mapped: &MappedIdentifiers<'_>,
-            by_svid: bool,
-        ) -> Result<permguard_core::identifier::PermguardId> {
-            if by_svid {
-                mapped.svid(&self.space, "unix:///run/spire/sockets/agent.sock", F5_SVID)
-            } else {
-                mapped.certificate(&self.space, std::slice::from_ref(&self.certificate))
-            }
-        }
-    }
-
-    impl Drop for F5Host {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
-
-    /// F5 (`req5-startup-and-lab-robustness.md`; `req1-iam-community.md` Authority Plane and
-    /// SPIFFE, An external PKI): a Host whose Authority Plane, or whose Platform Plane when it holds
-    /// no platform record, refuses the first asks for the published Identity Sources asks again
-    /// until they answer, and its space takes the identifier they map, by an SVID and by an
-    /// external PKI's certificate alike; each ask takes the time again, and the identifier is
-    /// checked against the time the answer was read at.
-    #[test]
-    fn f5_a_space_s_identifier_is_mapped_once_its_planes_answer_after_refusals() {
-        for (record_held, by_svid) in [(true, true), (true, false), (false, true), (false, false)] {
-            let shown = format!(
-                "{} by {}",
-                if record_held {
-                    "the Authority Plane"
-                } else {
-                    "the Platform Plane"
-                },
-                if by_svid { "an SVID" } else { "a certificate" }
-            );
-            let host = F5Host::new(&format!("answer-{record_held}-{by_svid}"), record_held);
-            let planes = host.planes(3);
-            let base = permguard_core::time::unix_now();
-            let ticks = std::sync::atomic::AtomicU64::new(0);
-            let now = || base + ticks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let identifier = host
-                .identifier(&planes, &now, PUBLISHED_WAIT, by_svid)
-                .unwrap_or_else(|why| panic!("{shown}: {why:#}"));
-            assert_eq!(identifier.to_string(), F5_BILLING, "{shown}");
-            let asked = planes.asked();
-            assert_eq!(asked.len(), 4, "{shown}: three refusals, then the answer");
-            assert!(
-                asked.iter().all(|(held, _)| *held == record_held),
-                "{shown}: {asked:?}"
-            );
-            assert!(
-                asked.windows(2).all(|pair| pair[0].1 < pair[1].1),
-                "{shown}: each ask takes the time again: {asked:?}"
-            );
-        }
-    }
-
-    /// F5: Planes that never answer stop the start within the bound, by an SVID and by an external
-    /// PKI's certificate alike, the refusal naming the last answer; the bound a Host starts with is
-    /// 60 seconds, and the pauses double from 100 ms up to 2 s.
-    #[test]
-    fn f5_planes_that_never_answer_stop_the_start_within_the_bound_naming_the_last_answer() {
-        assert_eq!(PUBLISHED_WAIT, std::time::Duration::from_secs(60));
-        assert_eq!(
-            published_pauses()
-                .take(8)
-                .map(|pause| pause.as_millis())
-                .collect::<Vec<_>>(),
-            [100, 200, 400, 800, 1_600, 2_000, 2_000, 2_000]
-        );
-        let wait = std::time::Duration::from_secs(1);
-        for by_svid in [true, false] {
-            let host = F5Host::new(&format!("never-{by_svid}"), false);
-            let planes = host.planes(usize::MAX);
-            let started = std::time::Instant::now();
-            let refused = host
-                .identifier(&planes, &permguard_core::time::unix_now, wait, by_svid)
-                .expect_err("never answered");
-            let took = started.elapsed();
-            let asked = planes.asked().len();
-            assert!(asked > 1, "asked again: {asked}");
-            assert!(
-                took < wait + std::time::Duration::from_millis(500),
-                "refused within the bound: {took:?}"
-            );
-            let said = format!("{refused:#}");
-            assert!(
-                said.contains("the published Identity Sources were not read within 1s"),
-                "{said}"
-            );
-            assert!(
-                said.ends_with(&format!(
-                    "its last answer: ask {asked}: the Platform Plane at https://localhost:8443 \
-                     refused the connection"
-                )),
-                "{said}"
-            );
-        }
     }
 
     /// D-889 (Audit Plane: "Every Host ships"; Key registration): an embedded Host composed with
