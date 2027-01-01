@@ -11,6 +11,8 @@ use std::path::Path;
 
 #[cfg(feature = "shared-backend")]
 use permguard_core::identifier::{HostId, Uuid};
+#[cfg(feature = "shared-backend")]
+use permguard_host_postgres_s3::Owner;
 
 #[cfg(feature = "shared-backend")]
 use crate::backend::PLANES;
@@ -57,14 +59,70 @@ fn forensic(backend: &str) -> Failure {
 
 #[cfg(feature = "shared-backend")]
 fn opened(config: &permguard_core::Config) -> Result<permguard_host::backend::Shared, Failure> {
+    let served = served(config)?;
     let secrets = permguard_offline::factories::secret_store_for(config)
         .map_err(|error| Failure::usage(format!("the secret store: {error:#}")))?;
-    permguard_host_postgres_s3::open_with(PLANES)(config, secrets.as_deref()).map_err(|error| {
-        Failure::unavailable(format!(
-            "opening the `{}` storage backend: {error:#}",
+    permguard_host_postgres_s3::connect(config, secrets.as_deref(), &served)
+        .and_then(|connected| permguard_host_postgres_s3::shared(&connected, &served))
+        .map_err(|error| {
+            Failure::unavailable(format!(
+                "opening the `{}` storage backend: {error:#}",
+                config.storage_backend().as_str()
+            ))
+        })
+}
+
+/// The owners of what the server of `config` serves, of those the command line links: the tables
+/// its start checks are the ones an offline command does.
+///
+/// Refused, before anything is connected to, when the configuration does not name its Planes: a
+/// server serves then every Plane its binary carries, and the command line, which carries them all,
+/// cannot tell which those are.
+#[cfg(feature = "shared-backend")]
+fn served(config: &permguard_core::Config) -> Result<Vec<Owner>, Failure> {
+    use permguard_core::config::SETTING_RUNTIME_PLANES;
+
+    if config.setting(SETTING_RUNTIME_PLANES).is_none() {
+        return Err(Failure::usage(format!(
+            "the configuration does not name the Planes its server runs, and the `{}` backend \
+             keeps the tables of those alone: name them in `runtime.planes`, as in `runtime: \
+             {{ planes: [control] }}`",
             config.storage_backend().as_str()
-        ))
-    })
+        )));
+    }
+    permguard_host_postgres_s3::served(config, PLANES)
+        .map_err(|error| Failure::usage(format!("{error:#}")))
+}
+
+/// Refuses, before anything is connected to, the command of `plane`, named `name`, when `config`
+/// does not serve it: the backend it names keeps nothing of that Plane to act on.
+#[cfg(feature = "shared-backend")]
+pub(crate) fn serves(
+    config: &permguard_core::Config,
+    plane: &str,
+    name: &str,
+) -> Result<(), Failure> {
+    if served(config)?
+        .iter()
+        .any(|owner| owner.schema.scope == plane)
+    {
+        return Ok(());
+    }
+    Err(Failure::usage(format!(
+        "this is done on {name}, which the configuration does not serve: name the configuration \
+         of the server that does, with `{plane}` in `runtime.planes` and the Plane's section \
+         beside it"
+    )))
+}
+
+/// A build that links no shared backend refuses the command when it opens one ([`unsupported`]).
+#[cfg(not(feature = "shared-backend"))]
+pub(crate) fn serves(
+    _config: &permguard_core::Config,
+    _plane: &str,
+    _name: &str,
+) -> Result<(), Failure> {
+    Ok(())
 }
 
 #[cfg(not(feature = "shared-backend"))]
@@ -177,6 +235,7 @@ fn imported(
     volume: &Path,
     trace: &crate::trace::Trace,
 ) -> Result<Imported, Failure> {
+    served(config)?;
     let held = super::host::claim(volume, trace)?;
     let host_id = permguard_host::identity::host_id_of(&held)
         .map_err(|error| Failure::unavailable(format!("reading the Host identity: {error}")))?
@@ -191,7 +250,7 @@ fn imported(
     let sealer = custodian
         .sealer(host_id)
         .map_err(|error| Failure::usage(format!("the custody of the secrets: {error}")))?;
-    let connected = connected(config)?;
+    let connected = connected(config, PLANES)?;
     let import = permguard_host_postgres_s3::import::Import {
         config,
         volume: &held,
@@ -235,6 +294,10 @@ pub(crate) struct Database {
     /// was brought to it (`migrate`).
     current: bool,
     owners: Vec<DatabaseOwner>,
+    /// What this build knows the tables of and the configuration does not serve: neither read nor
+    /// changed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    not_served: Vec<&'static str>,
     /// The terminal's rendering, written as the Enterprise's `migrate` writes it.
     #[serde(skip)]
     text: String,
@@ -282,7 +345,8 @@ impl crate::output::Report for Database {
 }
 
 /// `permguard database status`, `plan` or `migrate`: the `postgresql-s3` backend's tables against
-/// this build's versions, owner by owner, the Host first (`1-architecture/8` The schema, by owner).
+/// this build's versions, owner by owner of what the configuration serves, the Host first
+/// (`1-architecture/8` The schema, by owner).
 pub(crate) fn database(
     server_config: Option<&Path>,
     action: crate::args::DatabaseAction,
@@ -304,7 +368,13 @@ fn database_on(
     use crate::args::DatabaseAction;
     use permguard_database::schema;
 
-    let owners = permguard_host_postgres_s3::schemas(PLANES);
+    let served = served(config)?;
+    let owners = permguard_host_postgres_s3::schemas(&served);
+    let not_served: Vec<&'static str> = PLANES
+        .iter()
+        .map(|owner| owner.schema.scope)
+        .filter(|scope| !served.iter().any(|owner| owner.schema.scope == *scope))
+        .collect();
     let mode = permguard_host_postgres_s3::mode(config)
         .map_err(|error| Failure::usage(format!("{error:#}")))?;
     let backup = match &action {
@@ -358,6 +428,18 @@ fn database_on(
         current &= write(&mut text, status, plan)
             .map_err(|error| Failure::internal(format!("writing the report: {error}")))?;
     }
+    // A plan's text is the statements, so what is no statement is a comment.
+    let comment = if plan { "-- " } else { "" };
+    for scope in &not_served {
+        std::io::Write::write_fmt(
+            &mut text,
+            format_args!(
+                "{comment}`{scope}` tables: not served by this configuration, neither read nor \
+                 changed\n"
+            ),
+        )
+        .map_err(|error| Failure::internal(format!("writing the report: {error}")))?;
+    }
     let owners = statuses
         .iter()
         .map(|status| DatabaseOwner {
@@ -385,6 +467,7 @@ fn database_on(
         mode: mode.as_str(),
         current,
         owners,
+        not_served,
         text: String::from_utf8_lossy(&text).into_owned(),
     })
 }
@@ -414,14 +497,16 @@ fn shared_config(
     Ok(config)
 }
 
-/// The database and the bucket `config` names, connected and checked as a start checks them.
+/// The database and the bucket `config` names, connected, the tables of `owners` checked as a start
+/// checks them.
 #[cfg(feature = "shared-backend")]
 fn connected(
     config: &permguard_core::Config,
+    owners: &[Owner],
 ) -> Result<permguard_host_postgres_s3::Connected, Failure> {
     let secrets = permguard_offline::factories::secret_store_for(config)
         .map_err(|error| Failure::usage(format!("the secret store: {error:#}")))?;
-    permguard_host_postgres_s3::connect(config, secrets.as_deref(), PLANES).map_err(|error| {
+    permguard_host_postgres_s3::connect(config, secrets.as_deref(), owners).map_err(|error| {
         Failure::unavailable(format!("opening the `postgresql-s3` backend: {error:#}"))
     })
 }
@@ -449,7 +534,9 @@ fn verified_backend(
     bundle_items: &[Vec<u8>],
     pin: &str,
 ) -> Result<Result<permguard_host::operations::backup::Verdict, String>, Failure> {
-    let connected = connected(config)?;
+    let connected = connected(config, &served(config)?)?;
+    // Every owner the command line links: a manifest binds every row of the database, whichever
+    // Plane's, and each says which of its tables a backup does not pause.
     Ok(permguard_host_postgres_s3::backup::verify(
         &connected,
         PLANES,
@@ -518,7 +605,7 @@ pub(crate) fn audit_copy(
 fn audit_copied(config: &permguard_core::Config, out: &Path) -> Result<AuditCopied, Failure> {
     use permguard_host_core::storage::Dir;
 
-    let connected = connected(config)?;
+    let connected = connected(config, &served(config)?)?;
     let (trails, ring) = permguard_host_postgres_s3::audit(&connected);
     let written = |what: &str, error: &dyn std::fmt::Display| {
         Failure::unavailable(format!("writing {what} to {}: {error}", out.display()))
@@ -607,7 +694,8 @@ pub(crate) fn rotate_cursor_root(
 
 #[cfg(feature = "shared-backend")]
 fn rotated(config: &permguard_core::Config, store: &str) -> Result<bool, Failure> {
-    let connected = connected(config)?;
+    serves(config, "control", "the Control Plane")?;
+    let connected = connected(config, &served(config)?)?;
     // An offline command that writes: never on a Host restored for forensics.
     let marker = permguard_host_postgres_s3::restore::marker(&connected)
         .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
@@ -718,6 +806,27 @@ impl SharedBackend {
             shared,
             connected,
         })
+    }
+
+    /// Refuses a backend that keeps a space of a Plane the configuration does not serve: a restore
+    /// covers every space the Host keeps, and the stores of that one are not open.
+    pub(crate) fn serves_every_space(&self) -> Result<(), Failure> {
+        let spaces = (self.shared.spaces)()
+            .load()
+            .map(Option::unwrap_or_default)
+            .map_err(|error| {
+                Failure::unavailable(format!("reading the space registry: {error}"))
+            })?;
+        let Some((space, scope)) = crate::backend::unserved(&served(&self.config)?, &spaces) else {
+            return Ok(());
+        };
+        Err(Failure::usage(format!(
+            "the `{}` backend keeps the space {}, and the configuration does not serve its Plane: \
+             nothing is done to some of a Host's spaces alone; name the configuration its server \
+             starts with, `{scope}` in `runtime.planes` and the Plane's section beside it",
+            self.shared.backend,
+            space.identifier()
+        )))
     }
 
     /// Opens the Host the backend keeps. The identity's open records a start, as a volume's

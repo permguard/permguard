@@ -1621,6 +1621,75 @@ fn under_dual_control_accepting_a_restores_risk_is_a_plan_another_operator_appro
     assert!(marker.plans.iter().all(|held| held.plane_id != control));
 }
 
+/// A shared backend nothing answers at.
+const UNREACHABLE_BACKEND: &str = "storage:\n  backend: postgresql-s3\n  postgresql:\n    \
+     host: 127.0.0.1\n    port: 1\n    database: permguard\n    user: permguard\n  s3:\n    \
+     endpoint: https://127.0.0.1:1\n    region: eu-west-1\n    bucket: permguard\n    \
+     access_key: AKIA\n    secret_ref: s3-secret\n";
+
+/// The tables on a shared backend are those of the Planes the server runs: every offline command
+/// that checks them asks the configuration which those are, and one that does not name them is a
+/// usage error, exit 64, before the database is asked for anything and with the volume as it was.
+#[test]
+fn an_offline_command_on_a_backend_asks_which_planes_the_server_runs() {
+    let snapshot = Snapshot::new("planes-unnamed", "");
+    let mut config = std::fs::read_to_string(&snapshot.config).expect("the configuration");
+    config.push_str(UNREACHABLE_BACKEND);
+    // Where an import reads the volume's Planes.
+    config.push_str(&format!("working_dir: {}\n", snapshot.volume.display()));
+    std::fs::write(&snapshot.config, config).expect("the configuration writes");
+    let before = tree(&snapshot.volume);
+    let out = snapshot.dir.join("out");
+    let out = out.to_str().expect("a path");
+    let receipt = snapshot.dir.join("receipt");
+    std::fs::write(&receipt, b"unread").expect("the receipt");
+    let receipt = receipt.to_str().expect("a path");
+    let fingerprint = "ab".repeat(32);
+    for args in [
+        &["host", "identity", "provision", "--if-missing"][..],
+        &["host", "grants", "bootstrap", "--fingerprint", &fingerprint][..],
+        &["host", "audit", "copy", "--out", out][..],
+        &[
+            "host",
+            "spaces",
+            "remove",
+            "--space",
+            "0198f2aa-0000-7000-8000-000000000001",
+        ][..],
+        &["database", "status"][..],
+        &["database", "plan"][..],
+        &["database", "migrate", "--backup", "snap-1"][..],
+        &["evidence", "rotate-cursor-root", "--store", "decisions"][..],
+        &["migrate", "import"][..],
+        &[
+            "restore", "plan", "--mode", "dr", "--reason", "a drill", "--out", out,
+        ][..],
+        &["restore", "run", "--mode", "dr", "--confirm-file", receipt][..],
+        &["restore", "reconcile"][..],
+    ] {
+        let refused = snapshot.run(args);
+        let said = stderr(&refused);
+        assert_eq!(refused.status.code(), Some(64), "{args:?}: {said}");
+        assert!(
+            said.contains("name them in `runtime.planes`"),
+            "{args:?}: {said}"
+        );
+    }
+    // Named, and without the Control Plane, whose stores a rotation acts on.
+    let mut config = std::fs::read_to_string(&snapshot.config).expect("the configuration");
+    config.push_str("runtime:\n  planes: [authority]\n");
+    std::fs::write(&snapshot.config, config).expect("the configuration writes");
+    let refused = snapshot.run(&["evidence", "rotate-cursor-root", "--store", "events"]);
+    let said = stderr(&refused);
+    assert_eq!(refused.status.code(), Some(64), "{said}");
+    assert!(
+        said.contains("the Control Plane, which the configuration does not serve"),
+        "{said}"
+    );
+    assert!(!Path::new(out).exists());
+    assert_eq!(tree(&snapshot.volume), before, "the volume is as it was");
+}
+
 /// Restore and clone on `postgresql-s3`: with the configuration of a server that keeps its state in
 /// its database and its bucket, a restore restores them, never the volume it is also given; the
 /// database does not answer here, so nothing is planned and the volume is as it was.
@@ -1629,7 +1698,8 @@ fn a_restore_of_a_backend_with_no_volume_goes_to_its_database() {
     let snapshot = Snapshot::new("no-volume", "");
     snapshot.claim(snapshot.boot().generation + 1);
     let mut config = std::fs::read_to_string(&snapshot.config).expect("the configuration");
-    config.push_str("storage:\n  backend: postgresql-s3\n  postgresql:\n    host: 127.0.0.1\n    port: 1\n    database: permguard\n    user: permguard\n  s3:\n    endpoint: https://127.0.0.1:1\n    region: eu-west-1\n    bucket: permguard\n    access_key: AKIA\n    secret_ref: s3-secret\n");
+    config.push_str(UNREACHABLE_BACKEND);
+    config.push_str("runtime:\n  planes: [control]\n");
     std::fs::write(&snapshot.config, config).expect("the configuration writes");
     let before = tree(&snapshot.volume);
     let plan = snapshot.dir.join("restore.plan");
@@ -1653,7 +1723,8 @@ fn a_restore_of_a_backend_with_no_volume_goes_to_its_database() {
 fn a_backend_with_no_volume_leaves_the_volume_it_is_given_alone() {
     let snapshot = Snapshot::new("no-volume-host", "");
     let mut config = std::fs::read_to_string(&snapshot.config).expect("the configuration");
-    config.push_str("storage:\n  backend: postgresql-s3\n  postgresql:\n    host: 127.0.0.1\n    port: 1\n    database: permguard\n    user: permguard\n  s3:\n    endpoint: https://127.0.0.1:1\n    region: eu-west-1\n    bucket: permguard\n    access_key: AKIA\n    secret_ref: s3-secret\n");
+    config.push_str(UNREACHABLE_BACKEND);
+    config.push_str("runtime:\n  planes: [control]\n");
     std::fs::write(&snapshot.config, config).expect("the configuration writes");
     let before = tree(&snapshot.volume);
     let plan = snapshot.dir.join("reset.plan");

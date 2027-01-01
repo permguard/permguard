@@ -2281,6 +2281,73 @@ fn bootstrap_on_a_volume_reads_the_configured_credential_and_platform_anchor() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The first administrator of a server on `postgresql-s3` is made in the tables of its Authority
+/// Plane: a configuration that leaves the Plane out, or gives it no listener, serves none, and the
+/// command is refused as usage before the database, which does not answer here, is asked.
+#[test]
+fn bootstrap_on_a_backend_needs_a_configuration_that_serves_the_authority_plane() {
+    let dir = scratch("bootstrap-unserved");
+    let (_, certificate, key) = pki(&dir);
+    let config = dir.join("server.yml");
+    let bundle = dir.join("bundle.yaml");
+    std::fs::write(
+        &bundle,
+        "version: 1\ntenant: platform\nidentity_sources: []\nidentities: []\n",
+    )
+    .expect("written");
+    let secrets = dir.join("secrets");
+    std::fs::create_dir_all(&secrets).expect("the secrets");
+    std::fs::write(secrets.join("s3-secret"), b"unused").expect("the secret");
+    let bootstrap = |planes: &str, listener: &str| {
+        std::fs::write(
+            &config,
+            format!(
+                "development_mode: true\nassurance:\n  profile: development\n\
+                 runtime:\n  planes: [{planes}]\n\
+                 authorityPlane:\n  credential:\n    cert: {}\n    key: {}\n{listener}\
+                 storage:\n  backend: postgresql-s3\n  postgresql:\n    host: 127.0.0.1\n    \
+                 port: 1\n    database: permguard\n    user: permguard\n  s3:\n    \
+                 endpoint: https://127.0.0.1:1\n    region: eu-west-1\n    bucket: permguard\n    \
+                 access_key: AKIA\n    secret_ref: s3-secret\n\
+                 operations:\n  secrets:\n    provider: directory\n    directory: {}\n  \
+                 keys:\n    custody: file\n    kek_ref: host-kek\n",
+                certificate.display(),
+                key.display(),
+                secrets.display(),
+            ),
+        )
+        .expect("written");
+        cli(
+            &dir,
+            &[
+                "authority",
+                "bootstrap",
+                "--file",
+                bundle.to_str().expect("a UTF-8 path"),
+                "--server-config",
+                config.to_str().expect("a UTF-8 path"),
+            ],
+        )
+    };
+    let listener = "  public:\n    http:\n      addr: 127.0.0.1:8443\n";
+    for (planes, listener) in [("control", listener), ("authority, control", "")] {
+        let refused = bootstrap(planes, listener);
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(64), "{planes}: {said}");
+        assert!(
+            said.contains("the Authority Plane, which the configuration does not serve"),
+            "{planes}: {said}"
+        );
+    }
+    let asked = bootstrap("authority, control", listener);
+    let said = String::from_utf8_lossy(&asked.stderr);
+    assert!(
+        said.contains("opening the `postgresql-s3` storage backend"),
+        "served, it goes to the database: {said}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `acme-ca`, an authority of the operators' certificates, and the certificate it issued to
 /// [`MARIO`], its one URI SAN his identifier.
 fn acme_ca(dir: &Path) -> (PathBuf, Issued) {

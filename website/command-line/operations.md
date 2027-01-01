@@ -324,6 +324,10 @@ The commands that work on a stopped server take its configuration, `--server-con
 | restore the database and the bucket      | `restore plan` and `restore run`, every instance stopped                            |
 | verify a restored database and bucket    | `backup verify --manifest <FILE> --bundle <FILE> --pin <PIN>`                       |
 
+The configuration names the Planes its server runs in `runtime.planes`, as every shipped one that can use this backend does: a command that does not find it there is refused, exit `64`, before it connects.
+It works on the tables of those Planes alone.
+A restore and a reconcile cover every space of the Host, so they are refused while the database keeps a space of a Plane the configuration does not serve.
+
 Given with `--volume` too, they still act on the database: the server reads no volume.
 `host holds`, `host identity reset` and the other commands that read or write a volume answer `storage_backend_unsupported`, and leave the volume they are given as it was.
 `host backup` works on every instance alike: its barrier holds the changes of every instance, and its manifest binds every row of the database and every object of the bucket, and the recovery key.
@@ -1216,6 +1220,7 @@ What an Audit Plane or an Inventory Plane keeps is not carried: the import warns
 
 Reads and migrates the tables of the PostgreSQL and S3 backend its `--server-config` names, offline.
 The Host and each Plane keep their own tables, each at its own version.
+The three commands work on those of the Host and of the Planes the configuration serves, which it names in `runtime.planes`; they say which others they left alone, `not_served` in JSON.
 Under the `development` profile a start brings them to the build's versions; under any other the start refuses tables behind, and an operator runs `database migrate`.
 `storage.postgresql.migrations` says `auto` or `manual` explicitly; `auto` is refused above `development`.
 

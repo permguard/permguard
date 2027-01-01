@@ -619,6 +619,64 @@ fn sec_042_restore_reconcile_runs_on_postgresql_and_s3_under_the_hosts_lease() {
     json(&snapshot.run(&["restore", "reconcile"]));
 }
 
+/// A restore and a reconcile cover every space of the Host: with a configuration that leaves out
+/// the Plane of one the database keeps, neither opens its stores, so both are refused as usage,
+/// naming the space and the setting, before anything is written and with the lease given back.
+#[test]
+fn a_restore_is_refused_a_space_of_a_plane_not_served_on_postgresql_and_s3() {
+    let test = "a_restore_is_refused_a_space_of_a_plane_not_served_on_postgresql_and_s3";
+    let Some(snapshot) = Snapshot::new(test) else {
+        return;
+    };
+    let spaces = snapshot.start(&[AUTHORITY, CONTROL, DATA]);
+    let full = std::fs::read_to_string(&snapshot.config).expect("the configuration");
+    let control_alone = full.replace(
+        "planes: [authority, control, audit, inventory]",
+        "planes: [control]",
+    );
+    assert_ne!(full, control_alone);
+    let refused = |output: &Output| {
+        let said = stderr(output);
+        assert_eq!(output.status.code(), Some(64), "{said}");
+        assert!(
+            said.contains(AUTHORITY) && said.contains("`authority` in `runtime.planes`"),
+            "{said}"
+        );
+        assert!(snapshot.lease_free(), "the lease is given back");
+    };
+    let plan = snapshot.dir.join("restore.plan");
+
+    std::fs::write(&snapshot.config, &control_alone).expect("the configuration writes");
+    refused(&snapshot.plan("dr", &plan));
+    assert!(!plan.exists(), "nothing is planned");
+    assert_eq!(snapshot.marker(), None);
+
+    std::fs::write(&snapshot.config, &full).expect("the configuration writes");
+    json(&snapshot.plan("dr", &plan));
+    std::fs::write(&snapshot.config, &control_alone).expect("the configuration writes");
+    let run = snapshot.restore("dr", &plan);
+    assert_eq!(run.status.code(), Some(64), "{}", stderr(&run));
+    assert!(stderr(&run).contains(AUTHORITY), "{}", stderr(&run));
+    assert_eq!(snapshot.marker(), None, "nothing is restored");
+
+    std::fs::write(&snapshot.config, &full).expect("the configuration writes");
+    json(&snapshot.restore("dr", &plan));
+    let marker = snapshot.marker().expect("recorded");
+    std::fs::write(&snapshot.config, &control_alone).expect("the configuration writes");
+    let started = snapshot.last_start();
+    refused(&snapshot.run(&[
+        "restore",
+        "reconcile",
+        "--accept-risk",
+        "no Audit Plane in this test",
+        "--operator",
+        "mario",
+    ]));
+    assert_eq!(snapshot.marker(), Some(marker), "nothing is settled");
+    assert_eq!(snapshot.last_start(), started);
+    assert_eq!(snapshot.registry(), spaces);
+}
+
 /// SEC-027 on `postgresql-s3` (Restore and clone: a snapshot taken after a settlement carries the
 /// record it judged): the database holds the marker of the restore before, so a later `dr` leaves
 /// each space awaiting with what was judged of its trails then, and names the Audit Plane the

@@ -3,7 +3,8 @@
 
 //! `permguard database` on the `postgresql-s3` backend (`1-architecture/8` The schema, by owner):
 //! each owner's tables read against this build's versions, the statements a run would execute,
-//! and the run itself, the Host first and every Plane after it, recorded as the command's.
+//! and the run itself, the Host first and every Plane the configuration serves after it, recorded
+//! as the command's.
 //!
 //! The tests need a PostgreSQL, as `permguard_host_postgres::testing` says; the command never
 //! reaches the bucket, so none is needed.
@@ -13,8 +14,15 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// The owners of the deployment's schema, in the order the command reads them, and the version
-/// this build knows of each.
+/// What a configuration says to serve every Plane that keeps tables: those that are dormant without
+/// a listener have one.
+const SERVING_ALL: &str = "runtime:\n  planes: [authority, control, audit, inventory]\n\
+     authorityPlane:\n  public:\n    http:\n      addr: 127.0.0.1:8443\n\
+     auditPlane:\n  public:\n    http:\n      addr: 127.0.0.1:9443\n\
+     inventoryPlane:\n  public:\n    http:\n      addr: 127.0.0.1:10443\n";
+
+/// The owners of the schema of a deployment that serves them all, in the order the command reads
+/// them, and the version this build knows of each.
 const OWNERS: [(&str, u64); 5] = [
     ("host", 2),
     ("authority", 1),
@@ -40,7 +48,8 @@ struct Deployment {
 }
 
 impl Deployment {
-    fn new(test: &str) -> Option<Self> {
+    /// A deployment whose server serves what `serving`, sections of its configuration, says.
+    fn new(test: &str, serving: &str) -> Option<Self> {
         let server = permguard_host_postgres::testing::server(test)?;
         let dir = std::env::temp_dir().join(format!(
             "permguard-cli-database-{test}-{}",
@@ -80,7 +89,7 @@ impl Deployment {
             &config,
             format!(
                 "development_mode: true\nassurance:\n  profile: development\npublic:\n  http: 0.0.0.0:5556\n\
-                 storage:\n  backend: postgresql-s3\n  postgresql:\n    host: {host}\n    \
+                 {serving}storage:\n  backend: postgresql-s3\n  postgresql:\n    host: {host}\n    \
                  port: {port}\n    database: {name}\n    user: {user}\n    \
                  password_ref: postgres-password\n    schema: {schema}\n    tls: disabled\n  \
                  s3:\n    endpoint: http://127.0.0.1:9\n    region: local\n    bucket: unused\n    \
@@ -150,9 +159,10 @@ fn every_version(known: u64) -> serde_json::Value {
 /// second run finds nothing to do and records nothing.
 #[test]
 fn the_database_command_reads_plans_and_migrates_every_owner_on_postgresql() {
-    let Some(deployment) =
-        Deployment::new("the_database_command_reads_plans_and_migrates_every_owner_on_postgresql")
-    else {
+    let Some(deployment) = Deployment::new(
+        "the_database_command_reads_plans_and_migrates_every_owner_on_postgresql",
+        SERVING_ALL,
+    ) else {
         return;
     };
 
@@ -162,6 +172,7 @@ fn the_database_command_reads_plans_and_migrates_every_owner_on_postgresql() {
     assert_eq!(status["mode"], "auto", "development migrates at start");
     assert_eq!(status["current"], false);
     assert_eq!(owners(&status), OWNERS.map(|(name, _)| name));
+    assert!(status.get("not_served").is_none(), "{status}");
     for (owner, (_, known)) in status["owners"].as_array().unwrap().iter().zip(OWNERS) {
         assert!(owner["version"].is_null(), "{owner}");
         assert_eq!(owner["missing"], every_version(known), "{owner}");
@@ -223,15 +234,137 @@ fn the_database_command_reads_plans_and_migrates_every_owner_on_postgresql() {
     );
 }
 
+/// A run brings the tables of what the configuration serves to this build's versions and makes no
+/// other's: none of a Plane `runtime.planes` leaves out, nor of one it names and gives no listener,
+/// which its start would not open. The report names those it left alone.
+#[test]
+fn the_database_command_makes_the_tables_of_what_is_served_alone_on_postgresql() {
+    let Some(deployment) = Deployment::new(
+        "the_database_command_makes_the_tables_of_what_is_served_alone_on_postgresql",
+        "runtime:\n  planes: [authority, audit]\n\
+         auditPlane:\n  public:\n    grpc:\n      addr: 127.0.0.1:9443\n",
+    ) else {
+        return;
+    };
+    let left = serde_json::json!(["authority", "control", "inventory"]);
+    let (code, status) = deployment.database(&["status"]);
+    assert_eq!(code, Some(2), "{status}");
+    assert_eq!(owners(&status), ["host", "audit"]);
+    assert_eq!(status["not_served"], left);
+
+    let (code, run) = deployment.database(&["migrate", "--no-backup"]);
+    assert_eq!(code, Some(0), "{run}");
+    assert_eq!(run["current"], true);
+    assert_eq!(owners(&run), ["host", "audit"]);
+    assert_eq!(run["not_served"], left);
+    let recorded: Vec<String> = deployment
+        .schema
+        .database
+        .write(|unit| {
+            Ok(unit
+                .query(
+                    "SELECT DISTINCT scope FROM schema_migrations ORDER BY scope",
+                    &[],
+                )?
+                .iter()
+                .map(|row| row.get(0))
+                .collect())
+        })
+        .expect("read");
+    assert_eq!(recorded, ["audit", "host"]);
+
+    for (action, line) in [
+        (
+            "status",
+            "`control` tables: not served by this configuration",
+        ),
+        (
+            "plan",
+            "-- `control` tables: not served by this configuration",
+        ),
+    ] {
+        let text = deployment.run(None, &["database", action]);
+        assert_eq!(text.status.code(), Some(0), "{}", stderr(&text));
+        let text = String::from_utf8_lossy(&text.stdout);
+        assert!(
+            text.lines().any(|written| written.starts_with(line)),
+            "{action}: {text}"
+        );
+    }
+}
+
+/// What each shipped configuration says of its Planes, read by an offline command, serves the
+/// tables of those it names that keep any: what the start of its server checks. The sections of
+/// the Host are left out, whose TLS files an offline command checks and the repository lacks.
+#[test]
+fn an_offline_command_serves_what_each_shipped_configuration_names() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let scratch = std::env::temp_dir().join(format!(
+        "permguard-cli-database-shipped-{}.yml",
+        std::process::id()
+    ));
+    let mut read = 0;
+    for plane in [
+        "permguard-platform-plane",
+        "permguard-authority-plane",
+        "permguard-audit-plane",
+        "permguard-inventory-plane",
+        "permguard-control-plane",
+        "permguard-all-in-one",
+    ] {
+        for entry in std::fs::read_dir(crates.join(plane)).expect("the crate is readable") {
+            let path = entry.expect("the entry is readable").path();
+            let name = path.file_name().and_then(|name| name.to_str());
+            if !name.is_some_and(|name| name.starts_with("config.") && name.ends_with(".yml")) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("the file reads");
+            let mut sections: serde_norway::Mapping =
+                serde_norway::from_str(&text).expect("the file parses");
+            sections.retain(|name, _| {
+                name.as_str()
+                    .is_some_and(|name| name == "runtime" || name.ends_with("Plane"))
+            });
+            std::fs::write(
+                &scratch,
+                serde_norway::to_string(&sections).expect("the sections are written"),
+            )
+            .expect("the configuration writes");
+            let config =
+                permguard_offline::volume::config(env!("CARGO_PKG_VERSION"), Some(&scratch))
+                    .unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
+            let named = config
+                .setting(permguard_core::config::SETTING_RUNTIME_PLANES)
+                .unwrap_or_else(|| panic!("{} names its Planes", path.display()));
+            let named: Vec<&str> = named.split(',').map(str::trim).collect();
+            let served: Vec<&str> =
+                permguard_host_postgres_s3::served(&config, permguard_cli::backend::PLANES)
+                    .expect("every capability is linked")
+                    .iter()
+                    .map(|owner| owner.schema.scope)
+                    .collect();
+            let expected: Vec<&str> = ["authority", "control", "audit", "inventory"]
+                .into_iter()
+                .filter(|scope| named.contains(scope))
+                .collect();
+            assert_eq!(served, expected, "{}", path.display());
+            read += 1;
+        }
+    }
+    let _ = std::fs::remove_file(&scratch);
+    assert!(read >= 20, "every shipped configuration: {read}");
+}
+
 /// A database an earlier release set up is told as one: `status` and `plan` report it, exit 2,
 /// `migrate` refuses it with what to do instead, exit 2, and no owner gets a table.
 #[test]
 fn a_database_of_an_earlier_release_is_told_and_not_migrated_on_postgresql() {
     use permguard_database::{Migration, Schema, schema};
 
-    let Some(deployment) =
-        Deployment::new("a_database_of_an_earlier_release_is_told_and_not_migrated_on_postgresql")
-    else {
+    let Some(deployment) = Deployment::new(
+        "a_database_of_an_earlier_release_is_told_and_not_migrated_on_postgresql",
+        SERVING_ALL,
+    ) else {
         return;
     };
     let earlier = Schema {

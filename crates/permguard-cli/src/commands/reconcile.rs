@@ -402,6 +402,7 @@ fn reconciled_shared(
     let Some(marker) = awaited(marker_store.as_ref(), globals, trace)? else {
         return Ok(None);
     };
+    backend.serves_every_space()?;
     let host = backend.open()?;
     // Reconcile is not an incarnation of the Host: the start its open recorded is put back.
     host.put_back_start()?;

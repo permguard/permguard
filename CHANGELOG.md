@@ -124,6 +124,13 @@ is cut.
 - **A server on `postgresql-s3` makes, checks and migrates the tables of the Planes it runs alone.**
   Before, it did those of every Plane its binary carries: an all-in-one server that runs the Control Plane made the tables of the Authority, Audit and Inventory Planes too.
   A Plane that `runtime.planes` leaves out, or that has no listener and is dormant, has no tables made; tables an earlier start made for it stay as they are, and are not read.
+- **An offline command on `postgresql-s3` reads which Planes the server runs, and is refused when the configuration does not say.**
+  `permguard database`, `host identity provision`, `host grants bootstrap`, `host spaces remove`, `host audit copy`, `authority bootstrap`, `evidence rotate-cursor-root`, `migrate import`, `backup verify` and `restore` need `runtime.planes` in the file `--server-config` names, and are refused without it with status `64`, before they connect.
+  A server still runs every Plane its binary carries when it is left out.
+  The Control Plane's shipped configurations now name `control` there, as those of the other Planes name theirs; to run the Authority Plane beside it, add `authority` to that list.
+  The commands work on the tables of those Planes, and `permguard database` names the others in `not_served`.
+  `restore plan`, `restore run` and `restore reconcile` are refused, as usage, while the database keeps a space of a Plane the configuration does not serve; before, every Plane's stores were open to them.
+  `authority bootstrap` with a configuration that does not serve the Authority Plane, and `evidence rotate-cursor-root` with one that does not serve the Control Plane, say so and exit with status `64`.
 - **A database another release set up is told as one.**
   Its first migration is compared before any other, so it is no longer refused as one a newer release migrated, and the refusal says what to do: `the database was set up by Permguard 0.4.4 or earlier, and this release does not read it`.
   `permguard database status` says `set up by another release`, and answers `set_up_otherwise: true` in JSON, where `missing`, `changed` and `newer` are then absent; its exit status is `2`, as for any tables that are not the build's.

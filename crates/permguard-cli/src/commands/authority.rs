@@ -1592,6 +1592,13 @@ fn bootstrap(
         let config = super::shared::config_of(server_config)?;
         let configured =
             permguard_authority_plane::plane::own_identifier(&config).map_err(Failure::usage)?;
+        if !config.storage_backend().has_volume() {
+            super::shared::serves(
+                &config,
+                permguard_authority_plane::PLANE,
+                "the Authority Plane",
+            )?;
+        }
         let Some(backend) = super::shared::open(&config)? else {
             return Err(Failure::usage(
                 "the configuration keeps its state on a volume: name it with --volume <dir>",
@@ -1606,7 +1613,7 @@ fn bootstrap(
                     .downcast::<permguard_authority_plane::plane::AuthorityStores>()
                     .ok()
             })
-            .ok_or_else(|| Failure::unavailable("the backend holds no Authority Plane state"))?;
+            .ok_or_else(|| Failure::internal("the shared backend keeps no Authority Plane"))?;
         // The Authority Plane's space, as the Host's shared state registers it at its first start.
         let space = (backend.spaces)()
             .load()

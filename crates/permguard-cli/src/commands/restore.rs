@@ -1688,6 +1688,7 @@ fn planned_shared(
             ))
         })?;
     shared_scan(&backend, trace)?;
+    backend.serves_every_space()?;
     shared_key_bound(&backend, trace)?;
     // The barrier the snapshot was taken in, held by no instance of the restored Host: lowered
     // before the plan is recorded, which it would refuse.
@@ -1797,6 +1798,8 @@ fn run_shared(
 
     let now = permguard_core::time::unix_now();
     let backend = SharedBackend::connect(server_config, trace)?;
+    // Before the fence, so the plan is unspent: the configuration may have changed since it.
+    backend.serves_every_space()?;
     let receipt = crate::confirm::read_bytes(
         confirm_file,
         "restore receipt",
