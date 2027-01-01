@@ -13,6 +13,8 @@
 
 #![allow(clippy::expect_used)]
 
+// Said here too: the checks of the sources read a file as test code by what loads it.
+#[cfg(test)]
 mod shared;
 
 use std::path::PathBuf;
