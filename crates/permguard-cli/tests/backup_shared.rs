@@ -178,6 +178,22 @@ impl Deployment {
         self.run_with(&self.config, args)
     }
 
+    /// `backup verify` of the backup `manifest`, as a prepare answered it, under `bundle` and `pin`.
+    fn verify(&self, manifest: &[u8], bundle: &std::path::Path, pin: &str) -> Output {
+        let file = self.dir.join("manifest.txt");
+        std::fs::write(&file, URL_SAFE_NO_PAD.encode(manifest)).expect("written");
+        self.run(&[
+            "backup",
+            "verify",
+            "--manifest",
+            file.to_str().expect("utf-8"),
+            "--bundle",
+            bundle.to_str().expect("utf-8"),
+            "--pin",
+            pin,
+        ])
+    }
+
     /// The backend, opened as an instance opens it.
     fn backend(&self) -> permguard_host::backend::Shared {
         backend_of(&self.config)
@@ -196,7 +212,12 @@ impl Deployment {
         let connected = shared
             .host_handle::<permguard_host_postgres_s3::Connected>()
             .expect("the connection");
-        let backups = SharedBackups::new((*connected).clone(), shared.home, Arc::clone(&engine));
+        let backups = SharedBackups::new(
+            (*connected).clone(),
+            permguard_cli::backend::OWNERS,
+            shared.home,
+            Arc::clone(&engine),
+        );
         (engine, backups)
     }
 
@@ -322,7 +343,12 @@ impl Opened {
             .shared
             .host_handle::<permguard_host_postgres_s3::Connected>()
             .expect("the connection");
-        SharedBackups::new((*connected).clone(), self.shared.home, engine)
+        SharedBackups::new(
+            (*connected).clone(),
+            permguard_cli::backend::OWNERS,
+            self.shared.home,
+            engine,
+        )
     }
 
     fn engine(&self) -> Arc<dyn Engine> {
@@ -619,22 +645,9 @@ fn sec_042_a_restored_database_and_bucket_verify_against_the_backup_on_postgresq
             now(),
         )
         .expect("prepared");
-    let manifest = deployment.dir.join("manifest.txt");
-    std::fs::write(&manifest, URL_SAFE_NO_PAD.encode(&prepared.manifest)).expect("written");
     let bundle = deployment.dir.join("bundle.json");
     let pin = host.bundle(&bundle);
-    let verify = |pin: &str| {
-        deployment.run(&[
-            "backup",
-            "verify",
-            "--manifest",
-            manifest.to_str().expect("utf-8"),
-            "--bundle",
-            bundle.to_str().expect("utf-8"),
-            "--pin",
-            pin,
-        ])
-    };
+    let verify = |pin: &str| deployment.verify(&prepared.manifest, &bundle, pin);
 
     // The snapshot as the barrier left it: consistent, the prepare's own records information.
     let verified = json(&verify(&pin));
@@ -698,6 +711,77 @@ fn sec_042_a_restored_database_and_bucket_verify_against_the_backup_on_postgresq
         "{}",
         stderr(&refused)
     );
+}
+
+/// A task session that opens or closes while a backup is taken says what runs now and is no
+/// difference in the snapshot (D-029): no inventory binds the sessions, as none binds the leases.
+/// Another table of the memberships is bound as before.
+#[test]
+fn sec_042_a_task_session_opened_or_closed_during_a_backup_is_no_difference_on_postgresql_and_s3() {
+    use permguard_host::membership::task::{Live, SessionStore as _};
+    use permguard_membership_postgres::sessions::PostgresSessions;
+
+    let test = "sec_042_a_task_session_opened_or_closed_during_a_backup_is_no_difference_on_postgresql_and_s3";
+    let Some(deployment) = Deployment::new(test) else {
+        return;
+    };
+    let host = deployment.start(&[CONTROL]);
+    let spaces = (host.shared.spaces)().load().expect("read").expect("kept");
+    let control = spaces.iter().next().expect("the space").plane_id();
+    let sessions = PostgresSessions::new(deployment.schema.database.as_ref().clone(), control);
+    let open = |task: &str| {
+        let live = Live {
+            task_id: task.to_owned(),
+            epoch: 1,
+            member_plane_id: [7; 16],
+            member_boot_id: [8; 16],
+            coordinator_boot_id: [9; 16],
+            opened_at: 1,
+            expires_at: u64::from(u32::MAX),
+        };
+        sessions.open(&[5; 16], &live, 1, 1).expect("opened")
+    };
+    let closed = open("policy");
+
+    let backups = host.backups(host.engine());
+    let prepared = backups
+        .prepare(
+            Initiator::System("operator".to_owned()),
+            &host.signing(),
+            now(),
+        )
+        .expect("prepared");
+    let bundle = deployment.dir.join("bundle.json");
+    let pin = host.bundle(&bundle);
+    sessions.close(&[5; 16], &closed);
+    open("secrets");
+
+    let verified = json(&deployment.verify(&prepared.manifest, &bundle, &pin));
+    assert_eq!(
+        verified["consistency"], "application_consistent",
+        "{verified}"
+    );
+    assert!(
+        !verified.to_string().contains("permguard_task_sessions"),
+        "{verified}"
+    );
+
+    deployment
+        .schema
+        .database
+        .write(|unit| {
+            unit.execute(
+                "INSERT INTO permguard_zone_roots
+                     (plane_id, tenant, version, kek_ref, kek_version, wrap_algorithm, wrapped)
+                 VALUES ($1, 'platform', 1, 'kek', 1, 'a', '\\x00'::bytea)",
+                &[&control.as_bytes().as_slice()],
+            )
+        })
+        .expect("written");
+    let differs = deployment.verify(&prepared.manifest, &bundle, &pin);
+    assert_eq!(differs.status.code(), Some(2), "{}", stderr(&differs));
+    let said = String::from_utf8_lossy(&differs.stdout);
+    assert!(said.contains("database/permguard_zone_roots/"), "{said}");
 }
 
 /// SEC-042 and SEC-007 (Restore and clone: TS-5, `clone` starts no copied space): a restore of a

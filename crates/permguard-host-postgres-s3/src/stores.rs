@@ -126,10 +126,11 @@ pub fn shared(connected: &Connected, owners: &[Owner]) -> Result<Shared> {
         // The Host's backups: the barrier every instance's mutation holds with, and the manifest
         // of the database's rows and the bucket's objects (CL Storage backends).
         backups: {
-            let connected = connected.clone();
+            let (connected, owners) = (connected.clone(), owners.to_vec());
             Box::new(move |engine| {
                 Arc::new(crate::backup::SharedBackups::new(
                     connected.clone(),
+                    &owners,
                     home,
                     engine,
                 )) as _

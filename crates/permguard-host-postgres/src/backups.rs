@@ -11,7 +11,7 @@
 //! | the barrier, held in the engine's memory       | `permguard_backup_barrier`, one row, read by every mutation of every instance in its own transaction |
 //! | the operations in flight, waited for           | the advisory scope [`SCOPE`]: a mutation holds it shared for its transaction, a raise alone |
 //! | a barrier that goes with the process           | a barrier that expires at its own time: the Host's, not one instance's |
-//! | every file below `host`, `operations`, `spaces` | every row of every table but [`LEFT_OUT`], one item each, its key's and its text's digests |
+//! | every file below `host`, `operations`, `spaces` | every row of every table but those left out, [`LEFT_OUT`] and each owner's, one item each, its key's and its text's digests |
 //! | `host/backups/<operation>/`                    | `permguard_backups`, a row a backup             |
 //!
 //! A raise takes the scope alone, waiting for the mutations in flight to end, and records the
@@ -35,9 +35,9 @@ pub const SCOPE: &str = "backup barrier";
 /// The root of the rows an inventory binds.
 pub const DATABASE: &str = "database";
 
-/// The tables no inventory binds: the backups and their barrier, as a volume's inventory leaves
-/// `host/backups/` out, and the leases, which say who holds a scope of work, not what it holds,
-/// as a volume's `LOCK` files.
+/// The tables of the Host no inventory binds: the backups and their barrier, as a volume's
+/// inventory leaves `host/backups/` out, and the leases, which say who holds a scope of work, not
+/// what it holds, as a volume's `LOCK` files.
 pub const LEFT_OUT: [&str; 3] = [
     "permguard_backup_barrier",
     "permguard_backups",
@@ -399,8 +399,9 @@ pub fn deployment(database: &Database) -> Result<Option<[u8; 16]>, DbError> {
 /// the mutation engine kept then: one item a row, `database/<table>/<key>`, `<key>` the SHA-256
 /// of the row's primary key in its canonical JSON text, or of the whole row for a table that has
 /// none, the item's length and digest those of the row's canonical JSON text. The text is the
-/// database's own, `to_jsonb`, read in UTC and ISO 8601 so that any session reads it alike.
-pub fn rows(database: &Database) -> Result<(Vec<Entry>, u64), DbError> {
+/// database's own, `to_jsonb`, read in UTC and ISO 8601 so that any session reads it alike. The
+/// tables `left_out` are not read: [`LEFT_OUT`], and what each owner leaves out.
+pub fn rows(database: &Database, left_out: &[&str]) -> Result<(Vec<Entry>, u64), DbError> {
     database.write(|unit| {
         unit.batch_execute("SET LOCAL TimeZone = 'UTC'; SET LOCAL IntervalStyle = 'iso_8601'")?;
         let tables: Vec<String> = unit
@@ -412,7 +413,7 @@ pub fn rows(database: &Database) -> Result<(Vec<Entry>, u64), DbError> {
             )?
             .iter()
             .map(|row| row.get(0))
-            .filter(|table: &String| !LEFT_OUT.contains(&table.as_str()))
+            .filter(|table: &String| !left_out.contains(&table.as_str()))
             .collect();
         let mut entries = Vec::new();
         for table in &tables {

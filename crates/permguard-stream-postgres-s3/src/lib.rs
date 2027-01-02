@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use permguard_database::Schema;
+use permguard_database::{Migration, Schema};
 use permguard_host::backend::Outage;
 use permguard_host::composition::ArrivalsRelayed;
 use permguard_host_postgres_s3::{Connected, Owner, OwnerOf, Stores, Unpaused, drawn};
@@ -46,14 +46,23 @@ pub const OWNER: Owner = Owner {
             "permguard_stream_shelves",
         ],
         refreshed: &["permguard_stream_runs"],
+        left_out: &[],
     },
 };
 
-/// Their scope in a deployment's database. Its tables are made by the Host's migrations.
+/// Their steps, from 1 with no gap. A step is never edited once released: a change is a new
+/// version.
+pub const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    name: "the streams",
+    statements: include_str!("../migrations/db/0001_streams.sql"),
+}];
+
+/// Their tables in a deployment's database.
 pub const SCHEMA: Schema = Schema {
     scope: "streams",
     name: "",
-    migrations: &[],
+    migrations: MIGRATIONS,
 };
 
 fn stores(connected: &Connected, _outage: &Outage) -> Result<Stores> {
@@ -80,4 +89,16 @@ fn consumer_runs(connected: &Connected) -> ConsumerRuns {
             &place.name_of(&descriptor.stream_type, &descriptor.version.to_string()),
         ))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SCHEMA;
+
+    #[test]
+    fn the_streams_tables_are_well_formed() {
+        assert!(SCHEMA.well_formed());
+        assert_eq!(SCHEMA.scope, "streams");
+        assert_eq!(SCHEMA.known(), 1);
+    }
 }

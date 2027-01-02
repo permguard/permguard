@@ -19,6 +19,11 @@ is cut.
 
 ### Changed
 
+- **A database of 0.4.4 or earlier is not read: a server on `postgresql-s3` starts on an empty schema and an empty prefix.**
+  Each owner keeps its own tables from its own first step: the Host's no longer hold those of the memberships and of the streams, which only a server of the Control Plane has.
+  A start, `permguard database migrate` and every offline command that opens the backend refuse a database an earlier release set up, and change nothing in it; `permguard database status` and `plan` say so, with exit status `2`.
+  Before the upgrade, **export the ledgers with the release that wrote it**, for nothing converts it; then state an empty `storage.postgresql.schema` and an empty `storage.s3.prefix`.
+  A backup of such a database is restored with the release that made it.
 - **A Plane that serves a route no contract states does not start.**
   Before, such a route was served, and only its own handler decided who may ask it.
   Every route of the shipped Planes, of the Operations API and of the Peer API is stated, so nothing changes for them.
@@ -226,6 +231,7 @@ is cut.
   What keeps them there is in two packages of their own, `permguard-membership-postgres` and `permguard-stream-postgres-s3`, and a binary hands each one's `OWNER` to `open_with` beside the Planes that name it in `needs`.
   A backend opened without them gives no memberships, task sessions, secrets of the spaces, hints nor received streams, and a Plane that asks for one does not start.
   `Owner::stores` answers `Stores`, what the Planes are given apart from what the Host keeps to itself, and may fail.
+  `Unpaused` has the field `left_out`, the tables that say what runs now and that no backup's manifest binds, and `SharedBackups::new` takes the owners.
   `import::Import` has the field `actions`, the registry the volume's journal is opened with, `permguard_cli::backend::PLANES` is `OWNERS`, and `PostgresRuns` is in `permguard-stream-postgres-s3`.
   `permguard migrate import` prints what it carried owner by owner, in the order of their tables.
 - **A server on `postgresql-s3` makes, checks and migrates the tables of the Planes it runs alone.**
@@ -262,6 +268,8 @@ is cut.
 
 ### Fixed
 
+- **On `postgresql-s3`, a task session opened or closed while a backup is taken no longer makes `backup verify` say `crash_consistent`.**
+  A session says which member is connected now and means nothing in a restored database, so no manifest binds the sessions.
 - **A Host with several Data Planes seals the decisions and events of each under that Plane's own `data.attest`.**
   Before, all were sealed under the key set of the first one, and a Control Plane, which checks a batch under the keys the Plane that ships it registered, refused those of the others.
   It concerns a Host that runs more than one Data Plane and ships their evidence to other Hosts: on 0.4.4 what all but one of them recorded never arrived, and the Host's log said `host.stream.unverifiable` at each attempt.

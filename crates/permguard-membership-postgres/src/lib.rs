@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use permguard_database::Schema;
+use permguard_database::{Migration, Schema};
 use permguard_host::backend::Outage;
 use permguard_host::membership::store::{MemberStore as _, SharedMembers};
 use permguard_host::membership::task::SharedSessions;
@@ -38,20 +38,33 @@ use sessions::PostgresSessions;
 use space_secrets::PostgresSpaceSecrets;
 
 /// The memberships, as the backend of a Host composes them.
+///
+/// Left out of a backup's inventory: the open task sessions, which the instances that run hold.
 pub const OWNER: Owner = Owner {
     of: OwnerOf::Capability,
     schema: SCHEMA,
     stores,
     import: Some(import::stores),
     left: None,
-    unpaused: Unpaused::NONE,
+    unpaused: Unpaused {
+        left_out: &["permguard_task_sessions"],
+        ..Unpaused::NONE
+    },
 };
 
-/// Their scope in a deployment's database. Its tables are made by the Host's migrations.
+/// Their steps, from 1 with no gap. A step is never edited once released: a change is a new
+/// version.
+pub const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    name: "the memberships",
+    statements: include_str!("../migrations/db/0001_memberships.sql"),
+}];
+
+/// Their tables in a deployment's database.
 pub const SCHEMA: Schema = Schema {
     scope: "memberships",
     name: "",
-    migrations: &[],
+    migrations: MIGRATIONS,
 };
 
 /// What the Host and its parts are given, each store made for a space by its plane id; no Plane is
@@ -91,4 +104,16 @@ fn stores(connected: &Connected, _outage: &Outage) -> Result<Stores> {
             origin: drawn()?,
         }))),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SCHEMA;
+
+    #[test]
+    fn the_memberships_tables_are_well_formed() {
+        assert!(SCHEMA.well_formed());
+        assert_eq!(SCHEMA.scope, "memberships");
+        assert_eq!(SCHEMA.known(), 1);
+    }
 }

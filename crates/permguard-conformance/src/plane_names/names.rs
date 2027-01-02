@@ -229,18 +229,6 @@ const NAMES: &[(Of, In, &[&str])] = &[
             "tenants",
         ],
     ),
-    // The tables no Plane's own migration creates.
-    (
-        Of::Capability,
-        In::SpelledInText,
-        &[
-            "permguard_delivered_keys",
-            "permguard_member",
-            "permguard_stream",
-            "permguard_task_sessions",
-            "permguard_zone_roots",
-        ],
-    ),
     // The families of the metrics, so that one added is found too, and the crates of the evidence,
     // which a shared one does not link.
     (
@@ -260,6 +248,7 @@ const NAMES: &[(Of, In, &[&str])] = &[
         &[
             "permguard_decision_path",
             "permguard_evidence",
+            "permguard_stream",
             "permguard_sync",
             "permguard_temporal",
         ],
@@ -275,8 +264,8 @@ const NAMES: &[(Of, In, &[&str])] = &[
 pub(super) const TENANT_PLATFORM: (&str, &str) = ("Tenant", "Platform");
 
 /// Every name looked for: those of `NAMES`, and what the Planes under `root` say of themselves:
-/// the kind of each, the tables of their migrations, the metrics they and the capabilities declare,
-/// and the documents and the routes of the contracts they serve.
+/// the kind of each, the tables of their migrations and of the capabilities', the metrics both
+/// declare, and the documents and the routes of the contracts they serve.
 pub fn names(root: &Path) -> Result<Vec<Name>, String> {
     let mut names: Vec<Name> = NAMES
         .iter()

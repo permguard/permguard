@@ -49,7 +49,7 @@ use permguard_host_core::ids::OperationId;
 use permguard_host_core::storage::crash::point;
 use permguard_postgres as pg;
 
-use permguard_host_postgres::backups::DATABASE;
+use permguard_host_postgres::backups::{DATABASE, LEFT_OUT};
 
 use crate::{Connected, Owner, Unpaused};
 
@@ -83,7 +83,16 @@ const UNPAUSED: Unpaused = Unpaused {
         "permguard_audit_checkpoints",
         "permguard_shipped",
     ],
+    left_out: &LEFT_OUT,
 };
+
+/// The tables no inventory binds: the Host's and those each of `owners` leaves out.
+fn left_out(owners: &[Owner]) -> Vec<&'static str> {
+    std::iter::once(&UNPAUSED)
+        .chain(owners.iter().map(|owner| &owner.unpaused))
+        .flat_map(|unpaused| unpaused.left_out.iter().copied())
+        .collect()
+}
 
 /// The table of an item of the root `database`.
 fn table_of(path: &str) -> Option<&str> {
@@ -113,11 +122,15 @@ fn objects(connected: &Connected) -> Result<Vec<Entry>, String> {
         .collect())
 }
 
-/// What the backend holds now below the roots `names`, in path order, and how many operations
-/// the mutation engine kept.
-fn inventory(connected: &Connected, names: &[&str]) -> Result<(Vec<Entry>, u64), String> {
+/// What the backend holds now below the roots `names`, in path order, but the rows of the tables
+/// `left_out`, and how many operations the mutation engine kept.
+fn inventory(
+    connected: &Connected,
+    names: &[&str],
+    left_out: &[&str],
+) -> Result<(Vec<Entry>, u64), String> {
     let (mut entries, operations) = if names.contains(&DATABASE) {
-        permguard_host_postgres::backups::rows(&connected.database)
+        permguard_host_postgres::backups::rows(&connected.database, left_out)
             .map_err(|error| error.to_string())?
     } else {
         (Vec::new(), 0)
@@ -143,18 +156,27 @@ struct Inner {
     engine: Arc<dyn Engine>,
     /// The deployment's id, which every manifest names as its volume's.
     deployment: [u8; 16],
+    /// The tables no inventory of it binds.
+    left_out: Vec<&'static str>,
     /// Whether this instance's timer that aborts an expired barrier runs.
     timer: AtomicBool,
 }
 
 impl SharedBackups {
-    /// The backups of `connected`, the deployment `deployment`, recorded through `engine`.
-    pub fn new(connected: Connected, deployment: [u8; 16], engine: Arc<dyn Engine>) -> Self {
+    /// The backups of `connected`, the deployment `deployment` whose tables are the Host's and those
+    /// of `owners`, recorded through `engine`.
+    pub fn new(
+        connected: Connected,
+        owners: &[Owner],
+        deployment: [u8; 16],
+        engine: Arc<dyn Engine>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 connected,
                 engine,
                 deployment,
+                left_out: left_out(owners),
                 timer: AtomicBool::new(false),
             }),
             lifetime: backup::LIFETIME,
@@ -184,7 +206,7 @@ impl Inner {
         now: u64,
     ) -> Result<(OperationId, Vec<u8>, u64), Refused> {
         let (entries, operations) =
-            inventory(&self.connected, &ROOTS).map_err(Refused::Unavailable)?;
+            inventory(&self.connected, &ROOTS, &self.left_out).map_err(Refused::Unavailable)?;
         let roots = backup::roots_named(&entries, &ROOTS).map_err(Refused::Unavailable)?;
         let inventory_digest = backup::inventory_digest(&entries).map_err(Refused::Unavailable)?;
         let mut items = Vec::new();
@@ -610,9 +632,9 @@ pub fn snapshot_manifest(connected: &Connected) -> Result<Option<SnapshotManifes
 /// A bundle, a signature, a deployment or an inventory that does not verify is refused, never
 /// labelled; a row or an object that differs labels the snapshot crash-consistent.
 ///
-/// Every row of the schema is compared, whoever owns its table; `owners` say which of their tables
-/// a writer writes past the barrier, so a row of an owner left out is a difference, never passed
-/// over.
+/// Every row of the schema is compared, whoever owns its table, but those of the tables that say
+/// what runs now; `owners` say which those are and which a writer writes past the barrier, so a row
+/// of an owner not given is a difference, never passed over.
 pub fn verify(
     connected: &Connected,
     owners: &[Owner],
@@ -634,7 +656,8 @@ pub fn verify(
             .ok_or("the snapshot holds no inventory of the backup the manifest names")?;
     let entries = backup::decode_inventory(&bytes, &ROOTS)?;
     let names = backup::bound(&manifest, &entries, &ROOTS)?;
-    let (held, _) = inventory(connected, &names)?;
+    let left_out = left_out(owners);
+    let (held, _) = inventory(connected, &names, &left_out)?;
     let held: std::collections::BTreeMap<&str, &Entry> = held
         .iter()
         .map(|entry| (entry.path.as_str(), entry))
@@ -652,7 +675,11 @@ pub fn verify(
     let mut differences = Vec::new();
     let mut started = Vec::new();
     let mut refreshed = Vec::new();
-    for entry in &entries {
+    // A server that no longer serves an owner knows none of its tables, so its backup binds the rows
+    // an earlier start left in them.
+    let binds =
+        |entry: &&Entry| table_of(&entry.path).is_none_or(|table| !left_out.contains(&table));
+    for entry in entries.iter().filter(binds) {
         match held.get(entry.path.as_str()) {
             None => differences.push(format!("{}: missing", entry.path)),
             Some(found) if found.length == entry.length && found.digest == entry.digest => {}

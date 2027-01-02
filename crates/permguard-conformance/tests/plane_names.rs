@@ -415,6 +415,13 @@ fn the_memberships_are_named_by_a_capability_and_by_no_shared_crate() {
     let workspace = Workspace::new(
         "plane-names-memberships",
         &[
+            // What keeps the memberships brings the names of its tables.
+            ("permguard-membership-postgres/Cargo.toml", ""),
+            (
+                "permguard-membership-postgres/migrations/db/0001.sql",
+                "CREATE TABLE permguard_task_sessions (plane_id bytea);",
+            ),
+            ("permguard-membership-postgres/src/lib.rs", ""),
             ("permguard-decisions/Cargo.toml", ""),
             ("permguard-decisions/src/lib.rs", names),
             ("permguard-host/Cargo.toml", ""),
@@ -468,10 +475,13 @@ fn the_hosts_storage_names_no_membership_nor_its_tests() {
             for entry in std::fs::read_dir(&folder).expect("the folder") {
                 let path = entry.expect("an entry").path();
                 if path.is_dir() {
-                    folders.push(path);
+                    // The migrations of each release, which are as they were.
+                    if !path.ends_with("tests/data") {
+                        folders.push(path);
+                    }
                 } else if path
                     .extension()
-                    .is_some_and(|it| it == "rs" || it == "toml")
+                    .is_some_and(|it| it == "rs" || it == "toml" || it == "sql")
                 {
                     read += 1;
                     let text = std::fs::read_to_string(&path).expect("the source");

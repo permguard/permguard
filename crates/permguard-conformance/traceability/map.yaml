@@ -1435,6 +1435,7 @@ sections:
       - crates/permguard-host/src/api/backups/tests.rs::no_backup_route_is_refused_for_the_backend_and_a_host_without_backups_is_unavailable
       - crates/permguard-cli/tests/backup_shared.rs::sec_042_a_backup_holds_every_mutation_of_every_instance_until_it_ends_on_postgresql_and_s3
       - crates/permguard-cli/tests/backup_shared.rs::sec_042_a_restored_database_and_bucket_verify_against_the_backup_on_postgresql_and_s3
+      - crates/permguard-cli/tests/backup_shared.rs::sec_042_a_task_session_opened_or_closed_during_a_backup_is_no_difference_on_postgresql_and_s3
       - crates/permguard-cli/tests/restore.rs::a_restore_of_a_backend_with_no_volume_goes_to_its_database
       - crates/permguard-cli/tests/restore.rs::an_offline_command_on_a_backend_asks_which_planes_the_server_runs
       - crates/permguard-cli/tests/restore.rs::an_offline_command_warns_of_a_plane_it_does_not_know
@@ -1901,6 +1902,7 @@ sections:
       - crates/permguard-stream-postgres-s3/tests/consumers.rs::a_plane_asks_for_the_runs_of_a_stream_when_it_receives_it_on_postgresql_and_s3
       - crates/permguard-host-postgres-s3/tests/open.rs::an_owner_that_makes_no_stores_refuses_the_start_on_postgresql_and_s3
       - crates/permguard-cli/tests/database.rs::the_database_command_makes_the_tables_of_what_is_served_alone_on_postgresql
+      - crates/permguard-cli/tests/database.rs::a_server_has_the_tables_of_its_own_plane_alone_on_postgresql
       - crates/permguard-cli/tests/database.rs::an_offline_command_serves_what_each_shipped_configuration_names
       - crates/permguard-cli/tests/database.rs::a_schema_nobody_created_is_told_as_one_on_postgresql
       - crates/permguard-all-in-one/tests/planes_served_offline.rs::an_offline_command_serves_the_planes_the_server_does
@@ -6584,6 +6586,7 @@ gate:
       - crates/permguard-cli/tests/database.rs::a_database_of_an_earlier_release_is_told_and_not_migrated_on_postgresql
       - crates/permguard-host-postgres/tests/database.rs::a_database_of_0_1_39_is_refused_and_left_as_it_was
       - crates/permguard-host-postgres/tests/database.rs::a_database_of_0_4_0_is_refused_and_left_as_it_was
+      - crates/permguard-host-postgres/tests/database.rs::a_database_of_0_4_4_is_refused_and_left_as_it_was
   "SEC-056":
     tests:
       - crates/permguard-cli/tests/authority.rs::sec_056_a_management_command_toward_an_authority_plane_managed_elsewhere_sends_nothing

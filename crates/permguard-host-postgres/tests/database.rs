@@ -26,6 +26,24 @@ const V0_4_0: Schema = Schema {
     }],
 };
 
+/// The Host's tables of v0.4.4, and with its first step alone those of v0.4.1 to v0.4.3.
+const V0_4_4: Schema = Schema {
+    scope: "host",
+    name: "",
+    migrations: &[
+        Migration {
+            version: 1,
+            name: "the host",
+            statements: include_str!("data/v0.4.4/0001_host.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "the audit queries' cursor root",
+            statements: include_str!("data/v0.4.4/0002_audit_cursor_roots.sql"),
+        },
+    ],
+};
+
 /// An owner new to the schema, which a refusal must leave without a table.
 const NEW: Schema = Schema {
     scope: "newcomer",
@@ -85,9 +103,20 @@ fn refused_and_unchanged(database: &Database) {
 
 #[test]
 fn the_sql_of_a_release_is_as_its_tag_has_it() {
+    let checksums = |tables: &Schema| -> Vec<String> {
+        let steps = tables.migrations.iter();
+        steps.map(|step| step.checksum().to_string()).collect()
+    };
     assert_eq!(
-        V0_4_0.migrations[0].checksum(),
-        "209657b395a0b264e81d4575c3631490adec07d2148d0a359af8508f58fa34f7"
+        checksums(&V0_4_0),
+        ["209657b395a0b264e81d4575c3631490adec07d2148d0a359af8508f58fa34f7"]
+    );
+    assert_eq!(
+        checksums(&V0_4_4),
+        [
+            "8c821ef5900a62ace4ddc79b2d4ffaf1518f39b4bc0b3d6307a05d2123aa875c",
+            "7428636905048e7bada1b58bb57ac823b27a6d339dd4d22493d3b2c2913647ba",
+        ]
     );
 }
 
@@ -100,6 +129,24 @@ fn a_database_of_0_4_0_is_refused_and_left_as_it_was() {
     let scratch = scratch_with(&server, 2);
     schema::migrate(&scratch.database, &V0_4_0, Origin::Start).expect("set up as 0.4.0 does");
     refused_and_unchanged(&scratch.database);
+}
+
+/// A database of v0.4.1 to v0.4.4, whose first step made for the Host tables that other owners make
+/// now: at either version, its first step is another.
+#[test]
+fn a_database_of_0_4_4_is_refused_and_left_as_it_was() {
+    let Some(server) = server("a_database_of_0_4_4_is_refused_and_left_as_it_was") else {
+        return;
+    };
+    let before_0_4_4 = Schema {
+        migrations: &V0_4_4.migrations[..1],
+        ..V0_4_4
+    };
+    for earlier in [before_0_4_4, V0_4_4] {
+        let scratch = scratch_with(&server, 2);
+        schema::migrate(&scratch.database, &earlier, Origin::Start).expect("set up as it does");
+        refused_and_unchanged(&scratch.database);
+    }
 }
 
 /// A database of v0.1.35 to v0.1.39: its versions are in `permguard_schema`, so every owner reads

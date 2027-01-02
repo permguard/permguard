@@ -919,12 +919,12 @@
     {
       "source": "crates/permguard-host-postgres/migrations/db/0001_host.sql",
       "names": {
-        "permguard_audit": 10
+        "permguard_audit": 11
       },
       "reason": "the Host's own audit trail, and no Audit Plane"
     },
     {
-      "source": "crates/permguard-host-postgres/migrations/db/0001_host.sql",
+      "source": "crates/permguard-membership-postgres/migrations/db/0001_memberships.sql",
       "names": {
         "\"authority\"": 3
       },
@@ -936,13 +936,6 @@
         "\"inventory\"": 1
       },
       "reason": "the column of what a backup holds"
-    },
-    {
-      "source": "crates/permguard-host-postgres/migrations/db/0002_audit_cursor_roots.sql",
-      "names": {
-        "permguard_audit": 1
-      },
-      "reason": "the Host's own audit trail, and no Audit Plane"
     },
     {
       "source": "crates/permguard-host-postgres/src/audit.rs",
@@ -1362,18 +1355,6 @@
       "names": {
         "control plane": 6,
         "data plane": 1
-      }
-    },
-    {
-      "source": "crates/permguard-host-postgres/migrations/db/0001_host.sql",
-      "until": "WP-06",
-      "names": {
-        "\"membership\"": 3,
-        "permguard_delivered_keys": 1,
-        "permguard_member": 3,
-        "permguard_stream": 6,
-        "permguard_task_sessions": 3,
-        "permguard_zone_roots": 1
       }
     },
     {

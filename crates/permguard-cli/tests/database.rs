@@ -24,9 +24,9 @@ const SERVING_ALL: &str = "runtime:\n  planes: [authority, control, audit, inven
 /// The owners of the schema of a deployment that serves them all, in the order the command reads
 /// them, and the version this build knows of each.
 const OWNERS: [(&str, u64); 7] = [
-    ("host", 2),
-    ("memberships", 0),
-    ("streams", 0),
+    ("host", 1),
+    ("memberships", 1),
+    ("streams", 1),
     ("authority", 1),
     ("control", 2),
     ("audit", 1),
@@ -115,6 +115,10 @@ impl Deployment {
     }
 
     fn run(&self, format: Option<&str>, args: &[&str]) -> Output {
+        self.run_with(&self.config, format, args)
+    }
+
+    fn run_with(&self, config: &Path, format: Option<&str>, args: &[&str]) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
         command.arg("-w").arg(&self.dir);
         if let Some(format) = format {
@@ -123,11 +127,56 @@ impl Deployment {
         command
             .args(args)
             .arg("--server-config")
-            .arg(&self.config)
+            .arg(config)
             .env("PERMGUARD_CONFIG", self.dir.join("cli-config.yml"))
             .env("NO_COLOR", "1")
             .output()
             .expect("the binary runs")
+    }
+
+    /// What a query of one column of text answers, in its order.
+    fn listed(&self, sql: &str) -> Vec<String> {
+        self.schema
+            .database
+            .write(|unit| Ok(unit.query(sql, &[])?.iter().map(|row| row.get(0)).collect()))
+            .expect("read")
+    }
+
+    /// Every table of the schema.
+    fn tables(&self) -> Vec<String> {
+        self.listed(
+            "SELECT table_name::text FROM information_schema.tables \
+             WHERE table_schema = current_schema() ORDER BY 1",
+        )
+    }
+
+    /// Every version recorded, of each owner.
+    fn recorded(&self) -> Vec<String> {
+        self.listed(
+            "SELECT scope || ' ' || version || ' ' || checksum || ' ' || applied_at \
+             FROM schema_migrations ORDER BY scope, version",
+        )
+    }
+
+    /// A volume a server on files provisioned, holding nothing else, for what is moved from one; the
+    /// configuration on the backend names it from here on, as an import asks.
+    fn volume(&self) -> String {
+        let root = self.dir.join("volume").display().to_string();
+        let text = std::fs::read_to_string(&self.config).expect("the configuration");
+        let text = format!("working_dir: {root}\n{text}");
+        let (host, rest) = text.split_once("storage:\n").expect("the backend");
+        let (_, operations) = rest.split_once("operations:\n").expect("the custody");
+        let on_files = self.dir.join("files.yml");
+        std::fs::write(&on_files, format!("{host}operations:\n{operations}"))
+            .expect("the configuration writes");
+        std::fs::write(&self.config, &text).expect("the configuration writes");
+        let provisioned = self.run_with(
+            &on_files,
+            None,
+            &["host", "identity", "provision", "--volume", &root],
+        );
+        assert!(provisioned.status.success(), "{}", stderr(&provisioned));
+        root
     }
 
     fn database(&self, args: &[&str]) -> (Option<i32>, serde_json::Value) {
@@ -189,6 +238,8 @@ fn the_database_command_reads_plans_and_migrates_every_owner_on_postgresql() {
     );
     for table in [
         "permguard_leases",
+        "permguard_member_entries",
+        "permguard_stream_runs",
         "permguard_authority_identities",
         "permguard_zones",
         "permguard_inventory_hosts",
@@ -266,20 +317,7 @@ fn the_database_command_makes_the_tables_of_what_is_served_alone_on_postgresql()
     assert_eq!(run["current"], true);
     assert_eq!(owners(&run), ["host", "audit"]);
     assert_eq!(run["not_served"], left);
-    let recorded: Vec<String> = deployment
-        .schema
-        .database
-        .write(|unit| {
-            Ok(unit
-                .query(
-                    "SELECT DISTINCT scope FROM schema_migrations ORDER BY scope",
-                    &[],
-                )?
-                .iter()
-                .map(|row| row.get(0))
-                .collect())
-        })
-        .expect("read");
+    let recorded = deployment.listed("SELECT DISTINCT scope FROM schema_migrations ORDER BY 1");
     assert_eq!(recorded, ["audit", "host"]);
 
     for (action, line) in [
@@ -300,6 +338,91 @@ fn the_database_command_makes_the_tables_of_what_is_served_alone_on_postgresql()
             "{action}: {text}"
         );
     }
+}
+
+/// The tables of each server are the Host's and those of its Plane, and a Control Plane's are also
+/// those of the memberships and of the streams, which no other has (ISO-005): the tables found are
+/// compared with what the first step of each owner expected creates, so one more is a failure too.
+#[test]
+fn a_server_has_the_tables_of_its_own_plane_alone_on_postgresql() {
+    const LISTENER: &str = "    http:\n      addr: 127.0.0.1:9443\n";
+    let alone = |plane: &str, section: &str| {
+        let listening = if section.is_empty() {
+            String::new()
+        } else {
+            format!("{section}:\n  public:\n{LISTENER}")
+        };
+        format!("runtime:\n  planes: [{plane}]\n{listening}")
+    };
+    for (serving, expected) in [
+        (alone("platform", ""), &["host"][..]),
+        (alone("authority", "authorityPlane"), &["host", "authority"]),
+        (alone("audit", "auditPlane"), &["host", "audit"]),
+        (alone("inventory", "inventoryPlane"), &["host", "inventory"]),
+        (
+            alone("control", ""),
+            &["host", "memberships", "streams", "control"],
+        ),
+        (
+            SERVING_ALL.to_owned(),
+            &[
+                "host",
+                "memberships",
+                "streams",
+                "authority",
+                "control",
+                "audit",
+                "inventory",
+            ],
+        ),
+    ] {
+        let Some(deployment) = Deployment::new(
+            "a_server_has_the_tables_of_its_own_plane_alone_on_postgresql",
+            &serving,
+        ) else {
+            return;
+        };
+        let (code, run) = deployment.database(&["migrate", "--no-backup"]);
+        assert_eq!(code, Some(0), "{run}");
+        assert_eq!(owners(&run), expected, "{serving}");
+        let mut created: Vec<String> = std::iter::once(&permguard_host_postgres::SCHEMA)
+            .chain(
+                permguard_cli::backend::OWNERS
+                    .iter()
+                    .map(|owner| &owner.schema),
+            )
+            .filter(|schema| expected.contains(&schema.scope))
+            .flat_map(|schema| schema.migrations)
+            .flat_map(|step| created_by(step.statements))
+            .chain(["schema_migrations".to_owned()])
+            .collect();
+        created.sort_unstable();
+        let found = deployment.tables();
+        assert_eq!(found, created, "{serving}");
+        for of_a_capability in [
+            "permguard_member_entries",
+            "permguard_task_sessions",
+            "permguard_zone_roots",
+            "permguard_delivered_keys",
+            "permguard_stream_runs",
+        ] {
+            assert_eq!(
+                found.iter().any(|table| table == of_a_capability),
+                expected.contains(&"control"),
+                "{of_a_capability}: {serving}"
+            );
+        }
+    }
+}
+
+/// The tables `statements` creates.
+fn created_by(statements: &str) -> Vec<String> {
+    statements
+        .lines()
+        .filter_map(|line| line.strip_prefix("CREATE TABLE "))
+        .filter_map(|rest| rest.split([' ', '(']).next())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// What each shipped configuration says of its Planes, read by an offline command, serves the
@@ -373,59 +496,107 @@ fn an_offline_command_serves_what_each_shipped_configuration_names() {
     assert!(read >= 20, "every shipped configuration: {read}");
 }
 
-/// A database an earlier release set up is told as one: `status` and `plan` report it, exit 2,
-/// `migrate` refuses it with what to do instead, exit 2, and no owner gets a table.
+/// A database an earlier release set up is told as one: `status` and `plan` report it, exit 2;
+/// `migrate`, `backup verify`, `restore plan` and `migrate import` refuse it with what to do
+/// instead; no owner gets a table, and every version stays recorded as it was.
 #[test]
 fn a_database_of_an_earlier_release_is_told_and_not_migrated_on_postgresql() {
     use permguard_database::{Migration, Schema, schema};
 
-    let Some(deployment) = Deployment::new(
-        "a_database_of_an_earlier_release_is_told_and_not_migrated_on_postgresql",
-        SERVING_ALL,
-    ) else {
-        return;
-    };
-    let earlier = Schema {
-        scope: "host",
-        name: "",
-        migrations: &[Migration {
+    const V0_4_0: &[Migration] = &[Migration {
+        version: 1,
+        name: "the host",
+        statements: include_str!("../../permguard-host-postgres/tests/data/v0.4.0/0001_host.sql"),
+    }];
+    const V0_4_4: &[Migration] = &[
+        Migration {
             version: 1,
             name: "the host",
             statements: include_str!(
-                "../../permguard-host-postgres/tests/data/v0.4.0/0001_host.sql"
+                "../../permguard-host-postgres/tests/data/v0.4.4/0001_host.sql"
             ),
-        }],
-    };
-    schema::migrate(&deployment.schema.database, &earlier, schema::Origin::Start)
-        .expect("set up as 0.4.0 does");
+        },
+        Migration {
+            version: 2,
+            name: "the audit queries' cursor root",
+            statements: include_str!(
+                "../../permguard-host-postgres/tests/data/v0.4.4/0002_audit_cursor_roots.sql"
+            ),
+        },
+    ];
+    for migrations in [V0_4_0, V0_4_4] {
+        let Some(deployment) = Deployment::new(
+            "a_database_of_an_earlier_release_is_told_and_not_migrated_on_postgresql",
+            SERVING_ALL,
+        ) else {
+            return;
+        };
+        let earlier = Schema {
+            scope: "host",
+            name: "",
+            migrations,
+        };
+        schema::migrate(&deployment.schema.database, &earlier, schema::Origin::Start)
+            .expect("set up as that release does");
+        let held = (deployment.tables(), deployment.recorded());
 
-    let (code, status) = deployment.database(&["status"]);
-    assert_eq!(code, Some(2), "{status}");
-    let host = &status["owners"][0];
-    assert_eq!(host["owner"], "host");
-    assert_eq!(host["set_up_otherwise"], true, "{host}");
-    for absent in ["missing", "changed", "newer"] {
-        assert!(host.get(absent).is_none(), "{absent}: {host}");
+        let (code, status) = deployment.database(&["status"]);
+        assert_eq!(code, Some(2), "{status}");
+        let host = &status["owners"][0];
+        assert_eq!(host["owner"], "host");
+        assert_eq!(host["set_up_otherwise"], true, "{host}");
+        for absent in ["missing", "changed", "newer"] {
+            assert!(host.get(absent).is_none(), "{absent}: {host}");
+        }
+        let plan = deployment.run(None, &["database", "plan"]);
+        assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
+        let plan = String::from_utf8_lossy(&plan.stdout);
+        assert!(
+            plan.contains("`permguard database status` says what blocks it"),
+            "{plan}"
+        );
+
+        let file = |name: &str| deployment.dir.join(name).display().to_string();
+        let (manifest, bundle) = (file("manifest.txt"), file("bundle.json"));
+        std::fs::write(&manifest, "AA").expect("a manifest");
+        std::fs::write(&bundle, r#"{"resource":"host","manifest":"AA","items":[]}"#)
+            .expect("a bundle");
+        let (volume, out) = (deployment.volume(), file("restore.plan"));
+        for args in [
+            vec!["database", "migrate", "--backup", "snap-1"],
+            vec![
+                "backup",
+                "verify",
+                "--manifest",
+                &manifest,
+                "--bundle",
+                &bundle,
+                "--pin",
+                "sha256:AAAA",
+            ],
+            vec![
+                "restore", "plan", "--mode", "dr", "--reason", "a drill", "--out", &out,
+            ],
+            vec!["migrate", "import", "--volume", &volume],
+        ] {
+            let refused = deployment.run(None, &args);
+            let said = stderr(&refused);
+            assert!(!refused.status.success(), "{args:?}: {said}");
+            assert!(
+                said.contains("set up by Permguard 0.4.4 or earlier"),
+                "{args:?}: {said}"
+            );
+            assert!(said.contains("Nothing was changed"), "{args:?}: {said}");
+            if args[0] == "database" {
+                assert_eq!(refused.status.code(), Some(2), "{said}");
+            }
+        }
+        assert_eq!(
+            (deployment.tables(), deployment.recorded()),
+            held,
+            "nothing was changed"
+        );
     }
-    let plan = deployment.run(None, &["database", "plan"]);
-    assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
-    let plan = String::from_utf8_lossy(&plan.stdout);
-    assert!(
-        plan.contains("`permguard database status` says what blocks it"),
-        "{plan}"
-    );
-
-    let refused = deployment.run(None, &["database", "migrate", "--backup", "snap-1"]);
-    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
-    let said = stderr(&refused);
-    assert!(
-        said.contains("set up by Permguard 0.4.4 or earlier"),
-        "{said}"
-    );
-    assert!(said.contains("Nothing was changed"), "{said}");
-
-    let (_, after) = deployment.database(&["status"]);
-    assert_eq!(after, status, "the command changed nothing");
 }
 
 /// A schema the configuration names and nobody created: `status` says it does not exist, exit 2, and

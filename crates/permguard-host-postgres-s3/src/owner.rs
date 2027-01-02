@@ -101,6 +101,9 @@ pub struct Unpaused {
     pub started: &'static [&'static str],
     /// The tables whose rows such a writer replaces with a later value, never another state.
     pub refreshed: &'static [&'static str],
+    /// The tables that say what runs now, which mean nothing in a restored database: no inventory
+    /// binds a row of theirs, and a verify passes them over.
+    pub left_out: &'static [&'static str],
 }
 
 impl Unpaused {
@@ -108,6 +111,7 @@ impl Unpaused {
     pub const NONE: Self = Self {
         started: &[],
         refreshed: &[],
+        left_out: &[],
     };
 }
 

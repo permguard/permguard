@@ -46,6 +46,7 @@ pub const BACKEND: Owner = Owner {
     unpaused: Unpaused {
         started: &[],
         refreshed: &["fixture_issued"],
+        left_out: &[],
     },
 };
 
