@@ -1134,13 +1134,15 @@ fn an_embedded_host_links_no_server_and_only_the_adapters_it_selects() {
 
 /// The command line is a library a program embeds (phase 6): built with no feature it links no
 /// engine, no Plane's domain that carries them, no completion generator, and never a server. A
-/// language is a feature, the offline restore brings the Control Plane's domain with every
-/// language it validates, and `cli-bin` is the official binary whole.
+/// language is a feature, as is the Authority Plane's domain, for the command that opens its stores
+/// offline. The offline restore brings that domain and the Control Plane's, with every language it
+/// validates, and `cli-bin` is the official binary whole.
 #[test]
 fn the_command_line_library_links_only_what_a_program_selects() {
     const CEDAR: &[&str] = &["permguard-language-cedar", "cedar-policy"];
     const REGO: &[&str] = &["permguard-language-rego", "regorus"];
     const DOGWOOD: &[&str] = &["permguard-language-dogwood", "dogwood-language"];
+    const AUTHORITY: &[&str] = &["permguard-authority-plane"];
     const RESTORE: &[&str] = &["permguard-control-plane", "permguard-data-plane"];
     const COMPLETIONS: &[&str] = &["clap-complete"];
     let mut problems = Vec::new();
@@ -1148,26 +1150,37 @@ fn the_command_line_library_links_only_what_a_program_selects() {
         (
             "",
             &[][..],
+            &[CEDAR, REGO, DOGWOOD, AUTHORITY, RESTORE, COMPLETIONS][..],
+        ),
+        (
+            "authority-plane",
+            &[AUTHORITY][..],
             &[CEDAR, REGO, DOGWOOD, RESTORE, COMPLETIONS][..],
         ),
         (
             "cedar",
             &[CEDAR][..],
-            &[REGO, &["permguard-language-dogwood"], RESTORE, COMPLETIONS][..],
+            &[
+                REGO,
+                &["permguard-language-dogwood"],
+                AUTHORITY,
+                RESTORE,
+                COMPLETIONS,
+            ][..],
         ),
         (
             "rego",
             &[REGO][..],
-            &[CEDAR, DOGWOOD, RESTORE, COMPLETIONS][..],
+            &[CEDAR, DOGWOOD, AUTHORITY, RESTORE, COMPLETIONS][..],
         ),
         (
             "cedar,dogwood,rego,volume-restore",
-            &[CEDAR, REGO, DOGWOOD, RESTORE][..],
+            &[CEDAR, REGO, DOGWOOD, AUTHORITY, RESTORE][..],
             &[COMPLETIONS][..],
         ),
         (
             "cli-bin",
-            &[CEDAR, REGO, DOGWOOD, RESTORE, COMPLETIONS][..],
+            &[CEDAR, REGO, DOGWOOD, AUTHORITY, RESTORE, COMPLETIONS][..],
             &[][..],
         ),
     ] {

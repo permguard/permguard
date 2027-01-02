@@ -554,7 +554,8 @@ pub enum Command {
     },
     /// The Authority Plane: its Identity Sources, identities and permissions, tokens and plans.
     ///
-    /// The permission catalogue is read-only; `bootstrap` applies the bootstrap bundle offline.
+    /// The permission catalogue is read-only; `bootstrap`, where the build has it, applies the
+    /// bootstrap bundle offline.
     Authority {
         #[command(subcommand)]
         action: AuthorityAction,
@@ -3149,6 +3150,7 @@ Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard
     ///
     /// The Identity Sources and identities a cluster needs itself; run again, the recovery of a
     /// lost administrator.
+    #[cfg(feature = "authority-plane")]
     #[command(
         after_help = "The bundle is the file the chart renders, in the format `identity-sources apply` and `identities apply` read: `version: 1`, `tenant: platform`, its `identity_sources`, each of type `administration`, and its `identities` with their permissions, each in an identity pool of type `administration`. At least one administrator, a person of type `administration` given `authority-admin@plane/authority`, proved by an `x509` source of the bundle with the certificate its subject names.
 

@@ -163,12 +163,17 @@ const COMPOSITIONS: &[Composition] = &[
         only_under: Some("bin"),
     },
     // The operator's tool: offline administration of what the Planes keep, never a server. It reads
-    // of the Data Plane what that declares of its space for a backup.
+    // of the Data Plane what that declares of its space for a backup. The library links the
+    // Authority Plane for the program that selects its commands.
+    Composition {
+        by: "permguard-cli",
+        of: &["permguard-authority-plane"],
+        only_under: Some("authority-plane"),
+    },
     Composition {
         by: "permguard-cli",
         of: &[
             "permguard-audit-plane-postgres-s3",
-            "permguard-authority-plane",
             "permguard-authority-plane-postgres-s3",
             "permguard-control-plane",
             "permguard-control-plane-postgres-s3",

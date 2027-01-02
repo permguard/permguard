@@ -24,6 +24,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
 
+#[cfg(feature = "authority-plane")]
 use permguard_core::identifier::Kind;
 use permguard_host::operations::backup::{self, Consistency};
 use permguard_host::spaces::rules::PlaneRules;
@@ -112,7 +113,9 @@ fn read(path: &Path, flag: &str, what: &str) -> Result<Vec<u8>, Failure> {
 /// What each Plane declares of its space for a backup and a restore, from the Plane's own crate:
 /// a space of a Plane this build does not link is held to the strict reading.
 pub(crate) fn plane_rules() -> PlaneRules {
-    let rules = PlaneRules::default().with(
+    let rules = PlaneRules::default();
+    #[cfg(feature = "authority-plane")]
+    let rules = rules.with(
         Kind::AuthorityPlane,
         permguard_authority_plane::plane::STORAGE,
     );

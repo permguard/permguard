@@ -196,9 +196,9 @@ for selection in "" cli signals authority-refresh otel kms pkcs11 database \
     cargo check --locked -p permguard-server --no-default-features --features "${selection}"
 done
 
-# The command line as a library: with no language, each one, and what Permguard Admin embeds; the
-# official binary is `cli-bin`, its default.
-for selection in "" cedar rego dogwood "cedar,dogwood,rego,volume-restore"; do
+# The command line as a library: with no language, each one, the Authority Plane's offline commands,
+# and what Permguard Admin embeds; the official binary is `cli-bin`, its default.
+for selection in "" cedar rego dogwood authority-plane "cedar,dogwood,rego,volume-restore"; do
     printf '==> permguard-cli, its library built with `%s`\n' "${selection}"
     cargo check --locked -p permguard-cli --no-default-features --features "${selection}" --lib
 done

@@ -6,6 +6,7 @@
 //! plans, at the address the Platform Plane publishes for it; offline, the bootstrap bundle on a
 //! stopped server's volume. Permguard keeps no secret of any identity: no command makes or prints one.
 
+#[cfg(feature = "authority-plane")]
 mod bootstrap;
 mod revocations;
 
@@ -466,6 +467,7 @@ pub fn authority_command(
         AuthorityAction::Permissions { action } => permissions(globals, action, trace),
         AuthorityAction::Tokens { action } => tokens(globals, action, trace),
         AuthorityAction::Revocations { action } => revocations::run(globals, action, trace),
+        #[cfg(feature = "authority-plane")]
         AuthorityAction::Bootstrap {
             server_config,
             file,

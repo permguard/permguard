@@ -246,11 +246,6 @@ const COMMANDS: &[Held] = &[
     ("std", "secrets"),
     ("stream", ""),
 ];
-/// The Authority Plane's domain, for the `authority` commands that run beside no server, with the
-/// tables it declares.
-const AUTHORITY_COMMANDS_UNTIL_10: &[Held] =
-    &[("authority-plane", ""), ("database", ""), ("postgres", "")];
-
 /// What the embedded library is with no feature: the decision path over a verified local mirror,
 /// on the Host the application composes.
 const EMBEDDED: &[Held] = &[
@@ -424,7 +419,7 @@ const BUILDS: &[Build] = &[
             &[
                 (
                     "cli",
-                    "cedar cli-bin default dogwood rego shared-backend volume-restore",
+                    "authority-plane cedar cli-bin default dogwood rego shared-backend volume-restore",
                 ),
                 ("audit-plane", ""),
                 ("audit-plane-postgres-s3", ""),
@@ -1009,7 +1004,7 @@ const BUILDS: &[Build] = &[
         package: "permguard-cli",
         selected: Selected::Only(""),
         holds: &[CLIENT, CLIENT_FULL, COMMANDS],
-        until: &[("WP-10", AUTHORITY_COMMANDS_UNTIL_10)],
+        until: &[],
     },
     Build {
         package: "permguard-cli",
@@ -1024,7 +1019,7 @@ const BUILDS: &[Build] = &[
                 ("languages", "cedar"),
             ],
         ],
-        until: &[("WP-10", AUTHORITY_COMMANDS_UNTIL_10)],
+        until: &[],
     },
     Build {
         package: "permguard-cli",
@@ -1039,7 +1034,7 @@ const BUILDS: &[Build] = &[
                 ("languages", "dogwood"),
             ],
         ],
-        until: &[("WP-10", AUTHORITY_COMMANDS_UNTIL_10)],
+        until: &[],
     },
     Build {
         package: "permguard-cli",
@@ -1054,7 +1049,7 @@ const BUILDS: &[Build] = &[
                 ("languages", "rego"),
             ],
         ],
-        until: &[("WP-10", AUTHORITY_COMMANDS_UNTIL_10)],
+        until: &[],
     },
     Build {
         package: "permguard-cli",
@@ -1065,10 +1060,22 @@ const BUILDS: &[Build] = &[
             COMMANDS,
             &[("cli", "pkcs11"), ("offline", "pkcs11")],
         ],
-        until: &[("WP-10", AUTHORITY_COMMANDS_UNTIL_10)],
+        until: &[],
     },
-    // Admin runs the `authority` commands too: it selects the feature WP-10 puts them under, and
-    // this list keeps what that feature brings.
+    Build {
+        package: "permguard-cli",
+        selected: Selected::Only("authority-plane"),
+        holds: &[
+            CLIENT,
+            CLIENT_FULL,
+            COMMANDS,
+            TABLES,
+            &[("authority-plane", ""), ("cli", "authority-plane")],
+        ],
+        until: &[],
+    },
+    // Permguard Admin: the `authority` commands that run beside no server come with the restore,
+    // which replays the Authority Plane's state.
     Build {
         package: "permguard-cli",
         selected: Selected::Only("cedar dogwood rego volume-restore"),
@@ -1080,7 +1087,7 @@ const BUILDS: &[Build] = &[
             TABLES,
             &[
                 ("authority-plane", ""),
-                ("cli", "cedar dogwood rego volume-restore"),
+                ("cli", "authority-plane cedar dogwood rego volume-restore"),
                 ("control-plane", ""),
                 ("data-plane", "decision-evidence local-ledger"),
                 ("decisions", "evaluator"),

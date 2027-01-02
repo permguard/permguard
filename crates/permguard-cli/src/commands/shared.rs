@@ -182,7 +182,7 @@ pub(crate) fn serves(
 }
 
 /// A build that links no shared backend refuses the command when it opens one ([`unsupported`]).
-#[cfg(not(feature = "shared-backend"))]
+#[cfg(all(feature = "authority-plane", not(feature = "shared-backend")))]
 pub(crate) fn serves(
     _config: &permguard_core::Config,
     _plane: &str,

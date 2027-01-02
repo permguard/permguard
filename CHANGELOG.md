@@ -327,6 +327,10 @@ is cut.
   `IdentityDirectory` and `IdentitySourceRegistry` each have `past_one_change`: a backend that bounds no change answers `Ok(None)`.
 - **A change refused because every Host would read too much says the way out.**
   Sixteen full CRLs on a source that proves Hosts or Planes pass the 1 MiB a Host reads: the refusal names what counts towards it, and to give the Hosts and the Planes a CA of their own.
+- **For Rust callers, the library of `permguard-cli` links the Authority Plane only where a program asks for it.**
+  `permguard authority bootstrap` is under the feature `authority-plane`, which `volume-restore`, `shared-backend` and `cli-bin` bring with them: the `permguard` binary, and a program that selects one of them, have the command as before.
+  A program that selects none of them names the feature, or has no such command; every other `authority` command is there without it.
+  Without the feature, `backup verify` reads the space of an Authority Plane by the strict rule, as it does a Control Plane's without `volume-restore`.
 
 ### Fixed
 

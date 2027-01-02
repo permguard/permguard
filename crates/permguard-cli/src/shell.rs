@@ -1142,6 +1142,7 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
         Command::Audit { .. } => ("audit", Class::Planes),
         Command::Platform { .. } => ("platform", Class::Planes),
         Command::Inventory { .. } => ("inventory", Class::Planes),
+        #[cfg(feature = "authority-plane")]
         Command::Authority {
             action: crate::args::AuthorityAction::Bootstrap { .. },
         } => ("authority", Class::Volume),
@@ -1579,9 +1580,14 @@ mod tests {
                 "{gone}: {listed:?}"
             );
         }
-        for kept in ["whoami", "token", "tokens", "plans", "bootstrap"] {
+        for kept in ["whoami", "token", "tokens", "plans"] {
             assert!(listed.iter().any(|word| word == kept), "{kept}: {listed:?}");
         }
+        assert_eq!(
+            listed.iter().any(|word| word == "bootstrap"),
+            cfg!(feature = "authority-plane"),
+            "{listed:?}"
+        );
         for line in [
             &["permguard", "authority", "identities", "list"][..],
             &[
