@@ -384,6 +384,10 @@ is cut.
   A document past 1 MiB was refused by the command itself; it now reads 64 MiB, and the Authority Plane judges the rest.
 - **Over gRPC, `limits.body_bytes` is what one request of the Authority Plane takes.**
   Set above 4 MiB, it was followed over HTTP alone.
+- **On `postgresql-s3`, a node that is lost stops no other for more than half a minute.**
+  What its connections held, the turn of a change or of a token among it, stayed held until the database server's own keepalive noticed, two hours later by default on Linux, and every Authority Plane of the database refused changes, or tokens, meanwhile.
+  Every connection now asks the server to watch its client, as a connection that holds a scope did.
+  A process that is stopped, and not lost, gives back the turn a request of its own holds after `limits.request_timeout`.
 - **A JWT is never taken twice at its very end.**
   `/token` judged a client assertion by the time the request came, and forgot its `jti` by the time of whichever instance cleaned up.
   A request that waited, or an instance whose clock is behind, could take the same JWT again in its last seconds, or one that had ended while the request waited.

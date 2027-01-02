@@ -17,8 +17,11 @@
 //! On PostgreSQL both locks are the first statement of their transaction and read nothing
 //! ([`permguard_postgres::database::Turn`]): a change reads what the issues it waited for
 //! committed, so it is made once, and the turns are given in the order they are asked, so tokens
-//! asked without a pause never pass it over. The transaction's end gives the turn back, a lost
-//! connection's too. A turn not given in time is refused, and nothing is read or written.
+//! asked without a pause never pass it over. The transaction's end gives the turn back. A
+//! connection closed ends it at once; an instance whose host is lost keeps its turn until the
+//! server notices, within half a minute, and one that is stopped while it answers a request, for
+//! that request's `limits.request_timeout` at most. Meanwhile, and for any other reason, a turn not
+//! given in time is refused, and nothing is read or written.
 //!
 //! [`TABLE`] holds no row and nothing else locks it. It is the database's, so the Authority
 //! Planes of two spaces in one database take their turns together.

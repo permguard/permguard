@@ -35,6 +35,15 @@
 //! asked: a unit alone is never passed over by those side by side that come after it. The lock is
 //! the transaction's, so whatever ends the unit gives it back.
 //!
+//! A turn kept is kept from everyone, so the server ends the unit of a holder that is gone. Every
+//! connection asks the server to notice a client whose host died, within half a minute. A process
+//! that is stopped and whose host still answers is not noticed so: a request's unit in a turn is
+//! also ended once it has asked nothing for the whole of the request's bound, past which no caller
+//! waits for it while everyone waits for its turn. What may ask nothing for long on purpose is
+//! outside that second rule: a unit of no request, as a start's, a periodic pass's or an offline
+//! restore's are; a unit in no turn; and a scope held across units, a backup's barrier among them,
+//! which is no transaction.
+//!
 //! # Fail closed
 //!
 //! A database that does not answer is [`DbError::Unavailable`], and nothing is answered from a
@@ -49,10 +58,7 @@ use tokio_postgres::Row;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{FromSql, ToSql};
 
-use crate::client::{
-    AT_ONCE, Bound, Client, KEEPALIVE_IDLE, KEEPALIVE_INTERVAL, KEEPALIVE_RETRIES,
-    ends_the_connection,
-};
+use crate::client::{AT_ONCE, Bound, Client, ends_the_connection};
 
 /// The units of work this process ended, by how: `committed`, `refused` by their own rule, or
 /// `failed` when the database did.
@@ -331,15 +337,20 @@ pub fn cancelled(error: &SqlError) -> bool {
 }
 
 /// Bounds the statements of `unit` by the bound of the request this thread runs, when it runs one
-/// ([`permguard_core::statement_bound`]): for the rest of the unit, never past it.
+/// ([`permguard_core::statement_bound`]): for the rest of the unit, never past it. A unit in a turn
+/// is bounded between its statements too: see *A turn taken before anything is read*.
 fn bound_statements(unit: &Unit) -> Result<(), SqlError> {
-    match permguard_core::statement_bound::current() {
-        Some(bound) => unit.set(&format!(
-            "SET LOCAL statement_timeout = {}",
-            bound.as_millis().max(1)
-        )),
-        None => Ok(()),
+    let Some(bound) = permguard_core::statement_bound::current() else {
+        return Ok(());
+    };
+    let bound = bound.as_millis().max(1);
+    unit.set(&format!("SET LOCAL statement_timeout = {bound}"))?;
+    if unit.turn.get().is_some() {
+        unit.set(&format!(
+            "SET LOCAL idle_in_transaction_session_timeout = {bound}"
+        ))?;
     }
+    Ok(())
 }
 
 /// Whether this thread runs a task of a multi-thread runtime: one of its workers, which the
@@ -386,11 +397,6 @@ fn apart<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
             .ok()
     })
 }
-
-/// How often a statement waiting on the server checks its client is still connected.
-const CONNECTION_CHECK: Duration = Duration::from_secs(5);
-/// The first server version, as `server_version_num`, that checks it: PostgreSQL 14.
-const CONNECTION_CHECK_SINCE: i32 = 140_000;
 
 /// What [`apart`] answers when the work was not run to its end.
 fn no_thread() -> DbError {
@@ -1033,28 +1039,6 @@ impl Hold {
         .is_ok_and(|held| held > 0)
     }
 
-    /// Asks the server to keep the connection alive as the client does: a holder or a waiter
-    /// whose host died is told apart within half a minute, rather than after the kernel's own
-    /// keepalive, two hours on Linux (iteration 03, X171; iteration 05, C12). From PostgreSQL
-    /// 14, a statement waiting on the server also checks that its client is still there.
-    fn keep_alive(&self) -> Result<(), SqlError> {
-        self.set(&format!(
-            "SET tcp_keepalives_idle = {}; SET tcp_keepalives_interval = {}; \
-             SET tcp_keepalives_count = {KEEPALIVE_RETRIES}",
-            KEEPALIVE_IDLE.as_secs(),
-            KEEPALIVE_INTERVAL.as_secs(),
-        ))?;
-        let version: i32 =
-            self.query_one_value("SELECT current_setting('server_version_num')::int", &[])?;
-        if version >= CONNECTION_CHECK_SINCE {
-            self.set(&format!(
-                "SET client_connection_check_interval = {}",
-                CONNECTION_CHECK.as_millis()
-            ))?;
-        }
-        Ok(())
-    }
-
     /// Who holds the advisory lock `key` names, as the server says it: its process, its
     /// application, its address and since when; or that the server does not say.
     fn holder_of(&self, key: &str) -> String {
@@ -1450,7 +1434,6 @@ impl Database {
         let hold = Hold {
             held: Mutex::new(self.take()?),
         };
-        hold.keep_alive()?;
         let key = self.scope_key(scope);
         // The bound is the wait's alone: what the holder then does on the connection waits as
         // any statement does.
@@ -1480,9 +1463,9 @@ impl Database {
     }
 
     /// [`Database::hold`] taken alone and waited for `wait` at most: `None` when another holder,
-    /// alone or shared, still has the scope then. Its connection asks the server to tell a
-    /// holder that is gone within half a minute, so a holder whose host died lets the scope go
-    /// rather than holding it until the server's own keepalives notice (iteration 03, X171).
+    /// alone or shared, still has the scope then. The server tells a holder that is gone within
+    /// half a minute, as of every connection, so a holder whose host died lets the scope go
+    /// (iteration 03, X171).
     pub fn try_hold(&self, scope: &str, wait: Duration) -> Result<Option<Hold>, DbError> {
         blocking(|| self.try_hold_here(scope, wait))
     }
@@ -1491,7 +1474,6 @@ impl Database {
         let hold = Hold {
             held: Mutex::new(self.take()?),
         };
-        hold.keep_alive()?;
         let deadline = Instant::now() + wait;
         let key = self.scope_key(scope);
         loop {

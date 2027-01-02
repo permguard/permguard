@@ -980,6 +980,35 @@ fn a_scope_holder_is_kept_alive_by_the_server() {
     }
 }
 
+/// Every connection is kept alive by the server, a unit's as a scope's holder's: what a unit holds
+/// when its host dies, a turn among it, is given back within half a minute and not once the
+/// server's own keepalives notice, two hours later on Linux.
+#[test]
+fn a_unit_s_connection_is_kept_alive_by_the_server() {
+    let Some(server) = server("a_unit_s_connection_is_kept_alive_by_the_server") else {
+        return;
+    };
+    let scratch = scratch(&server);
+    // One connection, no scope ever held on it.
+    let database =
+        Database::connect(config(&server, Some(scratch.schema.clone()), 1)).expect("connects");
+    let settings = database
+        .transaction::<_, ()>(|unit| {
+            Ok([
+                "tcp_keepalives_idle",
+                "tcp_keepalives_interval",
+                "tcp_keepalives_count",
+                "tcp_user_timeout",
+                "client_connection_check_interval",
+            ]
+            .map(|name| shown(unit, name)))
+        })
+        .expect("the database answered")
+        .expect("read")
+        .map(|setting| setting.expect("shown"));
+    assert_eq!(settings, ["10", "5", "3", "30s", "5s"]);
+}
+
 /// A transaction's scope is waited for within the same bound, and its work's own statements
 /// then wait as any statement does (iteration 05, WP-37.1).
 #[test]
@@ -1348,6 +1377,47 @@ fn a_turn_is_given_back_when_its_unit_ends_however_it_ends() {
             .expect("the session is ended");
         next.join().expect("ended").expect("the next turn");
     });
+}
+
+/// A turn is not kept by a request that stopped: its unit, asking nothing for the whole of the
+/// request's bound, is ended by the server, and who waits gets the turn. Only such a unit is: one in
+/// a turn and of no request, and a request's in no turn, may ask nothing for as long as they need.
+#[test]
+fn a_turn_a_stopped_request_holds_is_given_back_at_its_bound() {
+    let Some(server) = server("a_turn_a_stopped_request_holds_is_given_back_at_its_bound") else {
+        return;
+    };
+    const BOUND: Duration = Duration::from_secs(2);
+    let scratch = scratch(&server);
+    let database = &scratch.database;
+    turns(database);
+    let idle = |unit: &permguard_postgres::Unit| {
+        shown(unit, "idle_in_transaction_session_timeout").expect("shown")
+    };
+    let outside = database.begin_in_turn(BESIDE).expect("a turn");
+    assert_eq!(idle(&outside), "0", "no request's");
+    drop(outside);
+    let held = permguard_core::statement_bound::within(BOUND, || {
+        let unit = database.begin().expect("a unit of work");
+        assert_eq!(idle(&unit), "0", "in no turn");
+        drop(unit);
+        database.begin_in_turn(ALONE).expect("a turn")
+    });
+    assert_eq!(idle(&held), "2s");
+    held.execute("INSERT INTO marks VALUES (1)", &[])
+        .expect("written");
+    let started = std::time::Instant::now();
+    let next = database
+        .transaction_in_turn::<i64, ()>(ALONE, |unit| {
+            Ok(unit.query_one("SELECT count(*) FROM marks", &[])?.get(0))
+        })
+        .expect("the turn is given")
+        .expect("counted");
+    assert!(started.elapsed() < BOUND * 5, "{:?}", started.elapsed());
+    assert_eq!(next, 0, "nothing of the stopped unit is kept");
+    held.execute("INSERT INTO marks VALUES (2)", &[])
+        .expect_err("its connection was ended");
+    held.commit().expect_err("and it commits nothing");
 }
 
 /// D-047: a turn is waited for as a scope is, and for half of a request's bound at most, so the

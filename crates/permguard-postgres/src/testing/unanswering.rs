@@ -27,7 +27,9 @@ pub enum Answers {
     TlsAccepted,
     /// That it speaks no TLS, and the startup as [`Answers::Statements`] of none.
     TlsRefused,
-    /// The startup, and so many statements, sent as they are or prepared first.
+    /// The startup, and not what the server is asked of the connection, the end of its opening.
+    Startup,
+    /// The whole opening, and so many statements, sent as they are or prepared first.
     Statements(usize),
     /// The same, and the connection is ended at the next one.
     Cut(usize),
@@ -56,11 +58,11 @@ pub enum Value {
 }
 
 /// What every statement is answered unless a test says: a text parameter, when it has one, and a
-/// server version that has no `client_connection_check_interval`, to the question that asks for it.
-fn version(statement: &str) -> Reply {
+/// number.
+fn number(statement: &str) -> Reply {
     Reply {
         parameters: vec![Type::TEXT; usize::from(statement.contains('$'))],
-        value: Some(Value::Int4(130_000)),
+        value: Some(Value::Int4(1)),
     }
 }
 
@@ -76,7 +78,8 @@ pub struct Server {
     startups: Arc<AtomicUsize>,
     /// The connections open, each under its place among those accepted.
     connections: Arc<Mutex<HashMap<usize, TcpStream>>>,
-    /// Every statement asked, each with the place of its connection among those accepted.
+    /// Every statement asked past an opening, each with the place of its connection among those
+    /// accepted.
     asked: Asked,
 }
 
@@ -86,7 +89,7 @@ impl Server {
     /// A server whose connections are answered as `answers` says, in their order; the last of
     /// `answers` is every later connection's too.
     pub fn new(answers: &[Answers]) -> Self {
-        Self::replying(answers, version)
+        Self::replying(answers, number)
     }
 
     /// The same, each prepared statement answered what `reply` says of its text.
@@ -135,7 +138,8 @@ impl Server {
         self.startups.load(Ordering::SeqCst)
     }
 
-    /// The statements asked on the connection accepted at `connection`, in their order.
+    /// The statements asked on the connection accepted at `connection` once it was open, in their
+    /// order.
     pub fn asked(&self, connection: usize) -> Vec<String> {
         locked(&self.asked)
             .iter()
@@ -192,7 +196,7 @@ fn serve(
 ) -> std::io::Result<()> {
     let mut left = match answers {
         Answers::Nothing => return drain(stream),
-        Answers::TlsAccepted | Answers::TlsRefused => 0,
+        Answers::TlsAccepted | Answers::TlsRefused | Answers::Startup => 0,
         Answers::Statements(statements)
         | Answers::Noticed(statements)
         | Answers::Cut(statements)
@@ -222,12 +226,22 @@ fn serve(
     let mut prepared = Vec::new();
     // What the last one prepared is answered when it is run.
     let mut row = Vec::new();
+    // Whether the connection is still opening: what is asked first is asked of the connection.
+    let mut opening = true;
     loop {
         let mut head = [0u8; 5];
         stream.read_exact(&mut head)?;
         let length = u32::from_be_bytes(head[1..].try_into().expect("four bytes")) as usize;
         let mut body = vec![0u8; length - 4];
         stream.read_exact(&mut body)?;
+        if std::mem::take(&mut opening) {
+            if matches!(answers, Answers::Startup) {
+                return drain(stream);
+            }
+            stream.write_all(SET)?;
+            stream.write_all(READY)?;
+            continue;
+        }
         if matches!(head[0], b'Q' | b'P') {
             // A prepared statement has a name first.
             let mut text = body.split(|byte| *byte == 0);
@@ -267,7 +281,7 @@ fn serve(
         }
         match head[0] {
             b'Q' => {
-                stream.write_all(b"C\0\0\0\x08SET\0")?;
+                stream.write_all(SET)?;
                 stream.write_all(READY)?;
             }
             b'B' => prepared.extend_from_slice(b"2\0\0\0\x04"),
@@ -281,6 +295,9 @@ fn serve(
         }
     }
 }
+
+/// That a statement sent as it is was done.
+const SET: &[u8] = b"C\0\0\0\x08SET\0";
 
 /// What the server tells beside an answer.
 const NOTICE: &[u8] = b"N\0\0\0\x2eSWARNING\0VWARNING\0C01000\0\

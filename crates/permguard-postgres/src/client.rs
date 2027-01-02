@@ -8,15 +8,16 @@
 //! does the same and is not used: it builds its runtime inside its `connect` and blocks there, and
 //! the limit it offers, `connect_timeout`, is the TCP connection's alone. A database that accepts
 //! and then does not answer held the caller without end, its keepalives answered by the other
-//! side's kernel, or by a proxy. Here the whole opening is one future, dropped with its socket
-//! when its time is over.
+//! side's kernel, or by a proxy. Here the whole opening, the name, every address, TLS, the startup
+//! and what the server is asked of the connection, is one future, dropped with its socket when its
+//! time is over.
 //!
-//! | What                                                    | Its bound                                         |
-//! | ------------------------------------------------------- | ------------------------------------------------- |
-//! | the opening: the name, every address, TLS, the startup  | the connection's wait, for all of it together     |
-//! | a statement of this crate's own ([`Bound::Beyond`])     | the connection's wait, past what it may wait for  |
-//! | a caller's statement ([`Bound::Server`])                | the server's: `statement_timeout`, when one is set |
-//! | the goodbye of a connection closed                      | the connection's wait                             |
+//! | What                                                | Its bound                                          |
+//! | --------------------------------------------------- | -------------------------------------------------- |
+//! | the opening, from the name to [`watched`]           | the connection's wait, for all of it together      |
+//! | a statement of this crate's own ([`Bound::Beyond`]) | the connection's wait, past what it may wait for   |
+//! | a caller's statement ([`Bound::Server`])            | the server's: `statement_timeout`, when one is set |
+//! | the goodbye of a connection closed                  | the connection's wait                              |
 //!
 //! A connection that ran past a bound is closed: what it was asked is still unanswered on it.
 //! Nothing outlives an opening given up but the system's resolver, which cannot be interrupted:
@@ -42,13 +43,17 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 use crate::database::{Config, DbError, SqlError, Tls};
 
 /// How long a connection is silent before its first keepalive (WP-29.1).
-pub(crate) const KEEPALIVE_IDLE: Duration = Duration::from_secs(10);
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(10);
 /// Between two unanswered keepalives.
-pub(crate) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 /// Unanswered keepalives after which the connection is closed.
-pub(crate) const KEEPALIVE_RETRIES: u32 = 3;
+const KEEPALIVE_RETRIES: u32 = 3;
 /// How long what was sent may stay unacknowledged before the connection is closed.
 const TCP_USER_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a statement waiting on the server checks its client is still connected.
+const CONNECTION_CHECK: Duration = Duration::from_secs(5);
+/// The first server version, as `server_version_num`, that checks it: PostgreSQL 14.
+const CONNECTION_CHECK_SINCE: i32 = 140_000;
 
 /// How long an answer is waited for.
 #[derive(Debug, Clone, Copy)]
@@ -99,6 +104,21 @@ impl Driven {
             }
         }
     }
+
+    /// What `work`, asked on this connection, is answered.
+    async fn until<T>(&mut self, work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+        let mut work = pin!(work);
+        poll_fn(|context| {
+            let moved = self.run(context);
+            // The statement's answer comes before the connection's end, which may have arrived
+            // with it: a server that ends a connection says why, or that it did the work.
+            match (work.as_mut().poll(context), moved) {
+                (Poll::Pending, Err(ended)) => Poll::Ready(Err(ended)),
+                (answered, _) => answered,
+            }
+        })
+        .await
+    }
 }
 
 /// Whether `error` is the server's word that it ends the connection, as it does when it is shut
@@ -135,12 +155,9 @@ impl Client {
             .build()
             .map_err(|error| DbError::Unavailable(format!("a connection's runtime: {error}")))?;
         match runtime.block_on(opened(config)) {
-            Ok((asking, wire)) => Ok(Self {
+            Ok((asking, driven)) => Ok(Self {
                 asking: Some(asking),
-                driven: Driven {
-                    wire,
-                    notified: VecDeque::new(),
-                },
+                driven,
                 runtime: Some(runtime),
                 wait: config.wait,
                 over: false,
@@ -172,20 +189,7 @@ impl Client {
         let (false, Some(asking), Some(runtime)) = (self.over, &self.asking, &self.runtime) else {
             return Err(SqlError::Closed);
         };
-        let driven = &mut self.driven;
-        let answer = async {
-            let mut work = pin!(work(asking));
-            poll_fn(|context| {
-                let moved = driven.run(context);
-                // The statement's answer comes before the connection's end, which may have arrived
-                // with it: a server that ends a connection says why, or that it did the work.
-                match (work.as_mut().poll(context), moved) {
-                    (Poll::Pending, Err(ended)) => Poll::Ready(Err(ended)),
-                    (answered, _) => answered,
-                }
-            })
-            .await
-        };
+        let answer = self.driven.until(work(asking));
         let answered = match bound {
             Bound::Server => runtime.block_on(answer),
             Bound::Beyond(own) => {
@@ -245,7 +249,7 @@ impl Drop for Client {
 }
 
 /// The connection `config` names, opened within its wait.
-async fn opened(config: &Config) -> Result<(tokio_postgres::Client, Wire), DbError> {
+async fn opened(config: &Config) -> Result<(tokio_postgres::Client, Driven), DbError> {
     let settings = settings(config);
     let tls = match &config.tls {
         Tls::Disabled => None,
@@ -411,12 +415,31 @@ impl std::fmt::Display for Unopened {
     }
 }
 
+/// What the server is asked of each connection: to watch the client as the client watches the
+/// server. What a connection holds, a turn, a row, a scope, is given back when the server ends it,
+/// and a server left to the system's own keepalives learns that a host died two hours later on
+/// Linux; asked this, it learns it within half a minute, whether the host died between two
+/// statements, while one waited, or with an answer not yet acknowledged (iteration 03, X171;
+/// iteration 05, C12).
+fn watched() -> String {
+    format!(
+        "SET tcp_keepalives_idle = {}; SET tcp_keepalives_interval = {}; \
+         SET tcp_keepalives_count = {KEEPALIVE_RETRIES}; SET tcp_user_timeout = {}; \
+         SELECT set_config('client_connection_check_interval', '{}', false) \
+         WHERE current_setting('server_version_num')::int >= {CONNECTION_CHECK_SINCE}",
+        KEEPALIVE_IDLE.as_secs(),
+        KEEPALIVE_INTERVAL.as_secs(),
+        TCP_USER_TIMEOUT.as_millis(),
+        CONNECTION_CHECK.as_millis(),
+    )
+}
+
 /// One address tried, `settings` naming it, within `share`.
 async fn attempt<T>(
     settings: &tokio_postgres::Config,
     tls: T,
     share: Duration,
-) -> Result<(tokio_postgres::Client, Wire), Unopened>
+) -> Result<(tokio_postgres::Client, Driven), Unopened>
 where
     T: MakeTlsConnect<Socket>,
     T::Stream: Send + 'static,
@@ -426,11 +449,17 @@ where
         tls,
         accepted: &accepted,
     };
-    match timeout(share, settings.connect(tls)).await {
-        Ok(Ok((asking, mut connection))) => Ok((
-            asking,
-            Box::new(move |context| connection.poll_message(context)),
-        )),
+    let opened = async {
+        let (asking, mut connection) = settings.connect(tls).await?;
+        let mut driven = Driven {
+            wire: Box::new(move |context| connection.poll_message(context)),
+            notified: VecDeque::new(),
+        };
+        driven.until(asking.batch_execute(&watched())).await?;
+        Ok((asking, driven))
+    };
+    match timeout(share, opened).await {
+        Ok(Ok(opened)) => Ok(opened),
         Ok(Err(error)) => Err(Unopened::Refused(SqlError::Db(error).to_string())),
         Err(_) if accepted.get() => Err(Unopened::Silent),
         Err(_) => Err(Unopened::Unreached),

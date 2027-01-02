@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A database that accepts a connection and then does not answer is told within the connection's
-//! wait, wherever it stops answering: before the startup, in the TLS handshake, at the first
-//! statement after it, or at one this crate sends of its own.
+//! wait, wherever it stops answering: before the startup, in the TLS handshake, at what it is asked
+//! of the connection, the last thing of an opening, or at a statement this crate sends of its own.
 
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -37,6 +37,7 @@ fn a_connection_accepted_and_not_answered_is_told_within_its_wait() {
         (Answers::Nothing, Tls::Disabled),
         (Answers::Nothing, verified()),
         (Answers::TlsAccepted, verified()),
+        (Answers::Startup, Tls::Disabled),
     ] {
         let server = Server::new(&[answers]);
         let config = server.config(tls.clone(), WAIT);
@@ -99,7 +100,7 @@ fn an_address_that_does_not_answer_leaves_the_next_its_share() {
 fn a_statement_of_this_crate_s_own_is_answered_within_the_wait() {
     const SILENT: &str = "the database did not answer in 1s";
 
-    // The readiness question, the first statement on a new connection.
+    // The readiness question, the first statement on an open connection.
     let server = Server::new(&[Answers::Statements(0)]);
     let config = server.config(Tls::Disabled, WAIT);
     let (refused, _) = within(LATE, move || Database::connect(config));
@@ -108,7 +109,7 @@ fn a_statement_of_this_crate_s_own_is_answered_within_the_wait() {
 
     // Each on a second connection, which answers so many statements before the one asked.
     type Ask = fn(&Database) -> Result<(), DbError>;
-    let asks: [(&str, usize, Ask); 5] = [
+    let asks: [(&str, usize, Ask); 6] = [
         ("a unit's BEGIN", 0, |database| database.begin().map(|_| ())),
         ("a request's statement_timeout", 1, |database| {
             permguard_core::statement_bound::within(WAIT, || database.begin()).map(|_| ())
@@ -118,10 +119,13 @@ fn a_statement_of_this_crate_s_own_is_answered_within_the_wait() {
                 .under_scope::<(), ()>("scope", |_| Ok(()))
                 .map(|_| ())
         }),
-        ("a hold's keepalives", 0, |database| {
+        ("a turn's lock_timeout", 1, |database| {
+            database.begin_in_turn(Turn::alone("turns")).map(|_| ())
+        }),
+        ("a hold's lock_timeout", 0, |database| {
             database.hold("scope").map(|_| ())
         }),
-        ("the server's version", 1, |database| {
+        ("a hold's lock", 0, |database| {
             database.try_hold("scope", WAIT).map(|_| ())
         }),
     ];
@@ -140,8 +144,8 @@ fn a_statement_of_this_crate_s_own_is_answered_within_the_wait() {
 /// asks of the connection afterwards.
 #[test]
 fn a_database_that_goes_silent_while_a_scope_is_waited_for_is_told_as_silent() {
-    // The keepalives, the version and the bound of the wait are answered, and the lock is not.
-    let server = Server::new(&[Answers::Statements(1), Answers::Statements(3)]);
+    // The bound of the wait is answered, and the lock is not.
+    let server = Server::new(&[Answers::Statements(1), Answers::Statements(1)]);
     let config = server.config(Tls::Disabled, WAIT);
     let (refused, _) = within(LATE, move || {
         let database = Database::connect(config).expect("the first connection answers");
