@@ -3,7 +3,7 @@
 
 //! What a consumer writes while a backup is taken: a batch is ingested outside the mutation
 //! transaction, so the backup's barrier does not hold it, and its verification tells what came past
-//! the prepare by this one list on every backend (`req-005-plane-isolation.md`, D-056).
+//! the prepare by this one list on every backend (D-056 of iteration 6).
 //!
 //! | Kept of a run                     | Told as      | Why                                              |
 //! | --------------------------------- | ------------ | ------------------------------------------------ |

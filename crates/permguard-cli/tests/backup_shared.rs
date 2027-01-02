@@ -784,8 +784,8 @@ fn sec_042_a_task_session_opened_or_closed_during_a_backup_is_no_difference_on_p
     assert!(said.contains("database/permguard_zone_roots/"), "{said}");
 }
 
-/// What a coordinator keeps of its members at work is told as on a volume (SEC-042;
-/// `req-005-plane-isolation.md`, D-055).
+/// What a coordinator keeps of its members at work is told as on a volume (SEC-042; D-055 of
+/// iteration 6).
 #[test]
 fn sec_042_a_backup_tells_what_members_at_work_wrote_on_postgresql_and_s3() {
     use permguard_host::membership::store::MemberStore;

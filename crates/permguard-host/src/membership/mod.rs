@@ -2207,9 +2207,9 @@ impl Store {
     /// registration names, opened a session.
     ///
     /// While a backup barrier holds it stays, and the member's next session consumes it: a snapshot
-    /// taken under the barrier holds the document the backup bound (`req-005-plane-isolation.md`,
-    /// D-056). One left so asks nothing of the member, whose every session is proved the same, and
-    /// is shown by no read: another verification asked before that session is answered its time.
+    /// taken under the barrier holds the document the backup bound (D-056 of iteration 6).
+    /// One left so asks nothing of the member, whose every session is proved the same, and is shown
+    /// by no read: another verification asked before that session is answered its time.
     pub fn satisfy_verification(
         &self,
         id: &[u8; 16],

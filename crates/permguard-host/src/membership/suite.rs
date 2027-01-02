@@ -694,9 +694,9 @@ fn held_by_the_barrier(membership: &'static [u8; 16]) -> [(&'static str, Doc<'st
 }
 
 /// The verification of a backup reads the same documents the same way on every backend (SEC-042;
-/// `req-005-plane-isolation.md`, D-055): one a Host keeps while its members are at work, changed or new past the prepare, is told as
-/// refreshed when it reads as that document, and is a difference when it does not or is missing. Any
-/// other document, the memberships' entries and their views are differences.
+/// D-055 of iteration 6): one a Host keeps while its members are at work, changed or new past the
+/// prepare, is told as refreshed when it reads as that document, and is a difference when it does
+/// not or is missing. Any other document, the memberships' entries and their views are differences.
 ///
 /// `before` is the store as the backup finds it; `prepared` takes the backup and answers the store
 /// its snapshot holds and how the snapshot verifies.

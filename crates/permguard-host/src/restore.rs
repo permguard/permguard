@@ -974,7 +974,7 @@ fn awaiting_of(value: Value) -> Result<Awaiting, String> {
 /// Plane issues no token toward an Audit or Inventory Plane until it has read the Platform Plane's
 /// document again (`req1-iam-community.md` Changing the Audit Plane), and a restored Control Plane
 /// counts from no sooner than it serves what the one it replaces was told past the snapshot
-/// (`req-005-plane-isolation.md`, D-058).
+/// (D-058 of iteration 6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restored {
     /// The generation of the fence the restore ran under.

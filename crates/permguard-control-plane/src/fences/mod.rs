@@ -184,7 +184,7 @@ impl Round {
     /// Whether `bytes` are the round of the replica `(host_id, plane_id)`, kept under those names, run
     /// since `prepared`, seconds since the epoch: what the verification of a backup prepared then tells
     /// as refreshed, a round being kept at every one the replica runs
-    /// (`req-005-plane-isolation.md`, D-056).
+    /// (D-056 of iteration 6).
     ///
     /// An `expired` barrier excludes a replica once its last round is old enough: a later round only
     /// postpones it, an earlier one brings it nearer, so one from before the prepare is a difference.
@@ -527,7 +527,7 @@ pub struct Fences {
     /// Since when this Control Plane serves from a snapshot, seconds since the epoch; `None` when it was
     /// never restored ([`permguard_host::restore::Restored::serves_since`]). The Control Plane it replaces
     /// went on answering rounds past the snapshot, which it cannot know: an `expired` barrier counts
-    /// from no sooner (`req-005-plane-isolation.md`, D-058).
+    /// from no sooner (D-058 of iteration 6).
     pub restored: Option<u64>,
     /// Whether `operations.dual_control` is in force: a `stopped` barrier then carries the
     /// operator's approval.

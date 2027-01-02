@@ -3,7 +3,7 @@
 
 //! What a producer writes while a backup is taken: a record is made durable, sealed and shipped
 //! outside the mutation transaction, so the backup's barrier does not hold it, and its verification
-//! tells what came past the prepare by this one list (`req-005-plane-isolation.md`, D-056, D-058).
+//! tells what came past the prepare by this one list (D-056 and D-058 of iteration 6).
 //!
 //! | Kept of a stream               | Told as      | Why                                              |
 //! | ------------------------------ | ------------ | ------------------------------------------------ |
