@@ -30,7 +30,7 @@ authority.keys.reported | security | plane/authority | host | - | 8192 | phases
 authority.plan.approved | security | plane/authority | host | - | 8192 | phases
 authority.plan.created | security | plane/authority | host | - | 8192 | phases
 authority.platform.followed | security | plane/authority | host | - | 8192 | phases
-authority.revocation.recorded | security | plane/authority | host | revocation: text 16, after: text 4096, security_epoch: uint, security_number: uint, part: uint, parts: uint | 16384 | phases
+authority.revocation.recorded | security | plane/authority | host | revocation: text 16, after: text 30720, security_epoch: uint, security_number: uint, part: uint, parts: uint | 65536 | phases
 authority.succession.recorded | security | plane/authority | host | succession: text 16, after: text 8192, security_epoch: uint, security_number: uint, part: uint, parts: uint | 16384 | phases
 authority.token.issued | security | plane/authority | host | client_id: text 2048, scope: text 4096, jti: text 64, expires_at: uint | 16384 | once
 authority.token.refused | security | plane/authority | host | client_id: text 2048, reason: text 64 | 4096 | once
