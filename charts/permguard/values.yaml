@@ -470,6 +470,18 @@ dataPlane:
   #     `public.trusted_proxies`: a connection from one of them has its client read from the
   #     forwarding header it writes. Required beside `terminatedUpstream` outside `developmentMode`;
   #     `[127.0.0.1/32, ::1/128]` for a sidecar on the same pod (Iteration 06, D13).
+  #
+  # The listener decides how a caller proves the key its token is bound to. As shipped, TLS alone:
+  # by DPoP, and a token bound to a certificate (`x5t#S256`) is refused. Where applications prove it
+  # by their certificate instead, a private CA's or an SVID alike, the listener asks for one,
+  # `client_auth: credential`, stated for both protocols in `extraConfig`; it then takes no DPoP
+  # token. It does its own TLS, so never beside `terminatedUpstream`, where the server refuses it:
+  #
+  #   extraConfig:
+  #     dataPlane:
+  #       public:
+  #         http: { tls: { client_auth: credential } }
+  #         grpc: { tls: { client_auth: credential } }
   tls:
     secretName: ""
     terminatedUpstream: false

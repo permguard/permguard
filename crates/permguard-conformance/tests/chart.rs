@@ -7458,6 +7458,33 @@ fn a_listener_terminated_upstream_is_published_over_https() {
     }
 }
 
+/// Configure a listener (`req1-iam-community.md`): a Data Plane's listener proves a caller's key by
+/// DPoP as shipped, and by the certificate a token is bound to once `extraConfig` asks for it, as
+/// `values.yaml` shows, with any private CA: what it asks stands beside the certificate and the key
+/// the chart renders for it, for both protocols, and the other listeners ask for none.
+#[test]
+fn a_data_plane_listener_asks_for_a_certificate_where_its_configuration_says_so() {
+    let served =
+        json!({ "cert": "/etc/permguard-tls/tls.crt", "key": "/etc/permguard-tls/tls.key" });
+    let values = "dataPlane:\n  tls: { secretName: public }\n";
+    let asking = format!(
+        "{values}  extraConfig:\n    dataPlane:\n      public:\n        http: {{ tls: {{ client_auth: credential }} }}\n        grpc: {{ tls: {{ client_auth: credential }} }}\n"
+    );
+    for (values, client_auth) in [(values, None), (asking.as_str(), Some("credential"))] {
+        let rendered = render(values);
+        let public = &rendered.config("permguard-data-plane-default")["dataPlane"]["public"];
+        for protocol in ["http", "grpc"] {
+            let mut expected = served.clone();
+            if let Some(client_auth) = client_auth {
+                expected["client_auth"] = json!(client_auth);
+            }
+            assert_eq!(public[protocol]["tls"], expected, "{protocol}");
+        }
+        let control = &rendered.config("permguard-control-plane")["controlPlane"]["public"];
+        assert_eq!(control["http"]["tls"]["client_auth"], Value::Null);
+    }
+}
+
 /// `req1-iam-community.md` Transport, D-WP16.clear-1: every Plane listener serves TLS, under
 /// `developmentMode` too. With `autogenerate` and no Secret, each serves the development credential
 /// the Host writes, `tls/<kind>.pem`, and publishes `https`; with neither, nor a terminator in front
