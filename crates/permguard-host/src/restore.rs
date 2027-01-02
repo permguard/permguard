@@ -1325,14 +1325,15 @@ pub fn awaiting(
 
 /// What a `clone` restore does to the snapshot's spaces: none of them starts on the new Host
 /// (`req1-iam-community.md` Restore and clone), so each leaves the registry and the volume, its
-/// keys, memberships, streams and data with it; the configuration's Planes start in new spaces.
+/// keys, memberships, streams and data with it, and so does what the spaces removed before had
+/// published, which was the other Host's; the configuration's Planes start in new spaces.
 /// The registry is emptied first, then every directory of `spaces/` removed, so a run a crash
 /// interrupted leaves only directories no registry names, which the next run removes. Answers the
 /// spaces the registry held.
 pub fn retire_copied_spaces(volume: &Volume) -> Result<Vec<Space>, String> {
     let registry = VolumeSpaces::new(volume);
     let held = registry.load()?.unwrap_or_default();
-    if !held.is_empty() {
+    if held != Spaces::default() {
         registry.store(&Spaces::default())?;
     }
     let root = volume.root().join(crate::spaces::DIRECTORY);
@@ -2297,6 +2298,12 @@ mod tests {
         let root = scratch("clone-spaces");
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
         let copied = registered(&volume, &[CONTROL, DATA]);
+        // What the Host copied had published before is no number of the new one.
+        let mut floors = crate::spaces::Floors::default();
+        floors.raise("authority.tokens", 5);
+        VolumeSpaces::new(&volume)
+            .store(&copied.clone().above(&floors))
+            .expect("stored");
 
         let retired = retire_copied_spaces(&volume).expect("retired");
         assert_eq!(retired, copied.iter().cloned().collect::<Vec<_>>());

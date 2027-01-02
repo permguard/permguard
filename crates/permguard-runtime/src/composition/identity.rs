@@ -304,12 +304,15 @@ mod tests {
     fn a_removal_of_a_space_left_open_is_finished_by_the_next_start() {
         use permguard_host::operations::mutation::{MutationError, Mutations};
         use permguard_host::spaces::{
-            self, Space, SpaceState, SpaceStore as _, Spaces, VolumeSpaces,
+            self, Floors, Space, SpaceState, SpaceStore as _, Spaces, VolumeSpaces,
         };
 
         /// The state of a space that does not go, as after a crash before it.
         struct Kept;
         impl SpaceState for Kept {
+            fn published(&self, _: &Space) -> Result<Floors, String> {
+                Ok(Floors::default())
+            }
             fn unlay(&self, _: &Space, _: &Spaces) -> Result<(), String> {
                 Ok(())
             }

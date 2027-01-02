@@ -404,6 +404,32 @@ fn copied(from: &Path, to: &Path) {
     }
 }
 
+/// Gives the space `plane_id` of `volume` the first key of its `tokens` ring; answers the epoch.
+#[cfg(all(unix, feature = "crash-points"))]
+fn first_key(volume: &Path, plane_id: &str) -> u64 {
+    use std::time::Duration;
+
+    let ring = permguard_host::keys::ring::Ring::open(
+        &claimed(volume),
+        permguard_host_core::rings::in_space(
+            permguard_host_core::ids::PlaneId::parse(plane_id).expect("a plane id"),
+            permguard_host_core::rings::AUTHORITY_TOKENS,
+        ),
+        permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
+        permguard_host::keys::ring::Policy {
+            publish_ahead: Duration::from_secs(1),
+            rotate_every: Duration::from_secs(10),
+            retain: Duration::from_secs(1000),
+        },
+        std::sync::Arc::new(permguard_host::time::TimeGuard::system(
+            Duration::from_secs(5),
+        )),
+    )
+    .expect("the ring opens");
+    ring.maintain_now().expect("its first key");
+    ring.epoch()
+}
+
 /// A removal v0.4.4 left open with its space named still, and the command that finishes it cut in
 /// its turn, at each of its writes: the same command finishes it. What a start does with what
 /// v0.4.4 left is `removal_left_by_v0_4_4.rs`'s, of the all-in-one.
@@ -423,6 +449,8 @@ fn a_removal_v0_4_4_left_open_is_finished_after_a_second_cut() {
             let root = scratch(&format!("v0-4-4-{}-{hit}", point.replace('.', "-")));
             let volume = root.join("volume");
             copied(&left.join("named"), &volume);
+            // What v0.4.4 had not reached: the journal of a ring, which says what it published.
+            assert_eq!(first_key(&volume, plane_id), 1);
             let cut = remove(
                 &root,
                 &volume,
@@ -444,6 +472,17 @@ fn a_removal_v0_4_4_left_open_is_finished_after_a_second_cut() {
             );
             assert!(named(&volume).is_empty(), "{point} {hit}");
             assert!(!volume.join("spaces").join(plane_id).exists());
+            let registry = permguard_host::spaces::VolumeSpaces::new(&claimed(&volume))
+                .load()
+                .expect("read")
+                .expect("a registry");
+            assert_eq!(
+                registry
+                    .floors()
+                    .of(permguard_host_core::rings::AUTHORITY_TOKENS),
+                1,
+                "{point} {hit}"
+            );
             let engine = permguard_host::operations::mutation::Mutations::open_offline(
                 &claimed(&volume),
                 permguard_host::membership::registry(),

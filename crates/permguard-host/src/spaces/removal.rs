@@ -8,6 +8,10 @@
 //! intent > number > record > layouts no space left uses > registry, the space out > its state > commit
 //! ```
 //!
+//! What the space published is read before all of it, and goes into the record and into the registry
+//! with the write that takes the space out ([`Floors`]): one that does not read stops the removal
+//! before anything changed, or a space added since would publish below it.
+//!
 //! So a space the registry names is whole, but for its layouts, and one it names no more is removed,
 //! whatever is left of it: its private keys first. A removal cut half way is resolved by that rule,
 //! at the next start or by the next removal ([`recover`]).
@@ -30,7 +34,7 @@ use permguard_host_core::ids::{OperationId, PlaneId};
 use permguard_host_core::storage::{Dir, StorageError, crash, format, layout, volume, write};
 
 use super::rules::PlaneRules;
-use super::{DIRECTORY, FILE, Lease, Space, SpaceStore, Spaces};
+use super::{DIRECTORY, FILE, Floors, Lease, Space, SpaceStore, Spaces};
 use crate::audit;
 use crate::operations::mutation::{Domain, Engine, MutationError, Observed};
 
@@ -43,6 +47,8 @@ pub const AUDIT_REMOVED: &str = "host.spaces.removed";
 
 /// What a space keeps outside the registry, on one backend, as its removal takes it away.
 pub trait SpaceState {
+    /// The highest number `space` published under each name ([`Floors`]).
+    fn published(&self, space: &Space) -> Result<Floors, String>;
     /// Takes off the layouts `space` is laid out under that no space of `left` is. Before the
     /// registry is written, so no crash leaves the layout of a Plane the Host runs no more.
     fn unlay(&self, space: &Space, left: &Spaces) -> Result<(), String>;
@@ -82,6 +88,11 @@ impl VolumeState<'_> {
 }
 
 impl SpaceState for VolumeState<'_> {
+    fn published(&self, space: &Space) -> Result<Floors, String> {
+        crate::keys::ring::files::published_in(self.root, space.plane_id())
+            .map_err(|error| format!("reading the keys it signed with: {error}"))
+    }
+
     fn unlay(&self, space: &Space, left: &Spaces) -> Result<(), String> {
         for subsystem in self.planes.layouts_left_by(space, left) {
             layout::retire(self.root, subsystem)
@@ -104,7 +115,7 @@ impl SpaceState for VolumeState<'_> {
 /// a security mutation of the Host's own space, numbered and recorded whole
 /// ([`crate::restore::host::Mutation::SpaceRemoved`]), then the registry is written without the
 /// space and `state` removes what it holds. Answers the space removed; refused when the registry
-/// holds no space `plane_id`, or the Host's own. An earlier removal a crash left open is the
+/// holds no space `plane_id`, or the Host's own, or when what it published does not read. An earlier removal a crash left open is the
 /// caller's to resolve first ([`recover`]).
 pub fn remove(
     engine: &dyn Engine,
@@ -130,6 +141,17 @@ pub fn remove(
     let (space, rest) = held.without(plane_id).ok_or_else(|| {
         MutationError::Refused(format!("the Host's registry holds no space {plane_id}"))
     })?;
+    let published = state.published(&space).map_err(|error| {
+        MutationError::Refused(format!(
+            "what the space {plane_id} published does not read, and a space added after it would \
+             publish below it, so it is not removed: {error}"
+        ))
+    })?;
+    let rest = rest.above(&published);
+    let recorded = (!published.is_empty())
+        .then(|| published.to_json())
+        .transpose()
+        .map_err(MutationError::Refused)?;
     let outcome = crate::operations::mutation::run_checked_on(
         engine,
         Begin {
@@ -158,6 +180,7 @@ pub fn remove(
                     &crate::restore::host::Mutation::SpaceRemoved {
                         plane_id: space.plane_id.to_string(),
                         identifier: space.identifier.to_string(),
+                        published: recorded.clone(),
                     },
                 )
                 .map_err(Failure::Indeterminate)?;
@@ -262,6 +285,10 @@ impl Removals<'_> {
                 let (_, rest) = held
                     .without(plane_id)
                     .ok_or_else(|| format!("the registry holds no space {plane_id}"))?;
+                // What it published first, for what is left of its keys goes below.
+                let published = self.state.published(space)?;
+                self.store.store(&held.clone().above(&published))?;
+                let rest = rest.above(&published);
                 self.state.unlay(space, &rest)?;
                 // Its order, the registry last: stopped here, the space is named and its removal
                 // open still, so no start serves it.
@@ -303,11 +330,14 @@ impl Domain for Removals<'_> {
 /// The space `plane_id` removed again on the volume at `root`, whose `LOCK` the caller holds, in the
 /// order of a removal: the layouts `planes` says none of the spaces left uses, its entry of
 /// `host/spaces.cbor`, its directory. What `restore reconcile` does when it replays a `host spaces
-/// remove` on a volume, and does again after a crash. Answers whether anything of it was there.
+/// remove` on a volume, and does again after a crash. The registry holds what the record says it
+/// `published` from then on, whether the restored Host has the space or not, and what the restored
+/// space did. Answers whether anything of it was there.
 pub fn remove_on_volume(
     root: &Path,
     planes: &PlaneRules,
     plane_id: PlaneId,
+    published: &Floors,
 ) -> Result<bool, String> {
     let state = VolumeState { root, planes };
     let host = Dir::open(root)
@@ -319,8 +349,15 @@ pub fn remove_on_volume(
         .transpose()?
         .unwrap_or_default();
     let named = held.without(plane_id);
-    if let Some((space, rest)) = &named {
-        state.unlay(space, rest)?;
+    let rest = match &named {
+        Some((space, rest)) => {
+            state.unlay(space, rest)?;
+            rest.clone().above(&state.published(space)?)
+        }
+        None => held.clone(),
+    }
+    .above(published);
+    if rest != held {
         write::replace_view(&host, FILE, format::VIEW, &rest.encode()?)
             .map_err(|error| format!("writing host/{FILE}: {error}"))?;
     }

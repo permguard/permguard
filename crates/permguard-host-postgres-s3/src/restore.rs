@@ -26,6 +26,7 @@ use permguard_core::identifier::Uuid;
 use permguard_core::security::SecuritySeq;
 use permguard_host::audit::ship::{Shipped, ShippedStore as _};
 use permguard_host::restore::RestoreStore;
+use permguard_host::spaces::Floors;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::records::Boot;
 use permguard_host_postgres::host_state::SharedShipped;
@@ -87,12 +88,21 @@ impl Fence {
 
     /// The space `plane_id` removed again, its rows and its objects, under this holding: what
     /// `restore reconcile` does when it replays a `host spaces remove`. Answers whether the
-    /// registry held it.
-    pub fn retire_space(&self, connected: &Connected, plane_id: PlaneId) -> Result<bool> {
+    /// registry held it. The registry holds from then on what the record of the removal says the
+    /// space had `published`, and what it had in the restored database.
+    pub fn retire_space(
+        &self,
+        connected: &Connected,
+        plane_id: PlaneId,
+        published: &Floors,
+    ) -> Result<bool> {
+        let mut floors = published_by(connected, plane_id).map_err(anyhow::Error::msg)?;
+        floors.merge(published);
         let held = permguard_host_postgres::host_state::retire_space(
             &self.database,
             &self.lease,
             plane_id,
+            &floors,
         )
         .map_err(anyhow::Error::msg)
         .context("retiring the space's rows")?;
@@ -152,7 +162,10 @@ pub fn remove_space(
 > {
     let store =
         permguard_host_postgres::host_state::SharedSpaces::new(connected.database.clone(), holder);
-    let state = SharedState { store: &store };
+    let state = SharedState {
+        store: &store,
+        connected,
+    };
     permguard_host::spaces::remove(engine, &store, plane_id, initiator, &state)
 }
 
@@ -168,9 +181,23 @@ pub fn removal_recorded(connected: &Connected, plane_id: PlaneId) -> Result<bool
 /// whole database, so none goes with a space.
 struct SharedState<'a> {
     store: &'a permguard_host_postgres::host_state::SharedSpaces,
+    connected: &'a Connected,
+}
+
+/// The highest epoch each ring of the space `plane_id` was published at, by the ring's kind.
+fn published_by(connected: &Connected, plane_id: PlaneId) -> std::result::Result<Floors, String> {
+    permguard_host_postgres::ring::published_in(&connected.database, plane_id)
+        .map_err(|error| format!("reading the keys it signed with: {error}"))
 }
 
 impl permguard_host::spaces::SpaceState for SharedState<'_> {
+    fn published(
+        &self,
+        space: &permguard_host::spaces::Space,
+    ) -> std::result::Result<Floors, String> {
+        published_by(self.connected, space.plane_id())
+    }
+
     fn unlay(
         &self,
         _space: &permguard_host::spaces::Space,

@@ -503,6 +503,9 @@ pub const REGISTRY: &[ActionSchema] = &[
             ("security_number", FactType::Uint),
             ("removed", FactType::Text(36)),
             ("identifier", FactType::Text(2048)),
+            // The highest number it published under each name, a JSON object: absent when it had
+            // published nothing, and in a record of 0.4.4.
+            ("published", FactType::Text(1024)),
         ],
         max_bytes: 8 * 1024,
         phases: true,

@@ -32,7 +32,9 @@ use crate::keys::record::{Entry, MAX_ENTRY_BYTES};
 use crate::keys::registry::Stores;
 use crate::keys::slots::files::FileSlots;
 use crate::operations::mutation::Applying;
+use crate::spaces::{Floors, SpaceStore as _};
 use crate::time::TimeGuard;
+use permguard_host_core::ids::PlaneId;
 use permguard_host_core::keys::KeyProvider;
 use permguard_host_core::storage::volume::Volume;
 use permguard_host_core::storage::write::{
@@ -411,15 +413,46 @@ impl RingStore for FileRing {
     }
 }
 
-/// The stores of `ring` on `volume`: its records and the slots of its private keys.
+/// The stores of `ring` on `volume`: its records and the slots of its private keys, and the epoch a
+/// space removed published a ring of its kind at.
 pub fn stores(volume: &Volume, ring: &str) -> Result<Stores, StorageError> {
     let dir = directory(volume, ring)?;
     dir.subdir(PUBLIC, true)?;
     let private = dir.subdir(PRIVATE, true)?;
+    let above = match permguard_host_core::rings::space_of(ring) {
+        Some(_) => crate::spaces::VolumeSpaces::new(volume)
+            .load()
+            .map_err(StorageError::Corruption)?
+            .unwrap_or_default()
+            .floors()
+            .of(permguard_host_core::rings::kind_of(ring)),
+        None => 0,
+    };
     Ok(Stores {
         ring: Arc::new(FileRing::open(dir, ring)?),
         slots: Arc::new(FileSlots::new(private)),
+        above,
     })
+}
+
+/// The highest epoch each ring of the space `plane_id` was published at, by the ring's kind, as the
+/// journals below `root`, its volume's, say. Reads only.
+pub fn published_in(root: &std::path::Path, plane_id: PlaneId) -> Result<Floors, RingError> {
+    let mut floors = Floors::default();
+    let mut dir = Dir::open(root)?;
+    for name in [crate::spaces::DIRECTORY, &plane_id.to_string(), DIRECTORY] {
+        if !dir.subdirs()?.iter().any(|held| held == name) {
+            return Ok(floors);
+        }
+        dir = dir.subdir(name, false)?;
+    }
+    for set in dir.subdirs()? {
+        let set = dir.subdir(&set, false)?;
+        if let (Some(ring), Some(last)) = (name_in(&set)?, journal_entries(&set)?.last()) {
+            floors.raise(permguard_host_core::rings::kind_of(&ring), last.epoch);
+        }
+    }
+    Ok(floors)
 }
 
 impl Ring {
@@ -433,9 +466,13 @@ impl Ring {
         time: Arc<TimeGuard>,
     ) -> Result<Self, RingError> {
         Self::registered(ring)?;
-        let Stores { ring: store, slots } = stores(volume, ring)?;
+        let Stores {
+            ring: store,
+            slots,
+            above,
+        } = stores(volume, ring)?;
         let provider: Arc<dyn KeyProvider> = Arc::new(FileKeyProvider::over(slots));
-        Self::open_with(store, provider, ring, suite, policy, time)
+        Ok(Self::open_with(store, provider, ring, suite, policy, time)?.above(above))
     }
 }
 

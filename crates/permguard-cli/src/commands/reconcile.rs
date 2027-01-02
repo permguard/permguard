@@ -328,11 +328,12 @@ pub fn reconcile_command(
             rings: rings.clone(),
             remove_space: Arc::new({
                 let root = held.root().to_path_buf();
-                move |plane_id| {
+                move |plane_id, published| {
                     permguard_host::spaces::remove_on_volume(
                         &root,
                         &super::offline_ops::plane_rules(),
                         plane_id,
+                        published,
                     )
                 }
             }),
@@ -457,9 +458,9 @@ fn reconciled_shared(
             rings: rings.clone(),
             remove_space: Arc::new({
                 let (fence, connected) = (fence.clone(), Arc::clone(&host.connected));
-                move |plane_id| {
+                move |plane_id, published| {
                     fence
-                        .retire_space(&connected, plane_id)
+                        .retire_space(&connected, plane_id, published)
                         .map_err(|error| format!("{error:#}"))
                 }
             }),

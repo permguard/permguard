@@ -845,6 +845,14 @@ fn a_volume_is_imported_into_the_tables_a_migration_made_on_postgresql_and_s3() 
         )
         .expect("the registry")
         .spaces;
+        // What a space removed before had published, which the Host goes on above on the backend.
+        let mut floors = permguard_host::spaces::Floors::default();
+        floors.raise("authority.tokens", 5);
+        permguard_host::spaces::SpaceStore::store(
+            &permguard_host::spaces::VolumeSpaces::new(&held),
+            &spaces.clone().above(&floors),
+        )
+        .expect("stored");
         let data = spaces.of(&named[1]).expect("its space").plane_id();
         for space in spaces.iter() {
             permguard_host::spaces::state_dir(&root, space).expect("its data");
@@ -889,6 +897,7 @@ fn a_volume_is_imported_into_the_tables_a_migration_made_on_postgresql_and_s3() 
     let spaces = permguard_host_postgres::host_state::SharedSpaces::read(&schema.database)
         .expect("the registry");
     assert_eq!(spaces.iter().count(), 2, "the registry is the volume's");
+    assert_eq!(spaces.floors().of("authority.tokens"), 5);
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -9,7 +9,7 @@
 //! | ------------------------------------------ | ---------------------------------- | ------------------------------------------- |
 //! | `host authority trust` (`identity.admin`)  | `host.authority.recorded`          | the fingerprint trusted, with its issuer    |
 //! | a key revoked (`keys.admin`)               | `host.keys.revocation.recorded`    | the key revoked in its ring, as recorded    |
-//! | `host spaces remove`, offline              | `host.spaces.removal.recorded`     | the space removed again, registry and data  |
+//! | `host spaces remove`, offline              | `host.spaces.removal.recorded`     | the space removed again, registry and data, and what it had published held |
 //! | a ring rotated, the identity rotated or reset | their numbered outcome records  | never: no trail holds a private half; named unreplayable, the operator rotates again |
 //!
 //! The Host's own space starts ready after a `dr`: only an Authority or a Control Plane waits on
@@ -27,6 +27,7 @@ use crate::audit::trail::{self, TrailStore};
 use crate::authz::held::HeldStore;
 use crate::keys::ring::Ring;
 use crate::operations::mutation::Applying;
+use crate::spaces::Floors;
 use permguard_host_core::ids::PlaneId;
 
 /// An Authority Plane's Host identity an operator confirmed (`host authority trust`), whole.
@@ -58,10 +59,14 @@ pub enum Mutation {
         compromised_at: Option<u64>,
     },
     /// The space `plane_id`, running `identifier`, removed from the Host's registry with its
-    /// files or rows (`permguard host spaces remove`).
+    /// files or rows (`permguard host spaces remove`), and the highest numbers it had `published`,
+    /// as [`Floors::to_json`] writes them: none when it had published nothing, and in a record of
+    /// 0.4.4.
     SpaceRemoved {
         plane_id: String,
         identifier: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        published: Option<String>,
     },
 }
 
@@ -107,9 +112,13 @@ impl Mutation {
             Self::SpaceRemoved {
                 plane_id,
                 identifier,
+                published,
             } => {
                 facts.push(("removed", Fact::Text(plane_id)));
                 facts.push(("identifier", Fact::Text(identifier)));
+                if let Some(published) = published {
+                    facts.push(("published", Fact::Text(published)));
+                }
             }
         }
         (
@@ -220,6 +229,8 @@ fn decode_space_removed(record: &[u8]) -> Result<Mutation, String> {
     struct Facts {
         removed: String,
         identifier: String,
+        #[serde(default)]
+        published: Option<String>,
     }
     let read: Facts = serde_json::from_slice(record)
         .map_err(|error| format!("a space removal's facts: {error}"))?;
@@ -228,9 +239,14 @@ fn decode_space_removed(record: &[u8]) -> Result<Mutation, String> {
         .ok_or_else(|| format!("`{}` is not a space's plane id", read.removed))?;
     permguard_core::identifier::PermguardId::parse(&read.identifier)
         .map_err(|error| format!("a space removal names `{}`: {error}", read.identifier))?;
+    if let Some(published) = &read.published {
+        Floors::from_json(published)
+            .map_err(|error| format!("what a space removed had published: {error}"))?;
+    }
     Ok(Mutation::SpaceRemoved {
         plane_id: plane_id.to_string(),
         identifier: read.identifier,
+        published: read.published,
     })
 }
 
@@ -256,12 +272,16 @@ pub fn register(
     })
 }
 
+/// Removes a space of a restored Host, registry, files and rows, and holds from then on what the
+/// record of its removal says it had published; answers whether the Host held the space.
+pub type RemoveSpace = dyn Fn(PlaneId, &Floors) -> Result<bool, String> + Send + Sync;
+
 /// The restored Host a replay writes: what it holds of the Authority Plane, its rings, and what
-/// removes one of its spaces, registry, files and rows, answering whether it held it.
+/// removes one of its spaces.
 pub struct State {
     pub held: Arc<dyn HeldStore>,
     pub rings: Vec<Arc<Ring>>,
-    pub remove_space: Arc<dyn Fn(PlaneId) -> Result<bool, String> + Send + Sync>,
+    pub remove_space: Arc<RemoveSpace>,
 }
 
 /// Writes `mutation` back into `state`, inside the operation `applying` names. Each write states
@@ -277,10 +297,16 @@ pub fn apply(
         Mutation::SpaceRemoved {
             plane_id,
             identifier,
+            published,
         } => {
             let removed = PlaneId::parse(plane_id)
                 .ok_or_else(|| format!("`{plane_id}` is not a space's plane id"))?;
-            if (state.remove_space)(removed)? {
+            let published = published
+                .as_deref()
+                .map(Floors::from_json)
+                .transpose()?
+                .unwrap_or_default();
+            if (state.remove_space)(removed, &published)? {
                 Ok(None)
             } else {
                 Ok(Some(format!(

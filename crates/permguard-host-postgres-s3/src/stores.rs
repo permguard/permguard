@@ -239,7 +239,15 @@ impl permguard_host::keys::registry::Home for PostgresRings {
         ring: &'static str,
     ) -> Result<permguard_host::keys::registry::Stores, permguard_host::keys::registry::OpenError>
     {
+        let above = match permguard_host_core::rings::space_of(ring) {
+            Some(_) => permguard_host_postgres::host_state::SharedSpaces::read(&self.database)
+                .map_err(|error| permguard_host::keys::registry::OpenError::Layout(error.into()))?
+                .floors()
+                .of(permguard_host_core::rings::kind_of(ring)),
+            None => 0,
+        };
         Ok(permguard_host::keys::registry::Stores {
+            above,
             ring: Arc::new(permguard_host_postgres::ring::PostgresRing::new(
                 self.database.clone(),
                 ring,

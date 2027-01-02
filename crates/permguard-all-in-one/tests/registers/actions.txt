@@ -132,7 +132,7 @@ host.restore.risk_planned | security | host | host | plan_id: text 36, plane_id:
 host.restore.spent | security | host | host | - | 8192 | phases
 host.session.established | security | host | host | role: text 16, epoch: uint, operation: text 16, declared_assurance: text 16, host_id: text 36, plane_id: text 36 | 8192 | once
 host.session.refused | security | host | host | role: text 16, code: text 64, reason: text 512, epoch: uint, operation: text 16 | 8192 | once
-host.spaces.removal.recorded | security | host | host | plane_id: text 36, security_epoch: uint, security_number: uint, removed: text 36, identifier: text 2048 | 8192 | phases
+host.spaces.removal.recorded | security | host | host | plane_id: text 36, security_epoch: uint, security_number: uint, removed: text 36, identifier: text 2048, published: text 1024 | 8192 | phases
 host.spaces.removed | security | host | host | - | 8192 | phases
 host.stream.dropped | security | host | host | task: text 128, stream: text 256, run: text 32, through: uint | 8192 | once
 host.stream.forked | security | host | host | task: text 128, stream: text 256, at_seq: uint | 8192 | once

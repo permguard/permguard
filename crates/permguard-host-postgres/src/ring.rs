@@ -17,9 +17,13 @@
 //! together, on any instance, one row is written and the others learn the ring moved.
 
 use permguard_core::identifier::HostId;
+use permguard_host::keys::record::Entry;
 use permguard_host::keys::ring::RingError;
 use permguard_host::keys::ring::store::{Exported, Records, RingStore};
 use permguard_host::operations::mutation::Applying;
+use permguard_host::spaces::Floors;
+use permguard_host_core::ids::PlaneId;
+use permguard_host_core::rings;
 use permguard_objects::cbor::{self, Value};
 
 use permguard_postgres::database::{Database, DbError, Failure, Unit};
@@ -64,6 +68,22 @@ pub fn held(database: &Database) -> Result<Vec<String>, DbError> {
             .map(|row| row.get(0))
             .collect())
     })
+}
+
+/// The highest epoch each ring of the space `plane_id` in `database` was published at, by the ring's
+/// kind.
+pub fn published_in(database: &Database, plane_id: PlaneId) -> Result<Floors, RingError> {
+    let mut floors = Floors::default();
+    for ring in held(database).map_err(unanswered)? {
+        if rings::space_of(&ring) != Some(plane_id) {
+            continue;
+        }
+        let entries = PostgresRing::new(database.clone(), &ring).entries()?;
+        if let Some(last) = entries.into_iter().next_back() {
+            floors.raise(rings::kind_of(&ring), Entry::decode(last)?.epoch);
+        }
+    }
+    Ok(floors)
 }
 
 impl PostgresRing {

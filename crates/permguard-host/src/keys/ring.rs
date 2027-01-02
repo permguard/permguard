@@ -469,7 +469,12 @@ impl Materialized {
                     ));
                 }
                 self.suite = Some(suite);
-                epoch = epoch.saturating_add(1);
+                // The first key opens the ring above every epoch a removed space published, at any
+                // from 1 up; each later one at the next.
+                epoch = match self.seq {
+                    0 => entry.epoch.max(1),
+                    _ => epoch.saturating_add(1),
+                };
                 self.keys.push(KeyView {
                     kid: entry.kid.clone(),
                     state: State::Prepublished,
@@ -668,6 +673,8 @@ pub struct Ring {
     undone: Arc<AtomicBool>,
     /// How old that reading may be when the ring signs or publishes: [`FRESH_FOR`].
     fresh_for: Duration,
+    /// The epoch the ring's first key is above, 0 for none.
+    above: u64,
 }
 
 /// How long a ring on a store other instances share signs and publishes from what it read before
@@ -814,6 +821,7 @@ impl Ring {
             read_at: Mutex::new(std::time::Instant::now()),
             undone: Arc::new(AtomicBool::new(false)),
             fresh_for: FRESH_FOR,
+            above: 0,
         };
         Ok(opened)
     }
@@ -821,6 +829,13 @@ impl Ring {
     /// Asks `hold` before every background maintenance pass (BUG-0207): the Host's backup barrier.
     pub fn set_hold(&self, hold: Arc<dyn MaintenanceHold>) {
         *self.hold.write().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+    }
+
+    /// Opens the ring's first epoch above `highest`, what a space the Host removed published a ring
+    /// of this kind at; a ring that has a key goes on from its own.
+    pub(crate) fn above(mut self, highest: u64) -> Self {
+        self.above = highest;
+        self
     }
 
     /// Signs the ring's bindings with `binder`.
@@ -1112,11 +1127,15 @@ impl Ring {
 
     fn entry(&self, kind: Kind, kid: &str, epoch_step: u64, at: u64) -> Entry {
         let state = self.read();
+        let epoch = match state.seq {
+            0 => self.above,
+            _ => state.epoch,
+        };
         Entry {
             seq: state.seq.saturating_add(1),
             kind,
             kid: kid.to_owned(),
-            epoch: state.epoch.saturating_add(epoch_step),
+            epoch: epoch.saturating_add(epoch_step),
             at,
             operation_id: None,
             reason: None,

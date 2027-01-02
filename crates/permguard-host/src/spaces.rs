@@ -21,16 +21,19 @@
 //! space, and two spaces of one Host never hold the same identifier.
 //!
 //! ```text
-//! <volume>/host/spaces.cbor     plane_id → kind and identifier
+//! <volume>/host/spaces.cbor     plane_id → kind and identifier, and what the spaces removed had
+//!                               published, which a space added since publishes above
 //! <volume>/spaces/<plane_id>/   everything of that space, named by its plane id alone
 //! ```
 
 use std::fmt;
 
+mod floors;
 mod removal;
 pub mod rules;
 pub mod tenants;
 
+pub use floors::Floors;
 pub use removal::{
     AUDIT_REMOVED, DOMAIN, REMOVE, SpaceState, VolumeState, recover, remove, remove_on_volume,
 };
@@ -112,16 +115,30 @@ fn runs_in_a_space(identifier: &PermguardId) -> bool {
         )
 }
 
-/// The space registry: every space of the Host, by plane id.
+/// The space registry: every space of the Host, by plane id, and what those it removed had
+/// published.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Spaces {
     spaces: Vec<Space>,
+    floors: Floors,
 }
 
 impl Spaces {
     /// Every space, in plane id order.
     pub fn iter(&self) -> impl Iterator<Item = &Space> {
         self.spaces.iter()
+    }
+
+    /// The highest number published under each name by the spaces the Host removed.
+    pub fn floors(&self) -> &Floors {
+        &self.floors
+    }
+
+    /// This registry, which holds `floors` too: of each name the greater number.
+    #[must_use]
+    pub fn above(mut self, floors: &Floors) -> Self {
+        self.floors.merge(floors);
+        self
     }
 
     /// Whether the registry holds no space.
@@ -195,7 +212,10 @@ impl Spaces {
         }
         spaces.sort_by_key(Space::plane_id);
         Ok(Reconciled {
-            spaces: Self { spaces },
+            spaces: Self {
+                spaces,
+                floors: self.floors.clone(),
+            },
             added,
         })
     }
@@ -217,11 +237,14 @@ impl Spaces {
             })
             .collect();
         let version = uint(VERSION).map_err(|error| error.to_string())?;
-        encode(vec![
+        let mut registry = vec![
             (Value::Int(1), version),
             (Value::Int(2), Value::Array(spaces)),
-        ])
-        .map_err(|error| error.to_string())
+        ];
+        if !self.floors.is_empty() {
+            registry.push((Value::Int(3), self.floors.encode()?));
+        }
+        encode(registry).map_err(|error| error.to_string())
     }
 
     /// Reads a registry `encode` wrote, refusing any other form: another version, a label it does
@@ -253,8 +276,14 @@ impl Spaces {
                 .ok_or_else(|| format!("the space {plane_id} names `{text}`, no Plane"))?;
             spaces.push(space);
         }
+        let floors = map
+            .optional_array(3)
+            .map_err(corrupt)?
+            .map(Floors::decode)
+            .transpose()?
+            .unwrap_or_default();
         map.finish().map_err(corrupt)?;
-        Self::from_spaces(spaces)
+        Ok(Self::from_spaces(spaces)?.above(&floors))
     }
 
     /// This registry without the space `plane_id`, and that space; `None` when it holds none.
@@ -266,11 +295,12 @@ impl Spaces {
             .filter(|held| held.plane_id != plane_id)
             .cloned()
             .collect();
-        Some((space, Self { spaces }))
+        let floors = self.floors.clone();
+        Some((space, Self { spaces, floors }))
     }
 
-    /// The registry of `spaces`, as a store that keeps them one by one reads them back: refused
-    /// when it holds a plane id or an identifier twice.
+    /// The registry of `spaces`, as a store that keeps them one by one reads them back, with no
+    /// number published by a space removed: refused when it holds a plane id or an identifier twice.
     pub fn from_spaces(mut spaces: Vec<Space>) -> Result<Self, String> {
         for (at, space) in spaces.iter().enumerate() {
             if spaces[..at]
@@ -284,7 +314,10 @@ impl Spaces {
             }
         }
         spaces.sort_by_key(Space::plane_id);
-        Ok(Self { spaces })
+        Ok(Self {
+            spaces,
+            floors: Floors::default(),
+        })
     }
 }
 

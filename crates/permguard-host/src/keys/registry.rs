@@ -52,6 +52,9 @@ impl std::error::Error for OpenError {}
 pub struct Stores {
     pub ring: Arc<dyn RingStore>,
     pub slots: Arc<dyn SlotStore>,
+    /// The highest epoch a space the Host removed published a ring of this kind at, 0 for none: the
+    /// first key of this one is above it ([`crate::spaces::Floors`]).
+    pub above: u64,
 }
 
 /// Where a Host's rings are kept: what an [`Opener`] asks for the stores of each. A composition
@@ -90,7 +93,11 @@ impl Opener<'_> {
         suite: Suite,
         policy: Policy,
     ) -> Result<Arc<Ring>, OpenError> {
-        let Stores { ring: store, slots } = self.home.stores(ring)?;
+        let Stores {
+            ring: store,
+            slots,
+            above,
+        } = self.home.stores(ring)?;
         let stored = super::ring::stored_public(Arc::clone(&store));
         let custodied = self
             .custodian
@@ -104,7 +111,8 @@ impl Opener<'_> {
             policy,
             Arc::clone(&self.time),
         )
-        .map_err(OpenError::Ring)?;
+        .map_err(OpenError::Ring)?
+        .above(above);
         if let Some(binder) = &self.binder {
             opened = opened.with_binder(Arc::clone(binder));
         }

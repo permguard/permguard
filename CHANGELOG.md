@@ -394,6 +394,12 @@ is cut.
 - **On `postgresql-s3`, the objects of a space removed go once its removal is committed.**
   Before, they went first, and a crash between the two left a space whose rows named objects that were gone.
   A removal stopped before its objects went is finished by the same command, which answers the `plane_id` and how many `objects` it removed; so does the removal itself.
+- **A space added after a removal publishes its key sets above those of the space removed.**
+  Every Host keeps the epoch of each key set of its Authority Plane, by the Host that publishes it, and refuses a lower one as a rollback and the same one with other keys.
+  A new Authority Plane on a Host that had removed one began again at 1, so every Host that knew the first refused the keys of the second, and with them every token it signed.
+  The Host now keeps, with the registry of its spaces, the highest epoch each kind of key set reached, and a space added since starts above it.
+  They are in `host/spaces.cbor` on a volume, in the table `permguard_floors` on `postgresql-s3`, and in the record of the removal as `published`, which `restore reconcile` replays.
+  A space whose key sets do not read is not removed, for what comes after it could not be numbered: restore the volume or the database first.
 - **Every key of a revoked Host is denied, however many it registered.**
   A Host registers a new key at each renewal of a credential, and its keys were reported to the Authority Plane in one request.
   Past 1024 of them, or past the `limits.body_bytes` of the Authority Plane, the request was refused at every pass and none of the keys was denied: `the keys of a revoked Host are not reported yet`.

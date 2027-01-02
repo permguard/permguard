@@ -1119,6 +1119,7 @@ fn an_outcome_carries_its_number(
                         &host::Mutation::SpaceRemoved {
                             plane_id: PlaneId::from_bytes([7; 16]).to_string(),
                             identifier: "a space".to_owned(),
+                            published: None,
                         },
                     )
                     .map_err(Failure::Refused)?;

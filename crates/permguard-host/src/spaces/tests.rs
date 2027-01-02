@@ -215,7 +215,47 @@ fn the_registry_reads_back_only_the_form_it_writes() {
         ]))
         .expect("encoded")
     };
+    // A registry of 0.4.4 is one of no number published, and is written as 0.4.4 wrote it.
+    let of_v0_4_4 = registry(1, vec![entry(1, "control-plane", CONTROL)]);
+    let read = Spaces::decode(&of_v0_4_4).expect("read");
+    assert!(read.floors().is_empty());
+    assert_eq!(read.encode().expect("encoded"), of_v0_4_4);
+
+    let mut floors = Floors::default();
+    floors.raise("authority.tokens", 5);
+    floors.raise("authority.trust", 1);
+    let above = spaces.clone().above(&floors);
+    let bytes = above.encode().expect("encoded");
+    assert_eq!(Spaces::decode(&bytes).expect("decoded"), above);
+    let numbered = |numbers: &[(&str, i64)]| {
+        let numbers = numbers
+            .iter()
+            .map(|(name, highest)| {
+                Value::Map(vec![
+                    (Value::Int(1), Value::Text((*name).to_owned())),
+                    (Value::Int(2), Value::Int(*highest)),
+                ])
+            })
+            .collect();
+        permguard_objects::cbor::encode(&Value::Map(vec![
+            (Value::Int(1), Value::Int(1)),
+            (Value::Int(2), Value::Array(Vec::new())),
+            (Value::Int(3), Value::Array(numbers)),
+        ]))
+        .expect("encoded")
+    };
     for (bytes, why) in [
+        (numbered(&[]), "an empty list"),
+        (numbered(&[("authority.tokens", 0)]), "which no space does"),
+        (numbered(&[("", 1)]), "which no space does"),
+        (
+            numbered(&[("authority.trust", 1), ("authority.tokens", 5)]),
+            "out of its order",
+        ),
+        (
+            numbered(&[("authority.tokens", 5), ("authority.tokens", 5)]),
+            "out of its order",
+        ),
         (
             registry(1, vec![entry(1, "data-plane", CONTROL)]),
             "is recorded as",
@@ -254,4 +294,201 @@ fn a_space_names_its_directory_by_its_plane_id_alone() {
         space.directory(),
         "spaces/01010101-0101-0101-0101-010101010101"
     );
+}
+
+const AUTHORITY: &str = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
+
+/// The epoch the `set` ring of `space` is at on `volume` once it was maintained at each of `times`,
+/// opened again for each: its first key at the first, a successor every ten seconds.
+fn published(
+    volume: &Volume,
+    space: PlaneId,
+    set: &str,
+    times: impl IntoIterator<Item = u64>,
+) -> u64 {
+    let mut epoch = 0;
+    for at in times {
+        let ring = crate::keys::ring::Ring::open(
+            volume,
+            permguard_host_core::rings::in_space(space, set),
+            permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
+            crate::keys::ring::Policy {
+                publish_ahead: std::time::Duration::from_secs(1),
+                rotate_every: std::time::Duration::from_secs(10),
+                retain: std::time::Duration::from_secs(1_000_000),
+            },
+            std::sync::Arc::new(crate::time::TimeGuard::fixed(at)),
+        )
+        .expect("the ring opens");
+        ring.maintain_now().expect("maintained");
+        epoch = ring.epoch();
+    }
+    epoch
+}
+
+/// Removes the space `plane_id` of `volume`, as `permguard host spaces remove` does.
+fn removed(volume: &Volume, plane_id: PlaneId) {
+    let engine = crate::operations::mutation::Mutations::open_offline(
+        volume,
+        crate::audit::REGISTRY,
+        "test",
+    )
+    .expect("a journal");
+    let state = VolumeState {
+        root: volume.root(),
+        planes: &rules::PlaneRules::default(),
+    };
+    remove(
+        &engine,
+        &VolumeSpaces::new(volume),
+        plane_id,
+        "test",
+        &state,
+    )
+    .expect("removed");
+}
+
+/// The registry keeps of each name the greater number: another removal never lowers one, and a start
+/// that adds a space carries them.
+#[test]
+fn the_highest_number_published_under_a_name_is_kept() {
+    let mut first = Floors::default();
+    first.raise("authority.tokens", 5);
+    first.raise("authority.trust", 0);
+    assert_eq!(first.iter().collect::<Vec<_>>(), [("authority.tokens", 5)]);
+    let mut second = Floors::default();
+    second.raise("authority.tokens", 3);
+    second.raise("identity-sources", 9);
+
+    let held = Spaces::default().above(&first).above(&second);
+    let kept = held
+        .reconcile(&[id(CONTROL)], Lease::Held, minted())
+        .expect("added")
+        .spaces;
+    assert_eq!(
+        kept.floors().iter().collect::<Vec<_>>(),
+        [("authority.tokens", 5), ("identity-sources", 9)]
+    );
+    let text = kept.floors().to_json().expect("written");
+    assert_eq!(text, r#"{"authority.tokens":5,"identity-sources":9}"#);
+    assert_eq!(&Floors::from_json(&text).expect("read"), kept.floors());
+    for refused in [
+        r#"{"authority.tokens":0}"#,
+        r#"{"":1}"#,
+        "[]",
+        r#"{"a":-1}"#,
+    ] {
+        Floors::from_json(refused).expect_err(refused);
+    }
+}
+
+/// A space whose keys do not read is not removed: a space added after it would publish below what it
+/// published, whatever that was. Nothing is changed, and the next mutation is taken.
+#[test]
+fn a_space_whose_keys_do_not_read_is_not_removed() {
+    let (root, volume) = volume("unread");
+    let store = VolumeSpaces::new(&volume);
+    let space = open(&store, &[id(AUTHORITY)], 1_797_096_425_000)
+        .expect("opened")
+        .added[0]
+        .clone();
+    published(
+        &volume,
+        space.plane_id(),
+        permguard_host_core::rings::AUTHORITY_TOKENS,
+        [100],
+    );
+    let journal = root
+        .join(space.directory())
+        .join("keys/tokens/journal.cborseq");
+    let whole = std::fs::read(&journal).expect("read");
+    let mut damaged = whole.clone();
+    damaged[whole.len() / 2] ^= 0xff;
+    std::fs::write(&journal, damaged).expect("written");
+
+    let engine = crate::operations::mutation::Mutations::open_offline(
+        &volume,
+        crate::audit::REGISTRY,
+        "test",
+    )
+    .expect("a journal");
+    let state = VolumeState {
+        root: volume.root(),
+        planes: &rules::PlaneRules::default(),
+    };
+    let refused = remove(&engine, &store, space.plane_id(), "test", &state);
+    assert!(
+        matches!(
+            &refused,
+            Err(crate::operations::mutation::MutationError::Refused(why))
+                if why.contains("does not read")
+        ),
+        "{refused:?}"
+    );
+    assert!(journal.exists());
+    assert_eq!(
+        store
+            .load()
+            .expect("read")
+            .expect("held")
+            .get(space.plane_id()),
+        Some(&space)
+    );
+    assert!(engine.open_intents().is_empty());
+
+    std::fs::write(&journal, whole).expect("repaired");
+    remove(&engine, &store, space.plane_id(), "test", &state).expect("removed");
+    drop((engine, volume));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// D-039: what every Host holds of a key set names the Host and no space, so a space added after
+/// one was removed publishes above the highest epoch that one published, or every Host would refuse
+/// its sets: in each of the two rings of an Authority Plane, after two removals in a row, and when
+/// the space between them published nothing.
+#[test]
+fn a_space_added_after_a_removal_publishes_above_the_one_removed() {
+    use permguard_host_core::rings::{AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST};
+
+    let (root, volume) = volume("above");
+    let store = VolumeSpaces::new(&volume);
+    let added = || {
+        let opened = open(&store, &[id(AUTHORITY)], 1_797_096_425_000).expect("opened");
+        opened.spaces.of(&id(AUTHORITY)).expect("held").plane_id()
+    };
+
+    let first = added();
+    let rotated: Vec<u64> = (0..5).map(|turn| 100 + turn * 11).collect();
+    let tokens = published(&volume, first, AUTHORITY_TOKENS, rotated);
+    assert_eq!(tokens, 3, "rotated twice");
+    let trust = published(&volume, first, AUTHORITY_TRUST, [100]);
+    removed(&volume, first);
+
+    let second = added();
+    assert_eq!(
+        published(&volume, second, AUTHORITY_TOKENS, [300]),
+        tokens + 1
+    );
+    assert_eq!(
+        published(&volume, second, AUTHORITY_TRUST, [300]),
+        trust + 1
+    );
+    assert_eq!(
+        published(&volume, second, AUTHORITY_TOKENS, [300, 311]),
+        tokens + 2,
+        "counted on from its own first key"
+    );
+    assert_eq!(published(&volume, second, CONTROL_ATTEST, [300]), 1);
+    removed(&volume, second);
+
+    let silent = added();
+    removed(&volume, silent);
+    let last = added();
+    assert_eq!(
+        published(&volume, last, AUTHORITY_TOKENS, [400]),
+        tokens + 3
+    );
+    assert_eq!(published(&volume, last, AUTHORITY_TRUST, [400]), trust + 2);
+    drop(volume);
+    let _ = std::fs::remove_dir_all(root);
 }

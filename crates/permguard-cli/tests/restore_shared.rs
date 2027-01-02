@@ -438,6 +438,24 @@ impl Snapshot {
             .expect("read")
     }
 
+    /// The epoch the `tokens` key set of the Authority Plane's space `plane_id` is published at.
+    fn epoch_of_tokens(&self, plane_id: PlaneId) -> u64 {
+        use permguard_host::keys::ring::store::RingStore as _;
+
+        let ring = permguard_host_core::rings::in_space(
+            plane_id,
+            permguard_host_core::rings::AUTHORITY_TOKENS,
+        );
+        let ring = permguard_host_postgres::ring::PostgresRing::new(
+            self.schema.database.as_ref().clone(),
+            ring,
+        );
+        let last = ring.entries().expect("read").pop().expect("a key");
+        permguard_host::keys::record::Entry::decode(last)
+            .expect("an entry")
+            .epoch
+    }
+
     /// Whether the bucket holds the object `key`.
     fn holds(&self, key: &str) -> bool {
         self.bucket
@@ -985,6 +1003,26 @@ fn sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3() {
     for column in KEYS_OF_A_SPACE {
         assert!(held.iter().any(|named| named == column), "{held:?}");
     }
+    let floors = || {
+        snapshot
+            .schema
+            .database
+            .write(|unit| {
+                unit.query_one("SELECT count(*) FROM permguard_floors", &[])
+                    .map(|row| row.get::<_, i64>(0))
+            })
+            .expect("counted")
+    };
+    snapshot
+        .schema
+        .database
+        .write(|unit| {
+            unit.execute(
+                "INSERT INTO permguard_floors VALUES ('authority.tokens', 5)",
+                &[],
+            )
+        })
+        .expect("held of a space removed before");
     snapshot.number(control, 1);
     let copied = format!("{control}/tenants/platform/zones/z/objects/ab");
     snapshot
@@ -1056,6 +1094,7 @@ fn sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3() {
         "the backend holds the new identity"
     );
     assert!(snapshot.registry().is_empty(), "the registry is emptied");
+    assert_eq!(floors(), 0, "what the other Host published is its own");
     for table in [
         "permguard_spaces",
         "permguard_security_seq",
@@ -1490,6 +1529,31 @@ fn a_space_removed_leaves_no_key_behind_on_postgresql_and_s3() {
     );
     assert_eq!(snapshot.naming(control), kept);
     assert_eq!(rings(), of_the_host);
+}
+
+/// D-039 on `postgresql-s3`: a space added after one was removed publishes its key sets above those
+/// of the one removed, or every Host would refuse them, after one removal and after two.
+#[test]
+fn a_space_added_after_a_removal_publishes_above_the_one_removed_on_postgresql_and_s3() {
+    let test = "a_space_added_after_a_removal_publishes_above_the_one_removed_on_postgresql_and_s3";
+    let Some(snapshot) = Snapshot::new(test) else {
+        return;
+    };
+    for epoch in 1..=3 {
+        let spaces = snapshot.start(&[AUTHORITY, CONTROL]);
+        let authority = plane(&spaces, AUTHORITY);
+        assert_eq!(snapshot.epoch_of_tokens(authority), epoch);
+        let space = authority.to_string();
+        json(&snapshot.run(&[
+            "host",
+            "spaces",
+            "remove",
+            "--space",
+            &space,
+            "--confirm",
+            AUTHORITY,
+        ]));
+    }
 }
 
 /// WP-10: the objects of a space removed go once its removal is committed, so a removal stopped

@@ -122,7 +122,7 @@ fn sec_011_sec_027_a_key_revoked_and_a_fingerprint_trusted_after_the_snapshot_re
     let state = State {
         held: Arc::new(FileHeld::open(&volume).expect("the held store")),
         rings: vec![Arc::clone(&ring)],
-        remove_space: Arc::new(|_| Ok(false)),
+        remove_space: Arc::new(|_, _| Ok(false)),
     };
     let engine =
         Mutations::open_offline(&volume, crate::audit::REGISTRY, "test").expect("a journal");
@@ -203,10 +203,11 @@ fn sec_011_sec_027_a_key_revoked_and_a_fingerprint_trusted_after_the_snapshot_re
             plane_id: "0198f2aa-0000-7000-8000-000000000002".to_owned(),
             identifier: "permguard://cluster.local/global/local-region/platform/data-plane/test"
                 .to_owned(),
+            published: Some(r#"{"authority.tokens":7}"#.to_owned()),
         },
     ];
     let state = State {
-        remove_space: Arc::new(|_| panic!("a space removed")),
+        remove_space: Arc::new(|_, _| panic!("a space removed")),
         ..state
     };
     let mut taken = Vec::new();
@@ -294,6 +295,7 @@ fn sec_027_a_space_removed_after_the_snapshot_is_removed_again_by_the_replay() {
     let mutation = Mutation::SpaceRemoved {
         plane_id: removed.plane_id().to_string(),
         identifier: removed.identifier().to_string(),
+        published: Some(r#"{"authority.tokens":7}"#.to_owned()),
     };
     let decoded = registry
         .decode(super::SPACE_REMOVED, 1, &replayed(&mutation))
@@ -307,6 +309,11 @@ fn sec_027_a_space_removed_after_the_snapshot_is_removed_again_by_the_replay() {
         ),
         format!(
             r#"{{"removed":"not-a-uuid","identifier":"{}"}}"#,
+            removed.identifier()
+        ),
+        format!(
+            r#"{{"removed":"{}","identifier":"{}","published":"{{\\"authority.tokens\\":0}}"}}"#,
+            removed.plane_id(),
             removed.identifier()
         ),
     ] {
@@ -324,11 +331,12 @@ fn sec_027_a_space_removed_after_the_snapshot_is_removed_again_by_the_replay() {
         rings: Vec::new(),
         remove_space: Arc::new({
             let root = root.clone();
-            move |plane_id| {
+            move |plane_id, published| {
                 crate::spaces::remove_on_volume(
                     &root,
                     &crate::spaces::rules::PlaneRules::default(),
                     plane_id,
+                    published,
                 )
             }
         }),
@@ -368,5 +376,7 @@ fn sec_027_a_space_removed_after_the_snapshot_is_removed_again_by_the_replay() {
         assert!(spaces.get(removed.plane_id()).is_none(), "round {round}");
         assert!(spaces.get(kept.plane_id()).is_some(), "round {round}");
         assert!(!data.exists(), "round {round}: its directory is gone");
+        // What it had published is held, whether the restored Host had the space or not.
+        assert_eq!(spaces.floors().of("authority.tokens"), 7, "round {round}");
     }
 }

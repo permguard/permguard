@@ -7,7 +7,7 @@
 //!
 //! | On a volume           | Here                                                              |
 //! | --------------------- | ----------------------------------------------------------------- |
-//! | `host/spaces.cbor`    | [`SharedSpaces`]: `permguard_spaces`, a row a space                |
+//! | `host/spaces.cbor`    | [`SharedSpaces`]: `permguard_spaces`, a row a space, and `permguard_floors`, the highest number a space removed had published under each name |
 //! | `host/platform.cbor`  | [`SharedPlatform`]: `permguard_platform`, the document, one row   |
 //! | `host/RESTORE`        | [`SharedRestore`]: `permguard_restore`, the marker, one row       |
 //! | `host/RESTORE-SPENT`  | [`SharedRestore`]: `permguard_restore_spent`, a `clone` run's spent receipt, one row |
@@ -32,7 +32,7 @@ use permguard_core::identifier::{PermguardId, Tenant};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::security::SecuritySeq;
 use permguard_host::restore::{Marker, RestoreStore, Spent};
-use permguard_host::spaces::{Lease as Held, Space, SpaceStore, Spaces};
+use permguard_host::spaces::{Floors, Lease as Held, Space, SpaceStore, Spaces};
 use permguard_host_core::ids::PlaneId;
 
 use permguard_postgres::database::{ATTEMPTS, Database, DbError, Failure, pause};
@@ -118,7 +118,7 @@ impl SharedSpaces {
                     .ok_or_else(|| format!("the space {plane_id} names `{text}`, no Plane"))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        Spaces::from_spaces(spaces)
+        Ok(Spaces::from_spaces(spaces)?.above(&floors(database)?))
     }
 }
 
@@ -131,14 +131,14 @@ impl SharedSpaces {
     pub fn retire(&self, plane_id: PlaneId) -> Result<(), String> {
         let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         let held = held.as_ref().ok_or(NOT_HELD)?;
-        retire_space(&self.database, held, plane_id).map(drop)
+        retire_space(&self.database, held, plane_id, &Floors::default()).map(drop)
     }
 }
 
 impl SpaceStore for SharedSpaces {
     fn load(&self) -> Result<Option<Spaces>, String> {
         let spaces = Self::read(&self.database)?;
-        Ok((!spaces.is_empty()).then_some(spaces))
+        Ok((spaces != Spaces::default()).then_some(spaces))
     }
 
     fn store(&self, spaces: &Spaces) -> Result<(), String> {
@@ -158,7 +158,7 @@ impl SpaceStore for SharedSpaces {
                     ],
                 )?;
             }
-            Ok(())
+            raise(unit, spaces.floors())
         })
     }
 
@@ -539,18 +539,26 @@ pub fn layout_findings(database: &Database) -> Result<Vec<String>, String> {
 /// `spaces/`: in one transaction under the restore's holding `held`, every row of every table keyed
 /// by a space but the Host's own, whoever keeps it, the registry's with them, and every key and
 /// record of their rings. The rows that reference others go first. The bucket's objects of those spaces, which no row names any longer,
-/// are the caller's to remove.
+/// are the caller's to remove. What the spaces removed before had published goes too: it was the
+/// other Host's.
 pub fn retire_spaces(database: &Database, held: &Lease) -> Result<(), String> {
     under(database, held, |unit| {
         delete_keyed(unit, "plane_id <> $1", PlaneId::HOST)?;
-        delete_rings(unit, |space| space != PlaneId::HOST)
+        delete_rings(unit, |space| space != PlaneId::HOST)?;
+        unit.execute("DELETE FROM permguard_floors", &[]).map(drop)
     })
 }
 
 /// Deletes every row of the space `plane_id`, the keys and the records of its rings and its registry
-/// row with them, in one transaction under `held`: what removing a space deletes of the database, and what `restore reconcile` does
-/// again when it replays a removal. Answers whether the registry held the space.
-pub fn retire_space(database: &Database, held: &Lease, plane_id: PlaneId) -> Result<bool, String> {
+/// row with them, in one transaction under `held`: what removing a space deletes of the database, and
+/// what `restore reconcile` does again when it replays a removal. The registry holds what the space
+/// had `published` from then on. Answers whether it held the space.
+pub fn retire_space(
+    database: &Database,
+    held: &Lease,
+    plane_id: PlaneId,
+    published: &Floors,
+) -> Result<bool, String> {
     let found = std::cell::Cell::new(false);
     under(database, held, |unit| {
         found.set(
@@ -561,9 +569,41 @@ pub fn retire_space(database: &Database, held: &Lease, plane_id: PlaneId) -> Res
             .is_some(),
         );
         delete_keyed(unit, "plane_id = $1", plane_id)?;
-        delete_rings(unit, |space| space == plane_id)
+        delete_rings(unit, |space| space == plane_id)?;
+        raise(unit, published)
     })?;
     Ok(found.get())
+}
+
+/// The highest number each space the Host removed had published under each name.
+fn floors(database: &Database) -> Result<Floors, String> {
+    let rows = database
+        .write(|unit| unit.query("SELECT name, highest FROM permguard_floors", &[]))
+        .map_err(said)?;
+    let mut floors = Floors::default();
+    for row in &rows {
+        floors.read(
+            row.get(0),
+            u64::try_from(row.get::<_, i64>(1)).unwrap_or_default(),
+        )?;
+    }
+    Ok(floors)
+}
+
+/// Keeps `floors`, the greater number of each name.
+fn raise(
+    unit: &permguard_postgres::Unit,
+    floors: &Floors,
+) -> Result<(), permguard_postgres::SqlError> {
+    for (name, highest) in floors.iter() {
+        unit.execute(
+            "INSERT INTO permguard_floors (name, highest) VALUES ($1, $2)
+             ON CONFLICT (name) DO UPDATE
+             SET highest = GREATEST(permguard_floors.highest, EXCLUDED.highest)",
+            &[&name, &i64::try_from(highest).unwrap_or(i64::MAX)],
+        )?;
+    }
+    Ok(())
 }
 
 /// Whether the Host recorded that it removed the space `plane_id`: the operation that did, committed
@@ -703,6 +743,7 @@ pub fn import(
                     ],
                 )?;
             }
+            raise(unit, spaces.floors())?;
             if let Some(document) = &document {
                 unit.execute(
                     "INSERT INTO permguard_platform (document) VALUES ($1)",

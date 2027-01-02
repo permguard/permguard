@@ -213,6 +213,10 @@ CREATE TABLE permguard_spaces (
     kind text NOT NULL,
     identifier text NOT NULL UNIQUE
 );
+CREATE TABLE permguard_floors (
+    name text PRIMARY KEY,
+    highest bigint NOT NULL CHECK (highest > 0)
+);
 CREATE TABLE permguard_platform (
     only_one boolean PRIMARY KEY DEFAULT true CHECK (only_one),
     document bytea NOT NULL

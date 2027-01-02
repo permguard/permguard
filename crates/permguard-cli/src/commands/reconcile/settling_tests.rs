@@ -374,7 +374,7 @@ fn on_a_volume_of(plane: &str, tag: &str, scenario: impl FnOnce(Fixture<'_>)) {
                 permguard_host::authz::held::files::FileHeld::open(&held).expect("what it holds"),
             ),
             rings: vec![Arc::clone(&ring)],
-            remove_space: Arc::new(|_| panic!("a space removed")),
+            remove_space: Arc::new(|_, _| panic!("a space removed")),
         })),
     };
     let at = |time: u64| {
