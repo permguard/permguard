@@ -984,7 +984,9 @@ fn said<T>(answer: Result<T, impl std::fmt::Display>) -> Result<(), String> {
 }
 
 /// The tables of Permguard's that `waiting`, a token stopped at its last statement by `held`, has
-/// read or written: each keeps its lock to the end of the transaction that read it.
+/// read or written: each keeps its lock to the end of the transaction that read it. A session also
+/// keeps what a `SERIALIZABLE` transaction of it read before, for as long as another overlaps it:
+/// a token's reads nothing so.
 fn touched(third: &Database, held: &Unit) -> BTreeSet<String> {
     let holder: i32 = held
         .query_one("SELECT pg_backend_pid()", &[])
@@ -996,6 +998,7 @@ fn touched(third: &Database, held: &Unit) -> BTreeSet<String> {
                 "SELECT DISTINCT c.relname::text
                  FROM pg_stat_activity a
                  JOIN pg_locks l ON l.pid = a.pid AND l.locktype = 'relation' AND l.granted
+                      AND l.mode <> 'SIReadLock'
                  JOIN pg_class c ON c.oid = l.relation AND c.relkind = 'r'
                  JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = current_schema()
                  WHERE $1 = ANY(pg_blocking_pids(a.pid))",
