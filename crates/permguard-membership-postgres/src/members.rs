@@ -28,7 +28,7 @@ use permguard_host_core::ids::PlaneId;
 use permguard_objects::cbor::{self, Value};
 
 use permguard_postgres::Row;
-use permguard_postgres::database::{Database, DbError, Failure, Unit};
+use permguard_postgres::database::{Database, DbError, Failure, Unit, scope_key};
 
 /// A database that did not answer, or answered what this store cannot read, as the contract
 /// says it: the orphan rule keeps a `From` here, since neither type is this crate's.
@@ -286,8 +286,11 @@ impl MemberStore for PostgresMembers {
         self.unit(|unit| {
             let taken: bool = unit
                 .query_one(
-                    "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))",
-                    &[&self.database.scope_key(&self.fence())],
+                    &format!(
+                        "SELECT pg_try_advisory_xact_lock_shared({})",
+                        scope_key("$1")
+                    ),
+                    &[&self.fence()],
                 )?
                 .get(0);
             Ok(!taken)

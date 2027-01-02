@@ -56,7 +56,7 @@ use permguard_host_core::storage::crash;
 use permguard_postgres::SqlState;
 
 use permguard_postgres::database::{
-    ATTEMPTS, Database, DbError, OPTIMISTIC, SqlError, Turn, Unit, again, pause,
+    ATTEMPTS, Database, DbError, OPTIMISTIC, SqlError, Turn, Unit, again, pause, scope_key,
 };
 
 /// How long an applied answer is kept for a retry: the file engine's window.
@@ -306,8 +306,11 @@ impl PostgresMutations {
         if !queued {
             let shared: bool = unit
                 .query_one(
-                    "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))",
-                    &[&self.database.scope_key(&queue_of(begin))],
+                    &format!(
+                        "SELECT pg_try_advisory_xact_lock_shared({})",
+                        scope_key("$1")
+                    ),
+                    &[&queue_of(begin)],
                 )?
                 .get(0);
             if !shared {
@@ -333,7 +336,7 @@ impl PostgresMutations {
         }
         // A backup barrier refuses what is new, on every instance; what was admitted before it
         // holds the barrier's scope to its commit, and the raise waits for it.
-        if let Some(held) = crate::backups::admit(&unit, &self.database, begin)? {
+        if let Some(held) = crate::backups::admit(&unit, begin)? {
             return Err(Stopped::Quiesced(held.to_owned()).into());
         }
         let operation_id = OperationId::mint()

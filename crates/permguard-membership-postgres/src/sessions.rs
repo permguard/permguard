@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use permguard_host::membership::task::{Live, SessionStore, Unopened};
 use permguard_host_core::ids::PlaneId;
 
-use permguard_postgres::database::{Database, DbError, Failure, Hold, Unit};
+use permguard_postgres::database::{Database, DbError, Failure, Hold, Unit, scope_key};
 
 /// The presence an instance holds, and the boot id it is held for.
 type Presence = Arc<Mutex<Option<([u8; 16], Hold)>>>;
@@ -28,12 +28,16 @@ type Presence = Arc<Mutex<Option<([u8; 16], Hold)>>>;
 /// The scope an instance holds while it runs, its boot id in hex after it.
 const PRESENCE: &str = "task-sessions/instance/";
 
-/// Whether the instance of a row, `coordinator_boot_id`, still holds its presence, `$3` naming
-/// the presence's key up to the boot id, as `Database::scope_key` makes it.
-const PRESENT: &str = "EXISTS (SELECT 1 FROM pg_locks l
-     WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
-       AND ((l.classid::bigint << 32) | l.objid::bigint)
-           = hashtextextended($3 || encode(coordinator_boot_id, 'hex'), 0))";
+/// Whether the instance of a row, `coordinator_boot_id`, still holds its presence, with
+/// [`PRESENCE`] as `$3`.
+fn present() -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM pg_locks l
+         WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
+           AND ((l.classid::bigint << 32) | l.objid::bigint) = {})",
+        scope_key("$3::text || encode(coordinator_boot_id, 'hex')")
+    )
+}
 
 fn number(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
@@ -89,11 +93,6 @@ impl PostgresSessions {
         Ok(())
     }
 
-    /// The key of a presence up to the boot id, as the database holds it.
-    fn presences(&self) -> String {
-        self.database.scope_key(PRESENCE)
-    }
-
     fn scope(&self, membership_id: &[u8; 16]) -> String {
         let hex = permguard_core::encoding::hex(membership_id);
         format!("task-sessions/{}/{hex}", self.plane_id)
@@ -107,7 +106,6 @@ fn held(
     space: &[u8],
     membership_id: &[u8; 16],
     now: u64,
-    presences: &str,
 ) -> Result<Vec<Live>, permguard_postgres::SqlError> {
     Ok(unit
         .query(
@@ -115,9 +113,10 @@ fn held(
                 "SELECT task_id, epoch, member_plane_id, member_boot_id, coordinator_boot_id,
                         opened_at, expires_at
                  FROM permguard_task_sessions
-                 WHERE plane_id = $4 AND membership = $1 AND expires_at > $2 AND {PRESENT}"
+                 WHERE plane_id = $4 AND membership = $1 AND expires_at > $2 AND {}",
+                present()
             ),
-            &[&membership_id.as_slice(), &number(now), &presences, &space],
+            &[&membership_id.as_slice(), &number(now), &PRESENCE, &space],
         )?
         .into_iter()
         .map(|row| Live {
@@ -142,7 +141,6 @@ impl SessionStore for PostgresSessions {
     ) -> Result<String, Unopened> {
         self.present(&live.coordinator_boot_id)
             .map_err(|error| Unopened::Unavailable(error.to_string()))?;
-        let presences = self.presences();
         let space = self.space();
         self.database
             .under_scope(&self.scope(membership_id), |unit| {
@@ -150,11 +148,12 @@ impl SessionStore for PostgresSessions {
                     &format!(
                         "DELETE FROM permguard_task_sessions
                          WHERE plane_id = $4 AND membership = $1
-                           AND (expires_at <= $2 OR NOT {PRESENT})"
+                           AND (expires_at <= $2 OR NOT {})",
+                        present()
                     ),
-                    &[&membership_id.as_slice(), &number(now), &presences, &space],
+                    &[&membership_id.as_slice(), &number(now), &PRESENCE, &space],
                 )?;
-                let open = held(unit, space, membership_id, now, &presences)?;
+                let open = held(unit, space, membership_id, now)?;
                 if let Some(other) = open
                     .iter()
                     .find(|other| other.member_boot_id != live.member_boot_id)
@@ -208,25 +207,25 @@ impl SessionStore for PostgresSessions {
 
     fn of(&self, membership_id: &[u8; 16], now: u64) -> Vec<Live> {
         self.database
-            .write(|unit| held(unit, self.space(), membership_id, now, &self.presences()))
+            .write(|unit| held(unit, self.space(), membership_id, now))
             .unwrap_or_default()
     }
 
     fn live(&self, plane_id: &[u8; 16], boot_id: &[u8; 16], now: u64) -> bool {
         let space = self.space();
-        let presences = self.presences();
         self.database
             .write(|unit| {
                 unit.query_one(
                     &format!(
                         "SELECT EXISTS (SELECT 1 FROM permguard_task_sessions
                          WHERE plane_id = $4 AND member_plane_id = $1 AND member_boot_id = $5
-                           AND expires_at > $2 AND {PRESENT})"
+                           AND expires_at > $2 AND {})",
+                        present()
                     ),
                     &[
                         &plane_id.as_slice(),
                         &number(now),
-                        &presences,
+                        &PRESENCE,
                         &space,
                         &boot_id.as_slice(),
                     ],

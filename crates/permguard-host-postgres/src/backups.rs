@@ -26,7 +26,7 @@ use permguard_host::operations::mutation::{
     BARRIER_DOMAIN, BARRIER_OPERATIONS, Begin, CUT_OFF_OPERATIONS,
 };
 
-use permguard_postgres::database::{Database, DbError, SqlError, Unit};
+use permguard_postgres::database::{Database, DbError, SqlError, Unit, scope_key};
 
 /// The advisory scope of the barrier: every mutation holds it shared for its transaction, a raise
 /// alone while it waits for them.
@@ -51,18 +51,17 @@ pub const HELD: &str =
 /// Whether `begin` may run now, read in its transaction `unit` before it writes anything: `None`
 /// when it may, the refusal when a barrier holds. The backup's own operations pass; one that cuts
 /// a credential off passes too, and spoils the barrier.
-pub(crate) fn admit(
-    unit: &Unit,
-    database: &Database,
-    begin: &Begin,
-) -> Result<Option<&'static str>, SqlError> {
+pub(crate) fn admit(unit: &Unit, begin: &Begin) -> Result<Option<&'static str>, SqlError> {
     if begin.domain == BARRIER_DOMAIN && BARRIER_OPERATIONS.contains(&begin.operation) {
         return Ok(None);
     }
     let shared: bool = unit
         .query_one(
-            "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))",
-            &[&database.scope_key(SCOPE)],
+            &format!(
+                "SELECT pg_try_advisory_xact_lock_shared({})",
+                scope_key("$1")
+            ),
+            &[&SCOPE],
         )?
         .get(0);
     // Read under a row lock, so a raise committed after this transaction's snapshot is a

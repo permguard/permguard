@@ -403,6 +403,10 @@ is cut.
   It now asks first, `Expect: 100-continue`, and reads the refusal, which names the setting, as over gRPC.
 - **`restore reconcile` says what holds the changes it could not make.**
   Before, it said that a backup held them also when the database did not answer.
+- **Two instances on one PostgreSQL wait for each other, whether or not their configuration names the schema.**
+  One that left `storage.postgresql.schema` out and one that named the schema the database gives the first took different locks on the same tables: one JWT presented to both at once could get two tokens.
+  The locks are named by the schema the database resolves, and the `jti` of a JWT is spent once whatever lock is held.
+  Where `storage.postgresql.schema` is left out the locks have other names than before: stop every instance of the earlier version before the first of this one starts.
 - **A fetched CRL there is no room for revokes what it lists.**
   A CRL that would take the document every Host reads past 1 MiB, or its source past its audit record, was dropped whole: a stolen key it revoked went on getting tokens until the CRL held reached its bound.
   It is still not kept, and `permguard authority identity-sources get` still says why in `fetch_failed`; but the key of each certificate it lists that got a token is denied, and its tokens end.

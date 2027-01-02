@@ -33,7 +33,7 @@ pub mod lease;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
-pub use database::{Config, Database, DbError, Failure, Hold, SqlError, Tls, Unit};
+pub use database::{Config, Database, DbError, Failure, Hold, SqlError, Tls, Unit, scope_key};
 /// What a statement's parameter is: named here so a store kept on this backend in another
 /// crate links the client through this one alone.
 pub use tokio_postgres::Row;

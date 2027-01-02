@@ -57,7 +57,7 @@ use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::operations::mutation::Applying;
 use permguard_host_core::ids::{OperationId, PlaneId};
 use permguard_objects::status_list::{ENTRIES, StatusList};
-use permguard_postgres::{Database, DbError, Failure, SqlError, Unit};
+use permguard_postgres::{Database, DbError, Failure, SqlError, Unit, scope_key};
 
 use super::files::random;
 use super::{
@@ -280,29 +280,18 @@ fn spending_in(
     })
 }
 
-/// The key of the lock of `what`, rows of `table` in the space `plane`: within the schema of
-/// `database`, as every scope of it, since an advisory lock is the whole database's and two
-/// deployments may share one, each in its own schema.
-fn lock_of(database: &Database, table: &str, plane: &[u8], what: &str) -> String {
-    database.scope_key(&format!(
-        "{table} {} {what}",
-        permguard_core::encoding::hex(plane)
-    ))
+/// The scope of `what`, rows of `table` in the space `plane`.
+fn scope_of(table: &str, plane: &[u8], what: &str) -> String {
+    format!("{table} {} {what}", permguard_core::encoding::hex(plane))
 }
 
 /// Takes the lock of `what`, rows of `table` in the space `plane`, held until the unit ends: the
 /// next statement of an issue, which is `READ COMMITTED`, reads what the unit it waited for
 /// committed.
-fn lock(
-    database: &Database,
-    unit: &Unit,
-    table: &str,
-    plane: &[u8],
-    what: &str,
-) -> Result<(), Failure<TokenError>> {
+fn lock(unit: &Unit, table: &str, plane: &[u8], what: &str) -> Result<(), Failure<TokenError>> {
     unit.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        &[&lock_of(database, table, plane, what)],
+        &format!("SELECT pg_advisory_xact_lock({})", scope_key("$1")),
+        &[&scope_of(table, plane, what)],
     )?;
     Ok(())
 }
@@ -310,49 +299,36 @@ fn lock(
 /// Spends `spent` at `now` in `unit`, under a lock of its issuer's, then one of its source's:
 /// refused when it is spent and unexpired or its source full. Two replicas never admit one `jti`,
 /// whichever source admits it, nor take a source past its bound: of two that would, the second
-/// waits for the first and reads what it wrote. An expired row of the same `jti` takes its new end
+/// waits for the first and reads what it wrote. The write refuses a `jti` unexpired too, so one is
+/// spent once whoever holds which lock (D-053). An expired row of the same `jti` takes its new end
 /// and source; the others are forgotten with the lists that expire
 /// ([`TokenStore::retire_expired`]).
-fn spend(
-    database: &Database,
-    unit: &Unit,
-    plane: &[u8],
-    spent: &Spent,
-    now: u64,
-) -> Result<(), Failure<TokenError>> {
+fn spend(unit: &Unit, plane: &[u8], spent: &Spent, now: u64) -> Result<(), Failure<TokenError>> {
     let table = "permguard_authority_assertions";
-    lock(
-        database,
-        unit,
-        table,
-        plane,
-        &format!("issuer {}", spent.issuer),
-    )?;
-    lock(
-        database,
-        unit,
-        table,
-        plane,
-        &format!("source {}", spent.source),
-    )?;
+    lock(unit, table, plane, &format!("issuer {}", spent.issuer))?;
+    lock(unit, table, plane, &format!("source {}", spent.source))?;
     match spending_in(unit, plane, &spent.source, &spent.issuer, &spent.jti, now)? {
         Spending::Unspent => {}
         Spending::Spent => return Err(Failure::Refused(TokenError::Replayed)),
         Spending::Full => return Err(Failure::Refused(TokenError::Saturated)),
     }
-    unit.execute(
-        "INSERT INTO permguard_authority_assertions (plane_id, issuer, jti, until, source)
+    let written = unit.execute(
+        "INSERT INTO permguard_authority_assertions AS held (plane_id, issuer, jti, until, source)
          VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (plane_id, issuer, jti)
-         DO UPDATE SET until = EXCLUDED.until, source = EXCLUDED.source",
+         DO UPDATE SET until = EXCLUDED.until, source = EXCLUDED.source WHERE held.until <= $6",
         &[
             &plane,
             &spent.issuer,
             &spent.jti,
             &kept(spent.until)?,
             &spent.source,
+            &kept(now)?,
         ],
     )?;
+    if written == 0 {
+        return Err(Failure::Refused(TokenError::Replayed));
+    }
     Ok(())
 }
 
@@ -361,7 +337,6 @@ fn spend(
 /// second waits for the first at the lock of the source, and reads what it added, the same
 /// certificate among them.
 fn record(
-    database: &Database,
     unit: &Unit,
     plane: &[u8],
     seen: &SeenCertificate,
@@ -379,7 +354,6 @@ fn record(
         return Ok(());
     }
     lock(
-        database,
         unit,
         "permguard_authority_certificates",
         plane,
@@ -464,14 +438,13 @@ const CHOICES: usize = 16;
 /// `expires_at`: the first of a list it opens, when fewer than [`OPEN_LISTS`] are, and one of a
 /// list chosen at random otherwise. Answers the list and the entry.
 fn draw(
-    database: &Database,
     unit: &Unit,
     plane: &[u8],
     expires_at: u64,
     now: u64,
 ) -> Result<([u8; 16], u64), Failure<TokenError>> {
     for _ in 0..CHOICES {
-        if let Some(opened) = open_one(database, unit, plane, expires_at, now)? {
+        if let Some(opened) = open_one(unit, plane, expires_at, now)? {
             return Ok((opened, 0));
         }
         for held in [Held::PassedOver, Held::WaitedFor] {
@@ -494,7 +467,6 @@ fn draw(
 /// while another issue opens one, this one goes on with the lists there are, and waits for it only
 /// when there is none.
 fn open_one(
-    database: &Database,
     unit: &Unit,
     plane: &[u8],
     expires_at: u64,
@@ -515,12 +487,12 @@ fn open_one(
         return Ok(None);
     }
     if open == 0 {
-        lock(database, unit, table, plane, OPENING)?;
+        lock(unit, table, plane, OPENING)?;
     } else {
         let taken: bool = unit
             .query_one(
-                "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
-                &[&lock_of(database, table, plane, OPENING)],
+                &format!("SELECT pg_try_advisory_xact_lock({})", scope_key("$1")),
+                &[&scope_of(table, plane, OPENING)],
             )?
             .get(0);
         if !taken {
@@ -702,12 +674,12 @@ impl TokenStore for PostgresTokens {
         let plane = self.plane();
         self.database.transaction_in_turn(issuing::ISSUE, |unit| {
             if let Some(seen) = &draft.seen {
-                record(&self.database, unit, plane, seen, now)?;
+                record(unit, plane, seen, now)?;
             }
             if let Some(spent) = &draft.spent {
-                spend(&self.database, unit, plane, spent, now)?;
+                spend(unit, plane, spent, now)?;
             }
-            let (list_id, index) = draw(&self.database, unit, plane, draft.expires_at, now)?;
+            let (list_id, index) = draw(unit, plane, draft.expires_at, now)?;
             let jti = *Uuid::v7(
                 now.saturating_mul(1000),
                 random().map_err(Failure::Refused)?,
@@ -1176,7 +1148,7 @@ mod tests {
                 format!("source {}", spent(0).source),
             ),
         ] {
-            lock(&theirs.database, &held, table, theirs.plane(), &what)
+            lock(&held, table, theirs.plane(), &what)
                 .unwrap_or_else(|_| panic!("the lock of {what}"));
         }
         for at in 0..OPEN_LISTS {
@@ -1256,7 +1228,6 @@ mod tests {
         let race = |first: usize, second: usize| -> Vec<Result<IssuedToken, TokenError>> {
             let held = stores[0].database.begin().expect("a unit of work");
             lock(
-                &stores[0].database,
                 &held,
                 "permguard_authority_certificates",
                 stores[0].plane(),
@@ -1413,6 +1384,97 @@ mod tests {
                 .expect("read"),
             Spending::Unspent
         );
+    }
+
+    /// SEC-064 whatever the locks say (D-053): a `jti` another instance writes between this one's
+    /// read and its write is refused `Replayed`, and its row stays the first's; one whose row has
+    /// ended meanwhile is spent, and the row takes its new end and source.
+    #[test]
+    fn sec_064_a_jti_written_since_it_was_read_is_refused_on_postgresql() {
+        use permguard_host_postgres::testing::scratch_for;
+
+        let test = "sec_064_a_jti_written_since_it_was_read_is_refused_on_postgresql";
+        let Some(server) = server(test) else {
+            return;
+        };
+        const NOW: u64 = 1_800_000_000;
+        const ISSUER: &str = "https://idp.acme.com";
+        let case = scratch_for(&server, 4, &[crate::database::SCHEMA]);
+        let database = (*case.database).clone();
+        let store = PostgresTokens::new(database.clone(), crate::state::postgres::space(&database));
+        let spent = |source: &str, jti: &str, until: u64| Spent {
+            source: source.to_owned(),
+            issuer: ISSUER.to_owned(),
+            jti: jti.to_owned(),
+            until,
+        };
+        // Writes `first` as an instance that holds none of this one's locks, and spends `second`
+        // while it is not yet committed.
+        let meanwhile = |first: &Spent, second: Spent| {
+            let held = database.begin_read_committed().expect("a unit of work");
+            held.execute(
+                "INSERT INTO permguard_authority_assertions (plane_id, issuer, jti, until, source)
+                 VALUES ($1, $2, $3, $4, $5)",
+                &[
+                    &store.plane(),
+                    &first.issuer,
+                    &first.jti,
+                    &i64::try_from(first.until).expect("a time"),
+                    &first.source,
+                ],
+            )
+            .expect("written");
+            std::thread::scope(|scope| {
+                let issue = scope.spawn(|| {
+                    store.issue(
+                        TokenDraft {
+                            subject: crate::tokens::test_id("lucia"),
+                            audience: crate::tokens::test_id(
+                                "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
+                            ),
+                            details: vec![AuthorizationDetail {
+                                actions: std::iter::once("decision.evaluate".to_owned()).collect(),
+                                selector: Selector::parse("plane/data/*").expect("a selector"),
+                            }],
+                            expires_at: NOW + 600,
+                            spent: Some(second),
+                            ..TokenDraft::default()
+                        },
+                        NOW,
+                    )
+                });
+                crate::instances::waiting_for(&database, &held, 1);
+                held.commit().expect("committed");
+                issue.join().expect("an issue ends")
+            })
+        };
+        let row = |jti: &str| {
+            database
+                .write(|unit| {
+                    unit.query_one(
+                        "SELECT source, until FROM permguard_authority_assertions
+                         WHERE plane_id = $1 AND issuer = $2 AND jti = $3",
+                        &[&store.plane(), &ISSUER, &jti],
+                    )
+                    .map(|row| (row.get::<_, String>(0), row.get::<_, i64>(1) as u64))
+                })
+                .expect("read")
+        };
+
+        let (corp, copied) = ("platform/corp-idp", "1048293746102938/copied-idp");
+        let refused = meanwhile(
+            &spent(copied, "j-live", NOW + 1),
+            spent(corp, "j-live", NOW + 360),
+        );
+        assert!(matches!(refused, Err(TokenError::Replayed)), "{refused:?}");
+        assert_eq!(row("j-live"), (copied.to_owned(), NOW + 1));
+
+        meanwhile(
+            &spent(copied, "j-ended", NOW),
+            spent(corp, "j-ended", NOW + 360),
+        )
+        .expect("the end of the row has passed");
+        assert_eq!(row("j-ended"), (corp.to_owned(), NOW + 360));
     }
 
     /// SEC-044 between instances: a token is issued in a turn beside the others, the identity read

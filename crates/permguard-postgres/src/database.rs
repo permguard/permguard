@@ -362,6 +362,16 @@ fn on_worker() -> bool {
         })
 }
 
+/// The key of the advisory lock of a scope, as an expression of SQL over `scope`, one too: `$1`, or
+/// what is made of it. A scope is one within the schema the tables live in, so two deployments in
+/// one database, each its own schema, never hold each other's; an advisory lock is the database's,
+/// whatever schema asks for it (WP-29.2). The database says which schema that is, never the
+/// configuration, which may leave it to the database: an instance that names it and one that does
+/// not take one lock (D-053).
+pub fn scope_key(scope: &str) -> String {
+    format!("hashtextextended(concat(current_schema(), '/', ({scope})::text), 0)")
+}
+
 /// Runs `wait`, which blocks until the database or the pool answers, holding no worker of the
 /// runtime: on a worker, the worker's other tasks move to another thread for as long as it
 /// waits. A database that accepts and never answers would otherwise hold every worker, and the
@@ -1039,16 +1049,19 @@ impl Hold {
         .is_ok_and(|held| held > 0)
     }
 
-    /// Who holds the advisory lock `key` names, as the server says it: its process, its
-    /// application, its address and since when; or that the server does not say.
-    fn holder_of(&self, key: &str) -> String {
-        let asked = "SELECT a.pid, a.application_name, host(a.client_addr), a.backend_start::text
+    /// Who holds `scope`, as the server says it: its process, its application, its address and since
+    /// when; or that the server does not say.
+    fn holder_of(&self, scope: &str) -> String {
+        let asked = format!(
+            "SELECT a.pid, a.application_name, host(a.client_addr), a.backend_start::text
              FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
              WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
-               AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended($1, 0)
-             LIMIT 1";
+               AND ((l.classid::bigint << 32) | l.objid::bigint) = {}
+             LIMIT 1",
+            scope_key("$1")
+        );
         let holder = self.with(AT_ONCE, async |client| {
-            client.query_opt(asked, &[&key]).await
+            client.query_opt(&asked, &[&scope]).await
         });
         match holder {
             Ok(Some(row)) => {
@@ -1434,14 +1447,12 @@ impl Database {
         let hold = Hold {
             held: Mutex::new(self.take()?),
         };
-        let key = self.scope_key(scope);
+        let lock = format!("SELECT pg_advisory_lock({})", scope_key("$1"));
         // The bound is the wait's alone: what the holder then does on the connection waits as
         // any statement does.
         hold.set(&format!("SET lock_timeout = {}", wait.as_millis().max(1)))?;
         let taken = hold.with(Bound::Beyond(wait), async |client| {
-            client
-                .execute("SELECT pg_advisory_lock(hashtextextended($1, 0))", &[&key])
-                .await
+            client.execute(&lock, &[&scope]).await
         });
         // Asked whatever the lock was answered, for the connection may go back to the pool. Its own
         // failure is told only when the lock was taken: on a connection the lock's wait ended, it
@@ -1455,7 +1466,7 @@ impl Database {
             Err(error) if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) => {
                 Err(DbError::Unavailable(format!(
                     "the scope `{scope}` stayed held for {wait:?} by {}",
-                    hold.holder_of(&key)
+                    hold.holder_of(scope)
                 )))
             }
             Err(error) => Err(error.into()),
@@ -1475,12 +1486,9 @@ impl Database {
             held: Mutex::new(self.take()?),
         };
         let deadline = Instant::now() + wait;
-        let key = self.scope_key(scope);
+        let lock = format!("SELECT pg_try_advisory_lock({})", scope_key("$1"));
         loop {
-            let taken: bool = hold.query_one_value(
-                "SELECT pg_try_advisory_lock(hashtextextended($1, 0))",
-                &[&key],
-            )?;
+            let taken: bool = hold.query_one_value(&lock, &[&scope])?;
             if taken {
                 return Ok(Some(hold));
             }
@@ -1505,16 +1513,6 @@ impl Database {
             _hold: self.hold_within(scope, self.pool.config.scope_wait / 2)?,
             _turn: turn,
         })
-    }
-
-    /// The key the database holds `scope` under: the scope within the schema the tables live
-    /// in, so two deployments in one database, each its own schema, never hold each other's
-    /// scopes; an advisory lock is the database's, whatever schema asks for it (WP-29.2).
-    pub fn scope_key(&self, scope: &str) -> String {
-        match &self.pool.config.schema {
-            Some(schema) => format!("{schema}/{scope}"),
-            None => scope.to_owned(),
-        }
     }
 
     /// Whether this thread is inside a unit of work on this database.
@@ -1657,18 +1655,14 @@ impl Database {
                     if let Some(scope) = scope {
                         // Waited for within the bound, which then lets the work's own
                         // statements wait as any statement does.
-                        let (key, wait) = (self.scope_key(scope), self.pool.config.scope_wait);
+                        let wait = self.pool.config.scope_wait;
+                        let lock = format!("SELECT pg_advisory_xact_lock({})", scope_key("$1"));
                         unit.set(&format!(
                             "SET LOCAL lock_timeout = {}",
                             wait.as_millis().max(1)
                         ))?;
                         match unit.with(Bound::Beyond(wait), async |client| {
-                            client
-                                .execute(
-                                    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-                                    &[&key],
-                                )
-                                .await
+                            client.execute(&lock, &[&scope]).await
                         }) {
                             Err(error) if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) => {
                                 return Err(Failure::Refused(Err(DbError::Unavailable(format!(

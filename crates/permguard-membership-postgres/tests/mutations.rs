@@ -402,14 +402,15 @@ fn a_reset_fences_the_memberships_of_every_instance_on_postgresql() {
         .write(|unit| {
             // This test's fence alone: the server's other locks are other tests'.
             unit.execute(
-                "SELECT pg_terminate_backend(pid) FROM pg_locks
-                 WHERE locktype = 'advisory' AND mode = 'ExclusiveLock' AND granted
-                   AND ((classid::bigint << 32) | objid::bigint) = hashtextextended($1, 0)",
-                &[
-                    &database.scope_key(&permguard_membership_postgres::members::fence_scope(
-                        permguard_host::membership::sides::testing::SPACE,
-                    )),
-                ],
+                &format!(
+                    "SELECT pg_terminate_backend(pid) FROM pg_locks
+                     WHERE locktype = 'advisory' AND mode = 'ExclusiveLock' AND granted
+                       AND ((classid::bigint << 32) | objid::bigint) = {}",
+                    permguard_postgres::database::scope_key("$1")
+                ),
+                &[&permguard_membership_postgres::members::fence_scope(
+                    permguard_host::membership::sides::testing::SPACE,
+                )],
             )
         })
         .expect("the fence's connection dropped");
