@@ -461,8 +461,8 @@ impl PostgresTokens {
 const CHOICES: usize = 16;
 
 /// Draws the next entry of an open list of the space `plane` in `unit`, for a token that expires at
-/// `expires_at`, opening a list first when fewer than [`OPEN_LISTS`] are. Answers the list and the
-/// entry.
+/// `expires_at`: the first of a list it opens, when fewer than [`OPEN_LISTS`] are, and one of a
+/// list chosen at random otherwise. Answers the list and the entry.
 fn draw(
     database: &Database,
     unit: &Unit,
@@ -471,7 +471,9 @@ fn draw(
     now: u64,
 ) -> Result<([u8; 16], u64), Failure<TokenError>> {
     for _ in 0..CHOICES {
-        open_one(database, unit, plane, now)?;
+        if let Some(opened) = open_one(database, unit, plane, expires_at, now)? {
+            return Ok((opened, 0));
+        }
         for held in [Held::PassedOver, Held::WaitedFor] {
             unit.mark(CHOICE)?;
             if let Some(drawn) = draw_from(unit, plane, expires_at, held)? {
@@ -487,14 +489,17 @@ fn draw(
 }
 
 /// Opens a list of the space `plane` when fewer than [`OPEN_LISTS`] are, counted again under the
-/// lock one is opened under. While another issue opens one, this one goes on with the lists there
-/// are, and waits for it only when there is none.
+/// lock one is opened under, its first entry drawn for a token that expires at `expires_at`: no
+/// other issue sees it before this one ends. Answers the list, or `None` when none was opened:
+/// while another issue opens one, this one goes on with the lists there are, and waits for it only
+/// when there is none.
 fn open_one(
     database: &Database,
     unit: &Unit,
     plane: &[u8],
+    expires_at: u64,
     now: u64,
-) -> Result<(), Failure<TokenError>> {
+) -> Result<Option<[u8; 16]>, Failure<TokenError>> {
     let table = "permguard_authority_lists";
     let count = || -> Result<usize, Failure<TokenError>> {
         let open: i64 = unit
@@ -507,7 +512,7 @@ fn open_one(
     };
     let open = count()?;
     if open >= OPEN_LISTS {
-        return Ok(());
+        return Ok(None);
     }
     if open == 0 {
         lock(database, unit, table, plane, OPENING)?;
@@ -519,11 +524,11 @@ fn open_one(
             )?
             .get(0);
         if !taken {
-            return Ok(());
+            return Ok(None);
         }
     }
     if count()? >= OPEN_LISTS {
-        return Ok(());
+        return Ok(None);
     }
     let list_id = *Uuid::v7(
         now.saturating_mul(1000),
@@ -540,10 +545,10 @@ fn open_one(
     unit.execute(
         "INSERT INTO permguard_authority_lists
              (list_id, open, drawn, latest_expiry, changed_at, plane_id)
-         VALUES ($1, true, 0, 0, $2, $3)",
-        &[&list_id.as_slice(), &revision, &plane],
+         VALUES ($1, true, 1, $2, $3, $4)",
+        &[&list_id.as_slice(), &kept(expires_at)?, &revision, &plane],
     )?;
-    Ok(())
+    Ok(Some(list_id))
 }
 
 /// What the lock a list is opened under is of.
