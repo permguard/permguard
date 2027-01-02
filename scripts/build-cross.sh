@@ -6,9 +6,14 @@
 #
 #   scripts/build-cross.sh <output-directory> [target ...]
 #
-# Four binaries for four targets, cross-compiled with `cargo zigbuild` from one Linux runner, staged
+# Eight binaries for four targets, cross-compiled with `cargo zigbuild` from one Linux runner, staged
 # as <output>/<os>_<arch>/<binary> — the layout `.goreleaser.yaml` imports as prebuilt. A Windows
 # binary is staged without `.exe`; GoReleaser adds it in the archive.
+#
+# One command for each binary: a command that names two packages builds the crates they share once,
+# with the features either of them asks for, and ships in each what the other needs (ISO-001). They
+# share one target directory, so what two binaries build alike is compiled once. The commands are
+# written out, not looped over, because `build_graphs` of the conformance suite reads them here.
 #
 # The release workflow runs this twice on separate runners: once in `cross-binaries`, whose output
 # is what ships, and once in `reproducible-rebuild`, whose output is only compared against it. The
@@ -28,7 +33,6 @@ export PERMGUARD_BUILD_VERSION="${PERMGUARD_BUILD_VERSION-${GITHUB_REF_NAME#v}}"
 export PERMGUARD_BUILD_COMMIT="${GITHUB_SHA}"
 
 binaries=(permguard permguard-all-in-one permguard-control-plane permguard-data-plane permguard-authority-plane permguard-platform-plane permguard-audit-plane permguard-inventory-plane)
-packages=(--package permguard-cli --package permguard-all-in-one --package permguard-control-plane-server --package permguard-data-plane-server --package permguard-authority-plane-server --package permguard-platform-plane-server --package permguard-audit-plane-server --package permguard-inventory-plane-server)
 
 # target  os_arch  extension
 while read -r target staged extension; do
@@ -38,7 +42,14 @@ while read -r target staged extension; do
             *) continue ;;
         esac
     fi
-    cargo zigbuild --release --locked --target "${target}" "${packages[@]}"
+    cargo zigbuild --release --locked --target "${target}" --package permguard-cli
+    cargo zigbuild --release --locked --target "${target}" --package permguard-all-in-one
+    cargo zigbuild --release --locked --target "${target}" --package permguard-control-plane-server
+    cargo zigbuild --release --locked --target "${target}" --package permguard-data-plane-server
+    cargo zigbuild --release --locked --target "${target}" --package permguard-authority-plane-server
+    cargo zigbuild --release --locked --target "${target}" --package permguard-platform-plane-server
+    cargo zigbuild --release --locked --target "${target}" --package permguard-audit-plane-server
+    cargo zigbuild --release --locked --target "${target}" --package permguard-inventory-plane-server
     mkdir -p "${output}/${staged}"
     for binary in "${binaries[@]}"; do
         cp "target/${target}/release/${binary}${extension}" "${output}/${staged}/${binary}"

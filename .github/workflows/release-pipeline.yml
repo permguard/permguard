@@ -133,7 +133,9 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       # TS-4: the candidate meets its published objective with its headroom, refuses typed within
-      # bounds, and reaches no network from a decision — before anything is published.
+      # bounds, and reaches no network from a decision — before anything is published. One command
+      # builds the server with the harness: nothing of it ships, and the release builds the
+      # all-in-one by a command of its own, so the features of the two can differ.
       - name: the serving gate
         run: |
           cargo build --release --locked -p permguard-all-in-one -p permguard-cli -p permguard-conformance --bins

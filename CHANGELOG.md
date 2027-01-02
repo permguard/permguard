@@ -275,6 +275,10 @@ is cut.
   For Rust callers, `permguard_database::schema::Refusal` has the case `SetUpOtherwise`, which `Changed` was before for a first migration, and `Status` the field `set_up_otherwise`.
 - **A database of 0.1.35 to 0.1.39 is refused before anything is written.**
   Those releases recorded their versions in a table of their own, `permguard_schema`: a start read the database as empty, added the table of versions, then failed on the first table that was there.
+- **Each released binary is built with what it asks for, and nothing another one does.**
+  Before, one command built all eight, and the crates they share were compiled once, with the features any of them asked for.
+  So the Control Plane's binary carried the evaluation of policies, which it never does.
+  It is about a tenth smaller, and the other seven keep their size; no setting, route or command of any changes.
 
 ### Fixed
 

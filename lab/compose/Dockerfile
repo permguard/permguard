@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The Compose lab's one image (TD-3): the CLI, every Plane's server — the Platform, Authority,
-# Audit, Inventory, Control and Data Planes — and the all-in-one, built from this checkout in one
-# cargo invocation, on a small Debian with the shell, curl, jq and openssl the lab's bootstrap and
-# assertions run on. Every lab service runs it, as the same non-root user the release images use.
+# Audit, Inventory, Control and Data Planes — and the all-in-one, built from this checkout by one
+# cargo command each, as the release builds them, on a small Debian with the shell, curl, jq and
+# openssl the lab's bootstrap and assertions run on. Every lab service runs it, as the same non-root
+# user the release images use.
 #
 # It is a lab image, not a release one: the release images are built by the repository's
 # `Dockerfile`, static and on `scratch`, and verified at deploy (TD-4). The lab's script and the
@@ -33,15 +34,14 @@ COPY . .
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,id=permguard-lab-target \
-    cargo build --release --locked \
-        -p permguard-cli --bin permguard \
-        -p permguard-control-plane-server --bin permguard-control-plane \
-        -p permguard-data-plane-server --bin permguard-data-plane \
-        -p permguard-all-in-one --bin permguard-all-in-one \
-        -p permguard-platform-plane-server --bin permguard-platform-plane \
-        -p permguard-authority-plane-server --bin permguard-authority-plane \
-        -p permguard-audit-plane-server --bin permguard-audit-plane \
-        -p permguard-inventory-plane-server --bin permguard-inventory-plane \
+    cargo build --release --locked -p permguard-cli --bin permguard \
+ && cargo build --release --locked -p permguard-control-plane-server --bin permguard-control-plane \
+ && cargo build --release --locked -p permguard-data-plane-server --bin permguard-data-plane \
+ && cargo build --release --locked -p permguard-all-in-one --bin permguard-all-in-one \
+ && cargo build --release --locked -p permguard-platform-plane-server --bin permguard-platform-plane \
+ && cargo build --release --locked -p permguard-authority-plane-server --bin permguard-authority-plane \
+ && cargo build --release --locked -p permguard-audit-plane-server --bin permguard-audit-plane \
+ && cargo build --release --locked -p permguard-inventory-plane-server --bin permguard-inventory-plane \
  && mkdir -p /out \
  && cp target/release/permguard target/release/permguard-control-plane \
        target/release/permguard-data-plane target/release/permguard-all-in-one \

@@ -1110,14 +1110,6 @@ const RELEASES: &[&str] = &[
     "scripts/build-cross.sh",
 ];
 
-/// The files whose command builds every binary at once: WP-09 gives each server a command of its
-/// own, here and in the labs.
-const MERGED: &[(&str, &str)] = &[
-    ("WP-09", ".github/workflows/release-build.yml"),
-    ("WP-09", "lab/compose/Dockerfile"),
-    ("WP-09", "scripts/build-cross.sh"),
-];
-
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -1347,16 +1339,11 @@ fn released(files: &[(&str, String)]) -> (BTreeMap<String, Vec<String>>, Vec<Str
     let mut built = Vec::<(&str, BTreeSet<String>)>::new();
     for (file, text) in files {
         let commands = release_commands(text);
-        let merged = commands.iter().any(|command| command.packages.len() > 1);
-        match MERGED.iter().find(|(_, known)| known == file) {
-            Some((until, _)) if !merged => problems.push(format!(
-                "{file} builds each package by a command of its own: strike it from MERGED ({until})"
-            )),
-            None if merged => problems.push(format!(
+        if commands.iter().any(|command| command.packages.len() > 1) {
+            problems.push(format!(
                 "{file} builds more than one package by one command, which ships in each the \
                  features the others ask for"
-            )),
-            _ => {}
+            ));
         }
         let mut names = BTreeSet::new();
         for command in commands {
@@ -1742,27 +1729,44 @@ fn a_release_command_is_read_as_it_is_written() {
     let lab = "lab/compose/Dockerfile";
     assert_eq!(
         problems(lab, &|text| text.replace(
-            "-p permguard-data-plane-server --bin permguard-data-plane",
-            ""
+            "cargo build --release --locked -p permguard-data-plane-server \
+             --bin permguard-data-plane",
+            "true"
         )),
         [
             "lab/compose/Dockerfile does not build permguard-data-plane-server, which another releases"
         ]
     );
-    let one_each = |_: &str| {
-        BUILDS
-            .iter()
-            .filter(|build| matches!(build.selected, Selected::Released))
-            .map(|build| format!("cargo build --release -p {}\n", build.package))
-            .collect::<String>()
-    };
-    assert_eq!(
-        problems(lab, &one_each),
-        [
-            "lab/compose/Dockerfile builds each package by a command of its own: strike it from \
-             MERGED (WP-09)"
-        ]
-    );
+    // One command of one release that builds two: each ships what the other asks for.
+    for (file, command) in [
+        (
+            ".github/workflows/release-build.yml",
+            "cargo build --release --locked --target \"${TARGET}\" --package ",
+        ),
+        (lab, "cargo build --release --locked -p "),
+        (
+            "scripts/build-cross.sh",
+            "cargo zigbuild --release --locked --target \"${target}\" --package ",
+        ),
+    ] {
+        let merged = problems(file, &|text| {
+            let two = format!("{command}permguard-cli --package ");
+            let text = text.replace(&format!("{command}permguard-data-plane-server"), "true #");
+            let changed = text.replace(
+                &format!("{command}permguard-cli"),
+                &format!("{two}permguard-data-plane-server"),
+            );
+            assert!(changed.contains(&two), "{file} holds `{command}`");
+            changed
+        });
+        assert_eq!(
+            merged,
+            [format!(
+                "{file} builds more than one package by one command, which ships in each the \
+                 features the others ask for"
+            )]
+        );
+    }
     assert_eq!(
         problems(lab, &|text| format!(
             "{text}\nRUN cargo build --release -p permguard-new\n"

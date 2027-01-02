@@ -95,9 +95,10 @@ jobs:
       - name: tests
         run: cargo test --workspace --all-features --locked
 
-      # These are the four artifacts GoReleaser ships. Built the way the release builds them —
-      # with the version stamped in — and then asked what they are, because a stamp that never
-      # reaches rustc is exactly the failure this whole scheme could have.
+      # These are the eight artifacts GoReleaser ships, built with the version stamped in as the
+      # release stamps it, and then asked what they are, because a stamp that never reaches rustc is
+      # exactly the failure this whole scheme could have. Nothing of this is shipped, so one command
+      # builds them all, where the release gives each binary a command of its own.
       - name: Every binary reports the requested version
         env:
           VERSION: ${{ inputs.version }}
