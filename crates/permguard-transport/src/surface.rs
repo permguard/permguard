@@ -390,6 +390,8 @@ impl<'a> Listener<'a> {
                         || (accepting.is_some() && authenticator.verifies_bearer_tokens()),
                 ),
             ));
+            // Whether any caller is known here, for the request bytes kept for those who are.
+            let authenticates = listener_authenticates || authenticator.verifies_bearer_tokens();
             // Where callers reach it, for a route that checks a DPoP proof itself.
             let router = router.layer(axum::Extension(crate::ListenerUrl(Arc::from(
                 public_url.as_str(),
@@ -438,6 +440,7 @@ impl<'a> Listener<'a> {
                 surface,
                 limits.inflight_body_bytes(),
                 limits.body_bytes(),
+                authenticates,
                 streaming
                     .iter()
                     .cloned()
@@ -931,21 +934,15 @@ pub fn bound_body(router: Router, limit: usize) -> Router {
         ))
 }
 
-/// How much of a body declared past the limit is read and discarded before the refusal, and for how
-/// long at most (BUG-0395).
-///
-/// A `413` answered before the body is read, on a connection then closed with the body still
-/// arriving, makes the kernel reset the connection, and a client still sending sees the reset
-/// rather than the answer: an outage, where the answer was `body_too_large`. Reading the rest of a
-/// body that overshot by a little lets the answer through; a larger one, or one that does not
-/// arrive in time, is cut off as before. What is read is discarded, never buffered.
+/// How long a body declared past the limit may be and still be read and thrown away beside its
+/// refusal, as the body of every refused request is ([`crate::gate::answered`]): its client hears
+/// `body_too_large` in place of a reset, which is an outage (BUG-0395). A longer one is cut off.
 const LINGER_BYTES: u64 = 4 * 1024 * 1024;
-const LINGER_TIME: Duration = Duration::from_secs(5);
 
 /// A body past `limit`, refused with the surface's error body naming `limit`.
 ///
 /// Over HTTP a body that declares its length past `limit` is refused before it reaches a handler,
-/// once the rest of it is read off the connection (`LINGER_BYTES`). Over gRPC, where a body
+/// and the rest of it is read off the connection (`LINGER_BYTES`). Over gRPC, where a body
 /// declares no length, the body is counted as it is read, and a request whose body went past
 /// `limit` is answered `INVALID_ARGUMENT` `body_too_large` rather than whatever the service made of
 /// a body that broke off (BUG-0395). Otherwise the limit layers' own bare `413` is answered with
@@ -981,15 +978,11 @@ async fn refuse_too_large(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
     if let Some(declared) = declared.filter(|declared| *declared > limit as u64) {
-        if declared <= LINGER_BYTES {
-            let mut body = request.into_body();
-            let _ = tokio::time::timeout(LINGER_TIME, async {
-                use http_body_util::BodyExt as _;
-                while let Some(Ok(_)) = body.frame().await {}
-            })
-            .await;
+        let refusal = crate::gate::body_too_large(limit, false);
+        if declared > LINGER_BYTES {
+            return refusal;
         }
-        return crate::gate::body_too_large(limit, false);
+        return crate::gate::answered(request, refusal, false);
     }
     let response = next.run(request).await;
     let json = response

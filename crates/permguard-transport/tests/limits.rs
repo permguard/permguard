@@ -1557,29 +1557,24 @@ async fn answered_to_a_waiting_body(limit: usize, bytes: usize) -> (String, Stri
     (first, then)
 }
 
-/// D-050: a body declared past the limit by more than the surface lingers for is refused from its
-/// head, the limit and the setting that holds it named, with no `100 Continue` before it, so a
-/// client that waits for one reads the refusal; any other body is asked for and then judged.
+/// D-050: a body declared past the limit is refused from its head, the limit and the setting that
+/// holds it named, with no `100 Continue` before it, so a client that waits for one reads the
+/// refusal and sends nothing; one within the limit is asked for and then judged.
 #[tokio::test]
 async fn a_client_that_waits_is_told_of_a_body_too_large_before_it_sends_it() {
     const LIMIT: usize = 1024 * 1024;
     const LINGERED: usize = 4 * 1024 * 1024;
     let refusal = "the request body is larger than 1048576 bytes (`limits.body_bytes`)";
 
-    let (first, then) = answered_to_a_waiting_body(LIMIT, LINGERED + 1).await;
-    assert!(first.starts_with("HTTP/1.1 413"), "{first}");
-    let whole = first + &then;
-    assert!(
-        whole.contains(refusal) && whole.contains("body_too_large"),
-        "{whole}"
-    );
-
-    let (first, then) = answered_to_a_waiting_body(LIMIT, LINGERED).await;
-    assert!(first.starts_with("HTTP/1.1 100 Continue"), "{first}");
-    assert!(
-        then.starts_with("HTTP/1.1 413") && then.contains(refusal),
-        "{then}"
-    );
+    for past in [LIMIT + 1, LINGERED, LINGERED + 1] {
+        let (first, then) = answered_to_a_waiting_body(LIMIT, past).await;
+        assert!(first.starts_with("HTTP/1.1 413"), "{past}: {first}");
+        let whole = first + &then;
+        assert!(
+            whole.contains(refusal) && whole.contains("body_too_large"),
+            "{past}: {whole}"
+        );
+    }
 
     let (first, then) = answered_to_a_waiting_body(LIMIT, LIMIT).await;
     assert!(first.starts_with("HTTP/1.1 100 Continue"), "{first}");

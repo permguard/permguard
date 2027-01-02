@@ -1,43 +1,107 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The request bytes a surface holds in flight (BUG-0056).
+//! The request bytes a surface holds in flight (BUG-0056), and for whom (D-052).
 //!
 //! `body_bytes` bounds one body and `concurrent_requests` how many are served at once, and nothing
-//! bounds their product, while parsing a body costs many times its bytes. This budget does: every
-//! request is charged the bytes of its body from the moment they are read until its answer is
-//! given, and the surface holds at most `inflight_body_bytes` of them at once.
+//! bounds their product, while parsing a body costs many times its bytes. This budget does: a
+//! request is charged the bytes of its body until its answer is given, and the surface holds a
+//! bounded number of them at once.
 //!
-//! | body                      | charged                               | past the budget                  |
-//! | ------------------------- | ------------------------------------- | -------------------------------- |
-//! | a declared length         | that length, before the body is read  | refused `overloaded` at once     |
-//! | no declared length (gRPC) | each frame, as it is read             | the frame waits for room          |
+//! Who the caller is decides what it is charged to, so that one nobody knows never takes what the
+//! known ones are served with:
 //!
-//! A body whose frames wait is still bounded by the header timeout between two of its frames, so
-//! a surface full of partial bodies sheds them rather than holding them. The budget is never less
-//! than one body, so a single request of `body_bytes` always fits. The probes and the streaming
-//! routes, whose body is a conversation, are exempt, as they are from the request budget.
+//! | The caller is                              | Charged to            | How                                                         |
+//! | ------------------------------------------ | --------------------- | ----------------------------------------------------------- |
+//! | authenticated                              | `inflight_body_bytes` | a declared length at once, past it refused `overloaded`     |
+//! | authenticated, its body of no known length | the same              | each frame as it is read, waiting for room                  |
+//! | let through and not known                  | a share apart         | each frame as it is read, whatever length is declared       |
+//! | refused                                    | nothing               | its body is read and thrown away ([`Reservation::refused`]) |
+//!
+//! The share of those nobody knows, a token endpoint's callers, is [`UNKNOWN_SHARE`] of
+//! `inflight_body_bytes`, beside it and never less than one body; the whole of it where the
+//! surface can authenticate nobody, and there is no one to keep the rest for.
+//!
+//! A body whose frames wait is still bounded by the header timeout between two of its frames and
+//! by the request's own, so a surface full of partial bodies sheds them rather than holding them.
+//! The budget is never less than one body, so a single request of `body_bytes` always fits. The
+//! probes and the streaming routes, whose body is a conversation, are exempt, as they are from the
+//! request budget.
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::middleware::Next;
 use axum::response::Response;
-use http_body::Frame;
+use http_body::{Body as _, Frame};
+use http_body_util::BodyExt as _;
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
 
 /// The answer's message once the budget is spent.
 pub(crate) const OVERLOADED_BODIES: &str =
     "the surface holds as many request bytes in flight as it is allowed to";
 
+/// What part of `inflight_body_bytes` the callers nobody knows have, beside it: one in this many.
+const UNKNOWN_SHARE: usize = 4;
+
+/// How many bodies of refused requests a surface reads to their end at once. They are thrown away
+/// as they are read and hold no memory: what is bounded is how many are waited for, which one
+/// HTTP/2 connection could otherwise open without end.
+const REFUSED_BODIES: usize = 64;
+
+/// How long the rest of a refused request's body is read for, at most (BUG-0395).
+///
+/// An answer given before the body is read, on a connection then closed with the body still
+/// arriving, makes the kernel reset the connection, and a client still sending, or a proxy in
+/// front of it, sees the reset rather than the answer. Reading what is left lets the answer
+/// through; a body that does not arrive in time is cut off.
+const LINGER_TIME: Duration = Duration::from_secs(5);
+
+/// A number of bytes requests are charged to.
+#[derive(Clone)]
+struct Share {
+    semaphore: Arc<Semaphore>,
+    /// Every permit it holds: what one charge is clamped to.
+    total: u32,
+}
+
+impl Share {
+    fn of(bytes: usize) -> Self {
+        let total = bytes.clamp(1, Semaphore::MAX_PERMITS.min(u32::MAX as usize));
+        let total = u32::try_from(total).unwrap_or(u32::MAX);
+        Self {
+            semaphore: Arc::new(Semaphore::new(total as usize)),
+            total,
+        }
+    }
+
+    fn weight(&self, bytes: u64) -> u32 {
+        u32::try_from(bytes).unwrap_or(u32::MAX).min(self.total)
+    }
+
+    /// Room for `bytes`, when there is now.
+    fn now(&self, bytes: u64) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.semaphore)
+            .try_acquire_many_owned(self.weight(bytes))
+            .ok()
+    }
+
+    /// Room for `bytes`, once there is.
+    fn later(&self, bytes: u64) -> Acquiring {
+        Box::pin(Arc::clone(&self.semaphore).acquire_many_owned(self.weight(bytes)))
+    }
+}
+
 /// One surface's budget of request bytes in flight.
 pub(crate) struct Budget {
-    semaphore: Arc<Semaphore>,
-    /// Every permit the budget holds: what one charge is clamped to.
-    total: u32,
+    known: Share,
+    unknown: Share,
+    /// The refused requests whose bodies are read now ([`REFUSED_BODIES`]).
+    refused: Arc<Semaphore>,
     /// The paths outside it: the probes and the streaming routes.
     exempt: Arc<[String]>,
     /// The surface it bounds, as its refusals are said.
@@ -47,110 +111,181 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
-    /// A budget of `inflight` bytes, never less than one body of `body_bytes`.
+    /// A budget of `inflight` bytes for the callers the surface knows, never less than one body of
+    /// `body_bytes`, and of a share beside it for the others: a part of it where the surface
+    /// `authenticates`, all of it where nobody can be known.
     pub(crate) fn new(
         surface: &'static str,
         inflight: usize,
         body_bytes: usize,
+        authenticates: bool,
         exempt: Vec<String>,
     ) -> Arc<Self> {
-        let total = inflight
-            .max(body_bytes)
-            .clamp(1, Semaphore::MAX_PERMITS.min(u32::MAX as usize));
-        let total = u32::try_from(total).unwrap_or(u32::MAX);
+        let share = if authenticates {
+            inflight / UNKNOWN_SHARE
+        } else {
+            inflight
+        };
         Arc::new(Self {
-            semaphore: Arc::new(Semaphore::new(total as usize)),
-            total,
+            known: Share::of(inflight.max(body_bytes)),
+            unknown: Share::of(share.max(body_bytes)),
+            refused: Arc::new(Semaphore::new(REFUSED_BODIES)),
             exempt: exempt.into(),
             surface,
             shedding: permguard_core::shedding::Episode::new(),
         })
     }
+}
 
-    fn weight(&self, bytes: u64) -> u32 {
-        u32::try_from(bytes).unwrap_or(u32::MAX).min(self.total)
+/// What a request is charged to, and what it holds of it.
+struct Charge {
+    /// Where its next frame is taken from; `None` when nothing more is charged.
+    to: Option<Share>,
+    held: Vec<OwnedSemaphorePermit>,
+}
+
+/// The reservation of one request with its surface's [`Budget`], an extension of the request: opened
+/// as that of a caller nobody knows, which the boundary that knows its caller, or refuses it,
+/// changes before the body is read.
+#[derive(Clone)]
+pub(crate) struct Reservation {
+    budget: Arc<Budget>,
+    charge: Arc<Mutex<Charge>>,
+}
+
+impl Reservation {
+    fn open(budget: Arc<Budget>, exempt: bool) -> Self {
+        let to = (!exempt).then(|| budget.unknown.clone());
+        Self {
+            budget,
+            charge: Arc::new(Mutex::new(Charge {
+                to,
+                held: Vec::new(),
+            })),
+        }
     }
 
-    /// The bytes free now: what a test reads.
-    #[cfg(test)]
-    fn available(&self) -> usize {
-        self.semaphore.available_permits()
+    fn charge(&self) -> MutexGuard<'_, Charge> {
+        self.charge.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Nothing is held and nothing more is charged.
+    fn close(&self) {
+        let mut charge = self.charge();
+        charge.to = None;
+        charge.held.clear();
+    }
+
+    /// Whether `request`, whose caller is authenticated, has room among those of the callers the
+    /// surface knows: its declared length, taken now, or its frames as they are read. Without room
+    /// for the length it is to be refused `overloaded`.
+    pub(crate) fn known(request: &http::Request<Body>) -> bool {
+        let Some(reservation) = request.extensions().get::<Self>() else {
+            return true;
+        };
+        let mut charge = reservation.charge();
+        // Exempt: nothing is charged.
+        if charge.to.is_none() {
+            return true;
+        }
+        let share = &reservation.budget.known;
+        let Some(length) = declared(request.headers()) else {
+            charge.to = Some(share.clone());
+            return true;
+        };
+        charge.to = None;
+        if length == 0 {
+            return true;
+        }
+        let Some(permit) = share.now(length) else {
+            crate::shed(
+                &reservation.budget.shedding,
+                reservation.budget.surface,
+                "request_bytes",
+                "refusing requests: the surface holds as many request bytes in flight as it is \
+                 allowed to",
+            );
+            return false;
+        };
+        charge.held.push(permit);
+        true
+    }
+
+    /// Closes the reservation of `request`, which is refused, and reads what is left of its body
+    /// beside the answer, which waits for nothing: thrown away, charged to nobody, for
+    /// [`LINGER_TIME`] at most, and only while the surface reads fewer than [`REFUSED_BODIES`].
+    /// A body not read is dropped: HTTP/2 ends its stream with the answer, and HTTP/1.1 closes the
+    /// connection after it.
+    pub(crate) fn refused(request: http::Request<Body>) {
+        let (parts, mut body) = request.into_parts();
+        let Some(reservation) = parts.extensions.get::<Self>() else {
+            return;
+        };
+        reservation.close();
+        // A client that waits to be asked for its body has sent none, and is not asked.
+        let waits = parts
+            .headers
+            .get(http::header::EXPECT)
+            .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"100-continue"));
+        if waits || body.is_end_stream() {
+            return;
+        }
+        let Ok(reading) = Arc::clone(&reservation.budget.refused).try_acquire_owned() else {
+            return;
+        };
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(LINGER_TIME, async {
+                while let Some(Ok(_)) = body.frame().await {}
+            })
+            .await;
+            drop(body);
+            drop(reading);
+        });
     }
 }
 
-/// The permits one request holds: shared by the request and its body, released when both went.
-type Held = Arc<Mutex<Vec<OwnedSemaphorePermit>>>;
+/// The length a request declares for its body, when it declares one.
+fn declared(headers: &http::HeaderMap) -> Option<u64> {
+    headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+}
 
-/// Charges `request` to `budget` until its answer is given.
+/// Opens the reservation of `request` with `budget`, and closes it when its answer is given.
 pub(crate) async fn charge(
     budget: Arc<Budget>,
     request: http::Request<Body>,
     next: Next,
 ) -> Response {
-    if budget
+    let exempt = budget
         .exempt
         .iter()
-        .any(|path| path == request.uri().path())
-    {
-        return next.run(request).await;
-    }
-    let held: Held = Arc::default();
-    let declared = request
-        .headers()
-        .get(http::header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
-    let request = match declared {
-        Some(0) => request,
-        Some(length) => {
-            match Arc::clone(&budget.semaphore).try_acquire_many_owned(budget.weight(length)) {
-                Ok(permit) => held
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(permit),
-                Err(_) => {
-                    let grpc = request
-                        .headers()
-                        .get(http::header::CONTENT_TYPE)
-                        .and_then(|value| value.to_str().ok())
-                        .is_some_and(|value| value.starts_with("application/grpc"));
-                    crate::shed(
-                        &budget.shedding,
-                        budget.surface,
-                        "request_bytes",
-                        "refusing requests: the surface holds as many request bytes in flight as \
-                         it is allowed to",
-                    );
-                    return crate::gate::unavailable(OVERLOADED_BODIES, grpc);
-                }
-            }
-            request
-        }
-        // No declared length: each frame is charged as it is read.
-        None => {
-            let (parts, body) = request.into_parts();
-            let charged = Charged {
-                inner: body,
-                budget: Arc::clone(&budget),
-                held: Arc::clone(&held),
-                waiting: None,
-                frame: None,
-            };
-            http::Request::from_parts(parts, Body::new(charged))
-        }
+        .any(|path| path == request.uri().path());
+    let reservation = Reservation::open(budget, exempt);
+    let (mut parts, body) = request.into_parts();
+    parts.extensions.insert(reservation.clone());
+    let body = if exempt {
+        body
+    } else {
+        Body::new(Charged {
+            inner: body,
+            reservation: reservation.clone(),
+            waiting: None,
+            frame: None,
+        })
     };
-    let response = next.run(request).await;
-    drop(held);
+    let response = next.run(http::Request::from_parts(parts, body)).await;
+    reservation.close();
     response
 }
 
 type Acquiring = Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + Send>>;
 
-/// A body charged to its surface's budget frame by frame.
+/// A body whose frames are charged to its request's reservation as they are read.
 struct Charged {
     inner: Body,
-    budget: Arc<Budget>,
-    held: Held,
+    reservation: Reservation,
     /// The room a frame waits for, and the frame.
     waiting: Option<Acquiring>,
     frame: Option<Frame<Bytes>>,
@@ -168,12 +303,13 @@ impl http_body::Body for Charged {
         if let Some(waiting) = this.waiting.as_mut() {
             let acquired = ready!(waiting.as_mut().poll(context));
             this.waiting = None;
-            if let Ok(permit) = acquired {
-                this.held
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(permit);
+            let mut charge = this.reservation.charge();
+            if let Ok(permit) = acquired
+                && charge.to.is_some()
+            {
+                charge.held.push(permit);
             }
+            drop(charge);
             return Poll::Ready(this.frame.take().map(Ok));
         }
         let frame = match ready!(Pin::new(&mut this.inner).poll_frame(context)) {
@@ -181,20 +317,17 @@ impl http_body::Body for Charged {
             other => return Poll::Ready(other),
         };
         let bytes = frame.data_ref().map_or(0, Bytes::len) as u64;
-        if bytes == 0 {
+        let mut charge = this.reservation.charge();
+        let Some(share) = charge.to.clone().filter(|_| bytes > 0) else {
+            return Poll::Ready(Some(Ok(frame)));
+        };
+        if let Some(permit) = share.now(bytes) {
+            charge.held.push(permit);
             return Poll::Ready(Some(Ok(frame)));
         }
-        let weight = this.budget.weight(bytes);
-        let semaphore = Arc::clone(&this.budget.semaphore);
-        if let Ok(permit) = Arc::clone(&semaphore).try_acquire_many_owned(weight) {
-            this.held
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(permit);
-            return Poll::Ready(Some(Ok(frame)));
-        }
+        drop(charge);
         this.frame = Some(frame);
-        this.waiting = Some(Box::pin(semaphore.acquire_many_owned(weight)));
+        this.waiting = Some(share.later(bytes));
         // Polled once now, so its waker is registered.
         self.poll_frame(context)
     }
@@ -215,7 +348,6 @@ mod tests {
     use super::*;
     use axum::Router;
     use axum::routing::post;
-    use http_body_util::BodyExt as _;
     use tower_service::Service as _;
 
     /// A surface whose one route holds its request until `release` is notified.
@@ -232,9 +364,24 @@ mod tests {
                 }),
             )
             .route("/health", post(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(known))
             .layer(axum::middleware::from_fn(move |request, next| {
                 charge(Arc::clone(&budget), request, next)
             }))
+    }
+
+    /// The boundary of a surface whose callers are all known.
+    async fn known(request: http::Request<Body>, next: Next) -> Response {
+        if Reservation::known(&request) {
+            next.run(request).await
+        } else {
+            crate::gate::unavailable(OVERLOADED_BODIES, false)
+        }
+    }
+
+    /// The bytes free now for the callers the surface knows.
+    fn available(budget: &Budget) -> usize {
+        budget.known.semaphore.available_permits()
     }
 
     fn declared(path: &str, bytes: usize) -> http::Request<Body> {
@@ -248,15 +395,15 @@ mod tests {
     /// its answer; past the budget it is refused `overloaded` at once, and the probes are exempt.
     #[tokio::test]
     async fn a_declared_body_is_charged_until_its_answer_and_refused_past_the_budget() {
-        let budget = Budget::new("test", 1_000, 600, vec!["/health".to_owned()]);
+        let budget = Budget::new("test", 1_000, 600, true, vec!["/health".to_owned()]);
         let release = Arc::new(tokio::sync::Notify::new());
         let mut router = surface(Arc::clone(&budget), Arc::clone(&release));
 
         let first = tokio::spawn(router.call(declared("/decide", 600)));
-        while budget.available() == 1_000 {
+        while available(&budget) == 1_000 {
             tokio::task::yield_now().await;
         }
-        assert_eq!(budget.available(), 400, "charged its declared length");
+        assert_eq!(available(&budget), 400, "charged its declared length");
 
         let refused = router
             .call(declared("/decide", 500))
@@ -283,14 +430,14 @@ mod tests {
         release.notify_one();
         let answered = first.await.expect("joined").expect("an answer");
         assert_eq!(answered.status(), http::StatusCode::OK);
-        assert_eq!(budget.available(), 1_000, "released with the answer");
+        assert_eq!(available(&budget), 1_000, "released with the answer");
     }
 
     /// BUG-0056: a body with no declared length is charged frame by frame, a frame past the
     /// budget waits for room, and everything is released with the answer.
     #[tokio::test]
     async fn an_undeclared_body_is_charged_frame_by_frame() {
-        let budget = Budget::new("test", 100, 80, Vec::new());
+        let budget = Budget::new("test", 100, 80, true, Vec::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let mut router = surface(Arc::clone(&budget), Arc::clone(&release));
         let undeclared = |bytes: usize| {
@@ -300,10 +447,10 @@ mod tests {
         };
 
         let first = tokio::spawn(router.call(undeclared(80)));
-        while budget.available() == 100 {
+        while available(&budget) == 100 {
             tokio::task::yield_now().await;
         }
-        assert_eq!(budget.available(), 20);
+        assert_eq!(available(&budget), 20);
         let second = tokio::spawn(router.call(undeclared(50)));
         for _ in 0..50 {
             tokio::task::yield_now().await;
@@ -323,7 +470,7 @@ mod tests {
             .expect("read")
             .to_bytes();
         assert_eq!(&body[..], b"50", "the whole body was read");
-        assert_eq!(budget.available(), 100, "released with the answers");
+        assert_eq!(available(&budget), 100, "released with the answers");
     }
 
     /// A body of one frame, with no declared length.
@@ -341,11 +488,23 @@ mod tests {
         }
     }
 
-    /// The budget is never less than one body.
+    /// The budget is never less than one body, for those the surface knows and for the others, who
+    /// have a part of it, and all of it where nobody can be known.
     #[test]
-    fn the_budget_holds_one_body_at_least() {
-        assert_eq!(Budget::new("test", 10, 600, Vec::new()).total, 600);
-        assert_eq!(Budget::new("test", 1_000, 600, Vec::new()).total, 1_000);
+    fn each_share_holds_one_body_at_least() {
+        for (inflight, body, authenticates, known, unknown) in [
+            (10, 600, true, 600, 600),
+            (1_000, 600, true, 1_000, 600),
+            (4_000, 600, true, 4_000, 1_000),
+            (4_000, 600, false, 4_000, 4_000),
+        ] {
+            let budget = Budget::new("test", inflight, body, authenticates, Vec::new());
+            assert_eq!(
+                (budget.known.total, budget.unknown.total),
+                (known, unknown),
+                "{inflight} bytes, one body {body}, authenticates: {authenticates}"
+            );
+        }
     }
 
     /// What a test's subscriber is given, as text.
@@ -390,11 +549,11 @@ mod tests {
         // of another test of this process, which has no subscriber, would leave the end unsaid.
         let _beside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
-        let budget = Budget::new("bytes", 1_000, 600, Vec::new());
+        let budget = Budget::new("bytes", 1_000, 600, true, Vec::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let mut router = surface(Arc::clone(&budget), Arc::clone(&release));
         let first = tokio::spawn(router.call(declared("/decide", 600)));
-        while budget.available() == 1_000 {
+        while available(&budget) == 1_000 {
             tokio::task::yield_now().await;
         }
 

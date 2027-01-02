@@ -458,12 +458,16 @@ Below discovery sit two more layers, in the ledger rather than on the wire: a **
 The examples are about those.
 
 A plane parses a request into many times its bytes, so the memory to provision follows the request bytes it holds in flight, not the requests alone.
-`limits.body_bytes` (1 MiB) bounds one body, `limits.concurrent_requests` (256) how many are served at once, and `limits.inflight_body_bytes` (16 MiB, never less than one body) how many body bytes every request in flight holds together: past it a request declaring its length is refused `overloaded`, and the frames of one that does not wait for room.
+`limits.body_bytes` (1 MiB) bounds one body, `limits.concurrent_requests` (256) how many are served at once, and `limits.inflight_body_bytes` (16 MiB, never less than one body) how many body bytes the requests of authenticated callers hold together: past it a request declaring its length is refused `overloaded`, and the frames of one that does not wait for room.
+Callers let through and not known, as those of a token endpoint or of a public grant, never take from it: they have a share beside it, a quarter as large and never less than one body, where the frames of their bodies wait for room whatever length they declare.
+On a surface that can authenticate nobody, the share is as large as the whole.
+A refused request is answered at once and holds nothing: the rest of its body is read and thrown away for 5 s at most, for 64 requests at a time, and otherwise its HTTP/1.1 connection is closed after the answer and its HTTP/2 stream ended with it.
+A caller nobody knows still holds one of the request slots while its body comes, until `limits.header_timeout` passes without a byte of it and until `limits.request_timeout` in any case.
 A decision or event tail that waits for its next record holds a request slot while it waits: each of the two streams lets at most a quarter of `limits.concurrent_requests` wait, so half of the Control Plane's slots stay for everything else, and a wait ends 5 s before `limits.request_timeout`, at most 25 s, which discovery announces as `max_wait_ms`.
 Work that waits on a disk, on S3, on PostgreSQL or on a Vault never runs on an async worker: every surface runs its store calls, the Control Plane's catalog and policy transfers included, in pools of `PERMGUARD_MAX_BLOCKING` (64) at once, and a full pool refuses at once, `overloaded` (503), as the surface's own budget does, rather than queue behind work it cannot bound; a request's PostgreSQL statements end at `limits.request_timeout` (30 s).
 A server's runtime lends blocking threads for every one of those pools at once, the Data Plane's evaluation slots and a reserve of 64 besides, never fewer than 512, so a pool with a free slot never waits for a thread.
 One address holds at most `limits.connections_per_peer` (512) of the connection pool, an IPv6 caller counted by its /64 and an IPv4-mapped address as the IPv4 address it carries, `limits.peer_exempt` freeing a known address or range; an HTTP/2 connection with no stream open for five minutes is closed with GOAWAY, a stream that stays open, a watch, untouched.
-Provision for `inflight_body_bytes` times the parse amplification `scripts/sec/stress-payload.sh` measures, some ninety for JSON; on Linux the data plane's binaries allocate with jemalloc, whose background threads return the memory of a burst to the system once the plane is idle.
+Provision for `inflight_body_bytes`, and the share beside it, times the parse amplification `scripts/sec/stress-payload.sh` measures, some ninety for JSON; on Linux the data plane's binaries allocate with jemalloc, whose background threads return the memory of a burst to the system once the plane is idle.
 
 ## Five minutes
 

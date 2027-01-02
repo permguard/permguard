@@ -393,8 +393,8 @@ fn refuse<E: 'static>(
     refused: Response<Body>,
     grpc: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Response<Body>, E>> + Send>> {
-    let body = request.into_body();
-    Box::pin(async move { Ok(crate::gate::answered(body, refused, grpc).await) })
+    let answered = crate::gate::answered(request, refused, grpc);
+    Box::pin(async move { Ok(answered) })
 }
 
 #[cfg(test)]

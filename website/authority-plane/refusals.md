@@ -99,7 +99,7 @@ Two limits still meet that weight, in one request and in one change, and one mee
 **One request is read up to `limits.body_bytes`**, 1048576 bytes unless the Authority Plane's configuration says otherwise.
 A create, an update or an `apply` past it is refused `body_too_large`, `413` over HTTP and `INVALID_ARGUMENT` over gRPC, and the refusal names the setting.
 A source with its 16 CRLs of 256 KiB each makes a request of some 5.8 MB, so it takes a `limits.body_bytes` of 6291456, 6 MiB, or more.
-`limits.inflight_body_bytes`, 16777216 unless it is set, is what every request being read holds together: a server does not start with one below `limits.body_bytes`, and several large requests at once need more of it.
+`limits.inflight_body_bytes`, 16777216 unless it is set, is what the requests of authenticated callers hold together while they are read: a server does not start with one below `limits.body_bytes`, and several large requests at once need more of it.
 
 **An `export` that its own `apply` would not take back is refused** `export_too_large`, and no file is written.
 The refusal says what the document weighs and the value of `limits.body_bytes` that takes it: set it, restart the Authority Plane and export again.

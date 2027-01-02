@@ -15,7 +15,7 @@
 //! | `request_timeout` | time spent serving one request | a handler, or a body, that never ends |
 //! | `concurrent_requests` | requests in flight | arriving faster than they can be served |
 //! | `body_bytes` | bytes read from one body | announcing a megabyte and sending a gigabyte |
-//! | `inflight_body_bytes` | body bytes of every request in flight | many near-cap bodies at once, each parsed into many times its size |
+//! | `inflight_body_bytes` | body bytes of the requests in flight, those of callers nobody knows apart | many near-cap bodies at once, each parsed into many times its size |
 //! | `connections_per_peer` | sockets held by one address | one client occupying the whole pool |
 //! | `header_bytes` | bytes of one request head | a header stuffed until memory notices |
 //! | `header_fields` | fields of one request head | a head of many small fields, each a parse and an allocation |
@@ -257,7 +257,8 @@ impl Limits {
         self
     }
 
-    /// Bounds how many body bytes every request in flight carries together.
+    /// Bounds how many body bytes the requests in flight of authenticated callers carry together;
+    /// those of the callers a surface does not know have a share beside it.
     pub fn with_inflight_body_bytes(mut self, bytes: usize) -> Self {
         self.inflight_body_bytes = bytes;
         self
@@ -348,9 +349,9 @@ impl Limits {
             .then_some((self.body_bytes, self.inflight_body_bytes))
     }
 
-    /// How many body bytes the surface holds in flight at once: never less than one body, which a
-    /// plane whose protocol needs a larger one raises above the configured bound
-    /// (`PlaneModule::limits`).
+    /// How many body bytes of authenticated callers the surface holds in flight at once: never less
+    /// than one body, which a plane whose protocol needs a larger one raises above the configured
+    /// bound (`PlaneModule::limits`).
     pub fn inflight_body_bytes(&self) -> usize {
         self.inflight_body_bytes.max(self.body_bytes)
     }

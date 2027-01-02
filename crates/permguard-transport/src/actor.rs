@@ -188,15 +188,12 @@ where
             Ok(Some((scheme, token))) => (scheme, Some(token)),
             Ok(None) => (TokenScheme::Bearer, None),
             Err((denial, challenged)) => {
-                let body = request.into_body();
-                return Box::pin(async move {
-                    let refusal = if challenged {
-                        token_refused(denial, grpc, TokenScheme::Bearer)
-                    } else {
-                        crate::gate::refused(denial, grpc)
-                    };
-                    Ok(crate::gate::answered(body, refusal, grpc).await)
-                });
+                let refusal = if challenged {
+                    token_refused(denial, grpc, TokenScheme::Bearer)
+                } else {
+                    crate::gate::refused(denial, grpc)
+                };
+                return refuse(request, refusal, grpc);
             }
         };
         // The proof that goes with a token, read only beside one: on the token endpoint's own
@@ -204,13 +201,9 @@ where
         let proof = match bearer.as_ref().map(|_| proof_of(&request)).transpose() {
             Ok(proof) => proof.flatten(),
             Err(denial) => {
-                let body = request.into_body();
-                let nonce = self.authenticator.dpop_nonce();
-                return Box::pin(async move {
-                    let mut refusal = crate::gate::refused(denial, grpc);
-                    give_nonce(&mut refusal, nonce.as_deref());
-                    Ok(crate::gate::answered(body, refusal, grpc).await)
-                });
+                let mut refusal = crate::gate::refused(denial, grpc);
+                give_nonce(&mut refusal, self.authenticator.dpop_nonce().as_deref());
+                return refuse(request, refusal, grpc);
             }
         };
         // How the listener proves a caller's key, attached by the transport outside this layer;
@@ -253,24 +246,24 @@ where
                         .as_ref()
                         .is_some_and(|open| !names(open, request.uri().path())) =>
             {
-                let body = request.into_body();
-                Box::pin(async move {
-                    let denial = permguard_core::AccessDenial::unauthenticated(
-                        "this listener admits a connection without a certificate only for a \
-                         bearer token to authenticate its requests: present a certificate or a \
-                         token",
+                let denial = permguard_core::AccessDenial::unauthenticated(
+                    "this listener admits a connection without a certificate only for a bearer \
+                     token to authenticate its requests: present a certificate or a token",
+                );
+                let mut refusal = crate::gate::refused(denial, grpc);
+                if !grpc {
+                    refusal.headers_mut().append(
+                        http::header::WWW_AUTHENTICATE,
+                        http::HeaderValue::from_static(
+                            permguard_core::api::BEARER_REQUIRED_CHALLENGE,
+                        ),
                     );
-                    let mut refusal = crate::gate::refused(denial, grpc);
-                    if !grpc {
-                        refusal.headers_mut().append(
-                            http::header::WWW_AUTHENTICATE,
-                            http::HeaderValue::from_static(
-                                permguard_core::api::BEARER_REQUIRED_CHALLENGE,
-                            ),
-                        );
-                    }
-                    Ok(crate::gate::answered(body, refusal, grpc).await)
-                })
+                }
+                refuse(request, refusal, grpc)
+            }
+            Ok(actor) if !has_room(&actor, &request) => {
+                let nonce = dpop.then(|| self.authenticator.dpop_nonce()).flatten();
+                refuse(request, no_room(nonce.as_deref(), grpc), grpc)
             }
             Ok(actor) => {
                 let by_token =
@@ -322,6 +315,11 @@ where
                         settled = authenticator.authenticate(&presenting.presented());
                     }
                     match settled {
+                        Ok(actor) if !has_room(&actor, &request) => {
+                            let nonce = dpop.then(|| authenticator.dpop_nonce()).flatten();
+                            let refusal = no_room(nonce.as_deref(), grpc);
+                            Ok(crate::gate::answered(request, refusal, grpc))
+                        }
                         Ok(actor) => {
                             let called = crate::idempotency::Called::of(&request);
                             request.extensions_mut().insert(called);
@@ -334,7 +332,6 @@ where
                         }
                         Err(denial) => {
                             let pending = denial.is_pending();
-                            let body = request.into_body();
                             let mut refusal = if pending {
                                 crate::gate::refused(denial, grpc)
                             } else {
@@ -349,7 +346,7 @@ where
                             if dpop {
                                 give_nonce(&mut refusal, authenticator.dpop_nonce().as_deref());
                             }
-                            Ok(crate::gate::answered(body, refusal, grpc).await)
+                            Ok(crate::gate::answered(request, refusal, grpc))
                         }
                     }
                 })
@@ -363,19 +360,39 @@ where
                 );
                 let challenged = presenting.bearer.is_some();
                 let nonce = dpop.then(|| self.authenticator.dpop_nonce()).flatten();
-                let body = request.into_body();
-                Box::pin(async move {
-                    let mut refusal = if challenged {
-                        token_refused(denial, grpc, scheme)
-                    } else {
-                        crate::gate::refused(denial, grpc)
-                    };
-                    give_nonce(&mut refusal, nonce.as_deref());
-                    Ok(crate::gate::answered(body, refusal, grpc).await)
-                })
+                let mut refusal = if challenged {
+                    token_refused(denial, grpc, scheme)
+                } else {
+                    crate::gate::refused(denial, grpc)
+                };
+                give_nonce(&mut refusal, nonce.as_deref());
+                refuse(request, refusal, grpc)
             }
         }
     }
+}
+
+/// `refusal` to `request`, before any handler.
+fn refuse<E: 'static>(
+    request: Request<Body>,
+    refusal: Response<Body>,
+    grpc: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Response<Body>, E>> + Send>> {
+    let answered = crate::gate::answered(request, refusal, grpc);
+    Box::pin(async move { Ok(answered) })
+}
+
+/// What a caller the surface knows is answered when its body has no room among theirs.
+fn no_room(nonce: Option<&str>, grpc: bool) -> Response<Body> {
+    let mut refusal = crate::gate::unavailable(crate::inflight::OVERLOADED_BODIES, grpc);
+    give_nonce(&mut refusal, nonce);
+    refusal
+}
+
+/// Whether the body of `request` has room: an authenticated caller's is charged here to those the
+/// surface knows, and any other's stays on the share of those it does not (D-052).
+fn has_room(actor: &Actor, request: &Request<Body>) -> bool {
+    !matches!(actor, Actor::Authenticated(_)) || crate::inflight::Reservation::known(request)
 }
 
 /// What a request presented, kept for as long as its authentication may be asked again.

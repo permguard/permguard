@@ -16,33 +16,21 @@ use http::{Request, Response, StatusCode};
 
 use permguard_core::AccessDenial;
 
-/// `response`, once the request's `body` is read and dropped. A refusal decided before the body
-/// is read is the point of every refusal here; answering while the body still sits unread in the
-/// socket closes the connection with a reset, and a proxy in front, a port published by Docker
-/// or a load balancer, may hand the client that reset in place of the answer. The body was
-/// bounded by the surface's limits before it reached any gate, so reading it costs what a
-/// served request costs, and a body past the limit ends the read where the limit does.
-pub(crate) async fn drained(mut body: Body, response: Response<Body>) -> Response<Body> {
-    use http_body_util::BodyExt as _;
-
-    while let Some(frame) = body.frame().await {
-        if frame.is_err() {
-            break;
-        }
+/// `response` to `request`, which is refused, in place of whatever it asked: at once, whatever its
+/// body does. Over HTTP what is left of the body is read and thrown away beside the answer, for a
+/// time and for a number of requests ([`crate::inflight::Reservation::refused`]): a connection closed
+/// with the body still unread is reset, and a proxy in front, a port published by Docker or a load
+/// balancer, may hand the client that reset in place of the answer. A gRPC call travels on one
+/// HTTP/2 stream, which the answer ends without touching the connection or anything a proxy sees.
+pub(crate) fn answered(
+    request: Request<Body>,
+    response: Response<Body>,
+    grpc: bool,
+) -> Response<Body> {
+    if !grpc {
+        crate::inflight::Reservation::refused(request);
     }
     response
-}
-
-/// `response` to a refused request: over gRPC at once, over HTTP once `body` is [`drained`]. A
-/// gRPC call travels on one HTTP/2 stream, which the answer ends without touching the connection
-/// or anything a proxy sees, and a streaming call's body, a membership session's PeerChannel,
-/// never ends by itself: reading it first would hold the refusal until the request's deadline.
-pub(crate) async fn answered(body: Body, response: Response<Body>, grpc: bool) -> Response<Body> {
-    if grpc {
-        drop(body);
-        return response;
-    }
-    drained(body, response).await
 }
 
 /// The answer a denial renders as, in the caller's own protocol.
@@ -324,81 +312,6 @@ mod tests {
 
     use super::*;
     use http_body_util::BodyExt as _;
-    use std::sync::Arc;
-
-    /// A gRPC refusal is answered at once, whatever its body: a streaming call's body never ends
-    /// by itself, and the answer ends its stream alone.
-    #[tokio::test]
-    async fn a_grpc_refusal_is_answered_without_waiting_for_a_body_that_never_ends() {
-        /// A request body that never ends, as a streaming call's.
-        struct Endless;
-        impl http_body::Body for Endless {
-            type Data = axum::body::Bytes;
-            type Error = std::io::Error;
-            fn poll_frame(
-                self: std::pin::Pin<&mut Self>,
-                _: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>>
-            {
-                std::task::Poll::Pending
-            }
-        }
-        let endless = Body::new(Endless);
-        let answered = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            answered(
-                endless,
-                refused(AccessDenial::unauthenticated("nobody"), true),
-                true,
-            ),
-        )
-        .await
-        .expect("answered before the body ends");
-        assert_eq!(
-            answered
-                .headers()
-                .get("grpc-status")
-                .and_then(|value| value.to_str().ok()),
-            Some("16"),
-            "unauthenticated"
-        );
-    }
-
-    /// A refusal is answered once the body is read to its end: nothing is left unread in the
-    /// socket to turn the answer into a reset at a proxy.
-    #[tokio::test]
-    async fn a_refusal_is_answered_after_the_body_is_read() {
-        let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = Arc::clone(&frames);
-        let body = Body::new(
-            http_body_util::Full::new(axum::body::Bytes::from_static(b"{\"name\":\"x\"}"))
-                .map_frame(move |frame| {
-                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    frame
-                }),
-        );
-        let answered = drained(
-            body,
-            refused(AccessDenial::unauthenticated("nobody"), false),
-        )
-        .await;
-        assert_eq!(
-            frames.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the body's frame was read before the answer"
-        );
-        assert_eq!(answered.status(), StatusCode::UNAUTHORIZED);
-        let text = answered
-            .into_body()
-            .collect()
-            .await
-            .expect("a body")
-            .to_bytes();
-        assert!(
-            String::from_utf8_lossy(&text).contains("unauthenticated"),
-            "the answer is the refusal's"
-        );
-    }
 
     fn ask(content_type: &str, denial: AccessDenial) -> Response<Body> {
         let request = Request::builder()
