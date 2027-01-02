@@ -22,14 +22,16 @@
 //! | a token is revocable until a clock skew past its expiry | [`TokenStore::invalidate`]          |
 //! | a list retires once every entry is drawn and every token it holds has expired, an open one never, and its tokens are forgotten with it | [`TokenStore::retire_expired`] |
 //! | the revision rises with every change, never otherwise  | [`TokenStore::revision`]             |
-//! | a JWT's `jti` is spent once an issuer, whichever source admits it, with the token it obtains, kept until a clock skew past its JWT's `exp` and the leeway, [`MAX_SPENT_PER_SOURCE`] unexpired a source at most | [`TokenStore::issue`], [`TokenStore::spending`] |
+//! | a JWT's `jti` is spent once an issuer, whichever source admits it, with the token it obtains, kept for [`spent_kept`] past its JWT's `exp` and the leeway, [`MAX_SPENT_PER_SOURCE`] unexpired a source at most | [`TokenStore::issue`], [`TokenStore::spending`], [`TokenStore::retire_expired`] |
 //! | a certificate that a CRL may revoke is kept with the first token given on it, once a source, until it and the clock skew end, whatever becomes of its tokens, [`MAX_CERTIFICATES_PER_SOURCE`] a source at most | [`TokenStore::issue`], [`TokenStore::certificates`] |
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_core::authz::AuthorizationDetail;
 use permguard_core::identifier::{PermguardId, Tenant, Uuid};
+use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::operations::mutation::{Applying, Domain, Observed};
+use permguard_host::time::PERSIST_EVERY;
 use permguard_host_core::ids::OperationId;
 use permguard_objects::status_list::StatusList;
 
@@ -55,6 +57,20 @@ pub const MAX_SPENT_PER_SOURCE: usize = 100_000;
 /// not recorded yet is refused `rate_limited` until records end. One recorded already is served,
 /// and no other source is touched.
 pub const MAX_CERTIFICATES_PER_SOURCE: usize = 100_000;
+
+/// How long the tokens of a deleted tenant are kept past their expiry (D-053): a Plane accepts a
+/// token a clock skew past its `exp` by its own clock, which may be as much behind this one, and
+/// reads that it is revoked from the entry its row gives the list.
+pub const DELETED_TENANT_TOKENS_KEPT: u64 = 2 * CLOCK_SKEW;
+
+/// How long a spent `jti` is kept past its end, in seconds, with `time.max_clock_skew` at
+/// `max_clock_skew` (D-053): the clock skew, since an instance that is behind still reads the JWT
+/// as good, and what a restart does not notice of a clock set back, which is that bound and the
+/// wall time its Host had not kept yet. Set further back, the Host's clock is in anomaly, and no
+/// token is signed.
+pub const fn spent_kept(max_clock_skew: u64) -> u64 {
+    (CLOCK_SKEW + PERSIST_EVERY).saturating_add(max_clock_skew)
+}
 
 /// The entry values the Authority Plane writes (`2-security/9` The list): a token is valid until
 /// it is revoked, and a revocation is terminal. A suspended identity's tokens are revoked like any
@@ -217,7 +233,8 @@ pub struct Spent {
     /// The JWT's `iss`.
     pub issuer: String,
     pub jti: String,
-    /// When it is forgotten: its JWT's `exp` and the leeway, past which the JWT is refused anyway.
+    /// When it ends: its JWT's `exp` and the leeway, past which the JWT is refused anyway. It is
+    /// forgotten later ([`spent_kept`]).
     pub until: u64,
 }
 
@@ -400,9 +417,9 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     ) -> Result<usize, TokenError>;
 
     /// Retires every list whose entries are all drawn and whose tokens have all expired at
-    /// `now`, forgetting them, and forgets the certificates that have ended. Answers the lists
-    /// retired.
-    fn retire_expired(&self, by: &str, now: u64) -> Result<usize, TokenError>;
+    /// `now`, forgetting them, and forgets the certificates that have ended and the `jti`s spent
+    /// that ended `spent_kept` seconds ago ([`spent_kept`]). Answers the lists retired.
+    fn retire_expired(&self, by: &str, now: u64, spent_kept: u64) -> Result<usize, TokenError>;
 
     /// Retires every list, open or not, at `now`, and forgets the tokens they hold: what a `dr`
     /// restore does before the restored Authority Plane issues again (`req1-iam-community.md`
@@ -414,8 +431,9 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     /// Answers how many it retired: none when run again.
     fn retire_every_list(&self, by: &str, now: u64) -> Result<usize, TokenError>;
 
-    /// Forgets every token of `tenant`, the tenant its `sub` names, once each is a clock skew past
-    /// its expiry at `now`, until when a Plane accepts it, and on a volume the tenant's `tokens/` directory whole: the last step of deleting a
+    /// Forgets every token of `tenant`, the tenant its `sub` names, once each is
+    /// [`DELETED_TENANT_TOKENS_KEPT`] past its expiry at `now`, until when a Plane may accept it,
+    /// and on a volume the tenant's `tokens/` directory whole: the last step of deleting a
     /// tenant (`req1-iam-community.md` Tenants on the volume; D-885). Until then it forgets
     /// nothing, since a revoked token's row is what its status list entry is read from on
     /// PostgreSQL, and the same on a volume. Refused while a token of the tenant is neither

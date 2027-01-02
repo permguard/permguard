@@ -79,8 +79,8 @@ pub trait ClockMark: Send + Sync {
 }
 
 /// How far the high-water mark may run ahead of what is on the volume before it is written again:
-/// a restart misses at most this much of a backward step.
-const PERSIST_EVERY: i64 = 60;
+/// a restart misses at most this much of a backward step, beyond the bound. In seconds.
+pub const PERSIST_EVERY: u64 = 60;
 
 /// Where monotonic time comes from, so a test can move it.
 pub trait Monotonic: Send + Sync {
@@ -498,7 +498,9 @@ impl TimeGuard {
             }
             if state.anomaly.is_none() && wall > state.high_water {
                 state.high_water = wall;
-                if self.store.is_some() && wall.saturating_sub(state.persisted) >= PERSIST_EVERY {
+                if self.store.is_some()
+                    && wall.saturating_sub(state.persisted) >= PERSIST_EVERY.cast_signed()
+                {
                     state.persisted = wall;
                     persist = Some(wall);
                 }

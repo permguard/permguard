@@ -46,6 +46,8 @@ use super::{
 use crate::identity_sources::Subject;
 
 const NOW: u64 = 1_800_000_000;
+/// How long a `jti` is kept past its end with a Host's `time.max_clock_skew` at its default.
+const KEPT: u64 = super::spent_kept(permguard_core::config::DEFAULT_TIME_MAX_CLOCK_SKEW.as_secs());
 
 fn draft(name: &str) -> TokenDraft {
     TokenDraft {
@@ -225,7 +227,7 @@ fn a_certificate_is_kept_once<S: TokenStore + ?Sized>(store: &S) {
         .invalidate(None, &|_| true, "t", NOW)
         .expect("revoked");
     let later = NOW + 30 * 86_400;
-    store.retire_expired("t", later).expect("retired");
+    store.retire_expired("t", later, KEPT).expect("retired");
     assert!(store.live_tokens(later).expect("read").is_empty());
     assert_eq!(
         found(store, ACME_KEY, &["05"], later),
@@ -255,13 +257,13 @@ fn a_certificate_is_forgotten_at_its_end<S: TokenStore + ?Sized>(store: &S) {
         vec![ending.clone(), staying.clone()]
     );
     assert_eq!(found(store, ACME_KEY, &both, end), vec![staying.clone()]);
-    store.retire_expired("t", end - 1).expect("retired");
+    store.retire_expired("t", end - 1, KEPT).expect("retired");
     assert_eq!(
         found(store, ACME_KEY, &both, NOW),
         vec![ending, staying.clone()],
         "not before its end"
     );
-    store.retire_expired("t", end).expect("retired");
+    store.retire_expired("t", end, KEPT).expect("retired");
     assert_eq!(
         found(store, ACME_KEY, &both, NOW),
         vec![staying],
@@ -288,7 +290,7 @@ fn a_certificate_outlives_the_tenant_and_the_lists<S: TokenStore + ?Sized>(store
     let gone = permguard_core::identifier::Tenant::parse(tenant).expect("a tenant");
     assert_eq!(
         store
-            .remove_tenant(gone, token.expires_at + CLOCK_SKEW)
+            .remove_tenant(gone, token.expires_at + 2 * CLOCK_SKEW)
             .expect("forgotten"),
         1
     );
@@ -419,9 +421,10 @@ fn a_jti_is_spent_once<S: TokenStore + ?Sized>(store: &S) {
     ));
 }
 
-/// SEC-064 where clocks differ: a `jti` is forgotten a clock skew past its end, never before, so an
-/// instance whose clock is behind, or an issue that read the time before another did, still refuses
-/// the JWT it would admit.
+/// SEC-064 where clocks differ (D-053): a `jti` is kept past its end for the clock skew, for the 60
+/// seconds of wall time a Host may not have kept and for its 30 of `time.max_clock_skew`, so an
+/// instance whose clock is behind, or one started again under a clock set back as far as nothing
+/// notices, still refuses the JWT it would admit. Another issue forgets none.
 fn a_jti_is_kept_for_a_clock_behind<S: TokenStore + ?Sized>(store: &S) {
     let (source, corp) = ("platform/corp-idp", "https://idp.acme.com");
     let end = NOW + 360;
@@ -437,14 +440,15 @@ fn a_jti_is_kept_for_a_clock_behind<S: TokenStore + ?Sized>(store: &S) {
     store
         .issue(asserted("j-1", end), NOW)
         .expect("spent with its token");
-    // Everything that forgets, by a clock ahead: the periodic pass, and another issue.
+    // By a clock ahead, the periodic pass, which forgets, and another issue.
     let pass = |jti: &str, ahead: u64| {
-        store.retire_expired("t", ahead).expect("retired");
+        store.retire_expired("t", ahead, KEPT).expect("retired");
         store
             .issue(asserted(jti, ahead + 360), ahead)
             .expect("another jti spends");
     };
-    pass("j-2", end + CLOCK_SKEW - 1);
+    let forgotten = end + CLOCK_SKEW + 60 + 30;
+    pass("j-2", forgotten - 1);
     assert!(
         matches!(
             store.issue(asserted("j-1", end), end - 1),
@@ -452,7 +456,7 @@ fn a_jti_is_kept_for_a_clock_behind<S: TokenStore + ?Sized>(store: &S) {
         ),
         "a clock behind still admits the JWT, whose jti is kept"
     );
-    pass("j-3", end + CLOCK_SKEW);
+    pass("j-3", forgotten);
     assert_eq!(
         store.spending(source, corp, "j-1", NOW).expect("read"),
         Spending::Unspent,
@@ -485,11 +489,11 @@ fn a_deleted_tenant_is_forgotten<S: TokenStore + ?Sized>(store: &S) {
         "a revoked token not yet expired is kept"
     );
     assert_eq!(entry(store, &token), status::INVALID);
-    let past = token.expires_at + CLOCK_SKEW;
+    let past = token.expires_at + 2 * CLOCK_SKEW;
     assert_eq!(
         store.remove_tenant(gone, past - 1).expect("kept"),
         0,
-        "a Plane accepts it until a clock skew past its expiry: its entry still refuses it"
+        "a Plane whose clock is behind accepts it until then: its entry still refuses it"
     );
     assert_eq!(entry(store, &token), status::INVALID);
     assert_eq!(store.remove_tenant(gone, past).expect("forgotten"), 1);
@@ -690,7 +694,7 @@ fn the_open_list_never_retires<S: TokenStore + ?Sized>(store: &S) {
     let token = store.issue(draft("billing"), NOW).expect("issued");
     let later = token.expires_at + CLOCK_SKEW + 1;
     let before = revision(store);
-    assert_eq!(store.retire_expired("t", later).expect("retired"), 0);
+    assert_eq!(store.retire_expired("t", later, KEPT).expect("retired"), 0);
     assert_eq!(revision(store), before);
     assert_eq!(
         store.list_ids().expect("the lists read"),

@@ -104,8 +104,8 @@ impl TokenStore for Uncommitted {
         self.store.invalidate(applying, matches, by, now)
     }
 
-    fn retire_expired(&self, by: &str, now: u64) -> Result<usize, TokenError> {
-        self.store.retire_expired(by, now)
+    fn retire_expired(&self, by: &str, now: u64, spent_kept: u64) -> Result<usize, TokenError> {
+        self.store.retire_expired(by, now, spent_kept)
     }
 
     fn retire_every_list(&self, by: &str, now: u64) -> Result<usize, TokenError> {

@@ -4179,7 +4179,7 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_identities_removed() {
         registry
             .remove_tenant(
                 gone,
-                theirs.expires_at + permguard_host::authz::access_tokens::CLOCK_SKEW
+                theirs.expires_at + 2 * permguard_host::authz::access_tokens::CLOCK_SKEW
             )
             .expect("forgotten"),
         1

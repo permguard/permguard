@@ -1342,7 +1342,11 @@ impl Authority {
     /// Retires the lists whose tokens have all expired: the plane's periodic pass.
     pub fn retire_expired(&self) -> Result<usize, Refusal> {
         self.registry
-            .retire_expired("authority", self.now())
+            .retire_expired(
+                "authority",
+                self.now(),
+                crate::tokens::spent_kept(self.max_clock_skew),
+            )
             .map_err(unavailable)
     }
 

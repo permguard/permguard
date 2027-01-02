@@ -77,8 +77,9 @@ use permguard_objects::status_list::{ENTRIES, StatusList};
 use ring::rand::SecureRandom as _;
 
 use super::{
-    IssuedToken, ListView, Listed, MAX_CERTIFICATES_PER_SOURCE, MAX_SPENT_PER_SOURCE, OPEN_LISTS,
-    SeenCertificate, Spending, Spent, TokenDraft, TokenError, TokenStore, status,
+    DELETED_TENANT_TOKENS_KEPT, IssuedToken, ListView, Listed, MAX_CERTIFICATES_PER_SOURCE,
+    MAX_SPENT_PER_SOURCE, OPEN_LISTS, SeenCertificate, Spending, Spent, TokenDraft, TokenError,
+    TokenStore, status,
 };
 use crate::cbor::{self, RecordError};
 use crate::identity_sources::Subject;
@@ -393,19 +394,18 @@ struct SpentJtis {
 }
 
 impl SpentJtis {
-    /// Forgets every `jti` `source` admitted whose end a clock skew has passed at `now`: an issue
-    /// that read the time before still finds it.
-    fn expire(&mut self, source: &str, now: u64) {
-        let Some(ends) = self.by_source.get_mut(source) else {
-            return;
-        };
-        while let Some(first) = ends.first().cloned()
-            && first.0.saturating_add(CLOCK_SKEW) <= now
-        {
-            ends.remove(&first);
-            let (_, issuer, jti) = first;
-            self.until.remove(&(issuer, jti));
+    /// Forgets every `jti` whose end passed `kept` seconds before `now`.
+    fn expire(&mut self, now: u64, kept: u64) {
+        for ends in self.by_source.values_mut() {
+            while let Some(first) = ends.first().cloned()
+                && first.0.saturating_add(kept) <= now
+            {
+                ends.remove(&first);
+                let (_, issuer, jti) = first;
+                self.until.remove(&(issuer, jti));
+            }
         }
+        self.by_source.retain(|_, ends| !ends.is_empty());
     }
 
     /// How many `source` admitted that are unexpired at `now`.
@@ -603,7 +603,6 @@ impl TokenStore for FileTokens {
             transitions.push(recorded);
         }
         if let Some(spent) = &draft.spent {
-            state.spent.expire(&spent.source, now);
             match state
                 .spent
                 .spending(&spent.source, &spent.issuer, &spent.jti, now)
@@ -789,10 +788,11 @@ impl TokenStore for FileTokens {
         Ok(retired)
     }
 
-    fn retire_expired(&self, by: &str, now: u64) -> Result<usize, TokenError> {
+    fn retire_expired(&self, by: &str, now: u64, spent_kept: u64) -> Result<usize, TokenError> {
         let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
         state.certificates.expire(now);
+        state.spent.expire(now, spent_kept);
         let transitions: Vec<TokenTransition> = state
             .lists
             .iter()
@@ -829,7 +829,7 @@ impl TokenStore for FileTokens {
         }
         if theirs
             .iter()
-            .any(|token| token.expires_at.saturating_add(CLOCK_SKEW) > now)
+            .any(|token| token.expires_at.saturating_add(DELETED_TENANT_TOKENS_KEPT) > now)
         {
             return Ok(0);
         }
@@ -1421,7 +1421,12 @@ mod tests {
         );
         // An open list never retires, whatever expired in it.
         let later = NOW + 3_600 + CLOCK_SKEW + 1;
-        assert_eq!(reopened.retire_expired("t", later).expect("retired"), 0);
+        assert_eq!(
+            reopened
+                .retire_expired("t", later, CLOCK_SKEW)
+                .expect("retired"),
+            0
+        );
         assert_eq!(reopened.live_tokens(later).expect("read").len(), 0);
     }
 

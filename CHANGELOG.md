@@ -403,6 +403,9 @@ is cut.
   It now asks first, `Expect: 100-continue`, and reads the refusal, which names the setting, as over gRPC.
 - **`restore reconcile` says what holds the changes it could not make.**
   Before, it said that a backup held them also when the database did not answer.
+- **What is revoked or spent is kept as long as a clock that is behind can ask for it.**
+  The tokens of a deleted tenant are kept two minutes past their expiry, and were kept one: a Plane whose clock is a minute behind could accept one of them, revoked, in its last seconds.
+  The `jti` of a JWT is kept past its end for a minute, for the minute of time a server may not have kept, and for `time.max_clock_skew`: a server started again under a clock set back that far could take the JWT a second time.
 - **Two instances on one PostgreSQL wait for each other, whether or not their configuration names the schema.**
   One that left `storage.postgresql.schema` out and one that named the schema the database gives the first took different locks on the same tables: one JWT presented to both at once could get two tokens.
   The locks are named by the schema the database resolves, and the `jti` of a JWT is spent once whatever lock is held.

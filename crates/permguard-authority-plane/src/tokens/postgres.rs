@@ -61,8 +61,9 @@ use permguard_postgres::{Database, DbError, Failure, SqlError, Unit, scope_key};
 
 use super::files::random;
 use super::{
-    IssuedToken, ListView, Listed, MAX_CERTIFICATES_PER_SOURCE, MAX_SPENT_PER_SOURCE, OPEN_LISTS,
-    SeenCertificate, Spending, Spent, TokenDraft, TokenError, TokenStore, status,
+    DELETED_TENANT_TOKENS_KEPT, IssuedToken, ListView, Listed, MAX_CERTIFICATES_PER_SOURCE,
+    MAX_SPENT_PER_SOURCE, OPEN_LISTS, SeenCertificate, Spending, Spent, TokenDraft, TokenError,
+    TokenStore, status,
 };
 use crate::identity_sources::Subject;
 use crate::issuing;
@@ -848,7 +849,7 @@ impl TokenStore for PostgresTokens {
         })
     }
 
-    fn retire_expired(&self, _by: &str, now: u64) -> Result<usize, TokenError> {
+    fn retire_expired(&self, _by: &str, now: u64, spent_kept: u64) -> Result<usize, TokenError> {
         let plane = self.plane();
         self.change(|unit| {
             let expired = unit.query(
@@ -863,11 +864,11 @@ impl TokenStore for PostgresTokens {
                     &[&row.get::<_, Vec<u8>>(0), &plane],
                 )?;
             }
-            // The JWTs' `jti`s a clock skew past their end: an instance whose clock is behind this
+            // The JWTs' `jti`s that ended long enough ago: an instance whose clock is behind this
             // one's refuses the JWTs by their `exp` too, whatever is kept.
             unit.execute(
                 "DELETE FROM permguard_authority_assertions WHERE plane_id = $1 AND until <= $2",
-                &[&plane, &kept(now.saturating_sub(CLOCK_SKEW))?],
+                &[&plane, &kept(now.saturating_sub(spent_kept))?],
             )?;
             // The certificates past their end, which is a clock skew past their `notAfter`.
             unit.execute(
@@ -901,7 +902,7 @@ impl TokenStore for PostgresTokens {
     fn remove_tenant(&self, tenant: Tenant, now: u64) -> Result<usize, TokenError> {
         let tenant_text = tenant.to_string();
         // Their elements go with them, by their foreign key; a list entry is read from its row,
-        // so a row goes only once no Plane accepts its token, a clock skew past its expiry.
+        // so a row goes only once no Plane accepts its token, whatever its clock within the skew.
         self.change(|unit| {
             let row = unit.query_one(
                 "SELECT count(*) FILTER (WHERE status <> $3 AND expires_at > $4),
@@ -912,7 +913,7 @@ impl TokenStore for PostgresTokens {
                     &tenant_text,
                     &i16::from(status::INVALID),
                     &kept(now)?,
-                    &kept(CLOCK_SKEW)?,
+                    &kept(DELETED_TENANT_TOKENS_KEPT)?,
                 ],
             )?;
             let (live, unexpired): (i64, i64) = (row.get(0), row.get(1));
@@ -1376,7 +1377,7 @@ mod tests {
             .issue(draft("platform/corp-idp", corp, "j-new"), NOW)
             .expect("another source of the same issuer spends");
         first
-            .retire_expired("t", NOW + 601)
+            .retire_expired("t", NOW + 601, CLOCK_SKEW)
             .expect("the expired forgotten");
         assert_eq!(
             second

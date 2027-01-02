@@ -865,7 +865,7 @@ const WRITERS: [Writer; 18] = [
     (
         "what expired retired",
         &[LISTS, REVISIONS, ASSERTIONS, CERTIFICATES],
-        |replicas| said(replicas.registry().retire_expired("t", 1)),
+        |replicas| said(replicas.registry().retire_expired("t", 1, 0)),
     ),
     (
         "every list retired by a restore",
