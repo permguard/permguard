@@ -991,7 +991,8 @@ permguard backup verify --volume /mnt/snapshot --manifest manifest.cose --bundle
 permguard backup verify --server-config restored.yml --manifest manifest.txt --bundle bundle.json --pin sha256:ab12…
 ```
 
-It reports `consistent` when every file, row and object is the one the manifest binds, and `crash_consistent`, exit 2, when any differs.
+It reports `application_consistent` when every file, row and object is the one the manifest binds, and `crash_consistent`, exit 2, when any differs.
+These are the words of `-o json`; the terminal writes them with a hyphen, `Snapshot application-consistent`.
 
 While a backup is taken, the members of a Host stay at work, and the Host goes on writing what it needs to answer them.
 None of it grants anything, so the command lists it beside the verdict and it is no difference.
@@ -1022,6 +1023,17 @@ When that happens while a backup is taken, the command reports `crash_consistent
 What a Host holds of an Authority Plane it does not run is a difference as well, because it names the Host identity it trusts.
 The Host writes it again when the Authority Plane's key sets change, or its Identity Sources, which are signed again at least every 15 minutes.
 The command then names `host/authority/keys.json`, or the row of `permguard_held_keys`: take the backup again.
+
+Four more writers do not wait for a backup, and what they write is another state, never a later one of the same: each is a difference.
+
+| While the backup is taken                                    | The command names                          |
+| ------------------------------------------------------------ | ------------------------------------------ |
+| a Data Plane mirrors what a push changed                     | files below its space's `data/tenants/`    |
+| a Data Plane records a temporal event                        | files below its space's `data/temporal/`   |
+| a Data Plane imports the events of another (`events.import`) | files below its space's `streams/events/`  |
+| a day of an audit trail goes, past its retention             | the day's files, or its rows, as `missing` |
+
+Take the backup again when no policy is being pushed and the Data Plane receives no temporal event.
 
 ## restore
 

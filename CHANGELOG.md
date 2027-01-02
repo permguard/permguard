@@ -371,7 +371,7 @@ is cut.
   A Host without `operations.keys` registers nowhere; its Plane's space was sent all the same once a minute, and refused each time with `a space registers only on a Host registered here first`.
   `host.registration_keyless` says at the start what is off, and that no trail of such a Host ships.
   In `host.registration_refused`, `at` is now the Plane that refused, and `space`, new, the space it refused; before, `at` was the space for a registration and the Plane for an enrollment.
-- **A backup of a Host whose members are at work verifies as `consistent`, on a volume and on `postgresql-s3`.**
+- **A backup of a Host whose members are at work verifies as `application_consistent`, on a volume and on `postgresql-s3`.**
   A Control Plane goes on answering its members while a backup is taken: it keeps their last session and progress, the receipts of the zone keys and the answers it gave, the last mirror round of each Data Plane, and the decisions and events they ship.
   Each one written after the manifest was signed made `backup verify` say `crash_consistent`, exit `2`.
   None of them grants anything, so one that changed or is new is listed as `refreshed`, or as `started` when it is a batch that arrived, when it reads as what its name says it is and, for a mirror round, when it is not from before the backup started.
