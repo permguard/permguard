@@ -42,27 +42,7 @@ impl Root {
     /// The configuration of the Platform and the Authority Planes, `storage` theirs when it is not
     /// the volume.
     fn configure(self, dir: &Path, storage: Option<&str>) {
-        let url = format!("https://localhost:{}", self.authority);
-        let mut host = hosts::host_config(
-            hosts::free_port(),
-            None,
-            "[platform, authority]",
-            &support::platform(self.platform, &url, &support::SHARED),
-        );
-        if let Some(storage) = storage {
-            // Its `operations` are the Host's own here, its keys sealed by the key it names.
-            let (storage, _) = storage
-                .split_once("operations:\n")
-                .expect("the storage and its secrets");
-            host = host.replace(
-                "keys: { enabled",
-                "keys: { custody: file, kek_ref: kek, enabled",
-            ) + storage;
-        }
-        let text = format!(
-            "{host}authorityPlane:\n  public:\n    {}\n",
-            hosts::public(self.authority, "authority-plane", "none", "    "),
-        );
+        let text = hosts::trust_root(self.platform, self.authority, storage);
         std::fs::write(dir.join("config.yml"), text).expect("written");
     }
 

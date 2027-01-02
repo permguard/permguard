@@ -270,6 +270,36 @@ pub fn host_config(operations: u16, peer: Option<u16>, planes: &str, platform: &
     )
 }
 
+/// The configuration of a Host that runs the trust root alone, the Platform Plane listening on
+/// `platform` and the Authority Plane on `authority`; `storage` ([`shared_storage`]) says where its
+/// state is when it is not the volume.
+pub fn trust_root(platform: u16, authority: u16, storage: Option<&str>) -> String {
+    let mut host = host_config(
+        free_port(),
+        None,
+        "[platform, authority]",
+        &super::platform(
+            platform,
+            &format!("https://localhost:{authority}"),
+            &super::SHARED,
+        ),
+    );
+    if let Some(storage) = storage {
+        // Its `operations` are the Host's own here, its keys sealed by the key it names.
+        let (storage, _) = storage
+            .split_once("operations:\n")
+            .expect("the storage and its secrets");
+        host = host.replace(
+            "keys: { enabled",
+            "keys: { custody: file, kek_ref: kek, enabled",
+        ) + storage;
+    }
+    format!(
+        "{host}authorityPlane:\n  public:\n    {}\n",
+        public(authority, "authority-plane", "none", "    "),
+    )
+}
+
 /// The `platform` section of a Host that runs no Platform Plane, reading the one at `port`.
 pub fn platform_reader(port: u16) -> String {
     format!(
