@@ -38,8 +38,9 @@ pub mod data {
     }
 }
 
-/// `permguard.host.v1`: the Host's own part of the Operations API.
-#[cfg(feature = "host")]
+/// `permguard.host.v1`: the Host's own part of the Operations API. With `membership` alone it holds
+/// the messages the two contracts share, and no other.
+#[cfg(any(feature = "host", feature = "membership"))]
 pub mod host {
     #[allow(clippy::all, clippy::pedantic, missing_docs)]
     pub mod v1 {

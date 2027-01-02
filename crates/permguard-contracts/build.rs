@@ -16,6 +16,10 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
+/// The messages the Host's own contract and its memberships' both say, of the package
+/// `permguard.host.v1`.
+const HOST_COMMON: &str = "permguard/host/v1/common.proto";
+
 /// The contracts: the feature, as Cargo spells it in the environment, the files, and whether the
 /// `serde` feature makes its messages serialize.
 const CONTRACTS: &[(&str, &[&str], bool)] = &[
@@ -37,14 +41,7 @@ const CONTRACTS: &[(&str, &[&str], bool)] = &[
         ],
         false,
     ),
-    (
-        "HOST",
-        &[
-            "permguard/host/v1/common.proto",
-            "permguard/host/v1/host.proto",
-        ],
-        true,
-    ),
+    ("HOST", &[HOST_COMMON, "permguard/host/v1/host.proto"], true),
     (
         "MEMBERSHIP",
         &["permguard/membership/v1/membership.proto"],
@@ -104,15 +101,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         watched(root, files)?;
         let protos: Vec<PathBuf> = files.iter().map(|file| root.join(file)).collect();
-        let mut builder = tonic_prost_build::configure()
-            .build_client(on(&format!("{feature}_CLIENT")))
-            .build_server(on(&format!("{feature}_SERVER")));
+        let configured = || {
+            let builder = tonic_prost_build::configure()
+                .build_client(on(&format!("{feature}_CLIENT")))
+                .build_server(on(&format!("{feature}_SERVER")));
+            if *serializes && on("SERDE") {
+                builder.type_attribute(".", "#[derive(serde::Serialize)]")
+            } else {
+                builder
+            }
+        };
+        let mut builder = configured();
         if *feature == "MEMBERSHIP" {
-            // What it imports of the Host's contract stays one Rust type: the Host's.
+            // What it imports of the Host's package stays one Rust type: the Host's. A build that
+            // selects the memberships alone generates that one file of it and reads no other.
             builder = builder.extern_path(".permguard.host.v1", "crate::host::v1");
-        }
-        if *serializes && on("SERDE") {
-            builder = builder.type_attribute(".", "#[derive(serde::Serialize)]");
+            if !on("HOST") {
+                configured().compile_protos(&[root.join(HOST_COMMON)], &[root.to_path_buf()])?;
+            }
         }
         builder.compile_protos(&protos, &[root.to_path_buf()])?;
     }

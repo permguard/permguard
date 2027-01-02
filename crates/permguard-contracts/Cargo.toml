@@ -26,8 +26,9 @@ data-server = ["data"]
 host = []
 host-client = ["host"]
 host-server = ["host"]
-# The memberships of a Host: its messages name the Host's own, `permguard.host.v1`.
-membership = ["host"]
+# The memberships of a Host: of the Host's package it generates the messages the two share, and the
+# rest only beside `host`.
+membership = []
 membership-client = ["membership"]
 membership-server = ["membership"]
 stream = []
