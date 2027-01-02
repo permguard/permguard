@@ -147,6 +147,10 @@
       "reason": "test support, behind `test-support`: composes a Host identity and the Authority Plane's two rings on a volume of their own, as a Host running the Authority Plane does"
     },
     {
+      "path": "crates/permguard-host-postgres-s3/src/testing.rs",
+      "reason": "test support, behind `test-support`: the configuration, the secrets and the log of a server's process, in a directory of the test's own"
+    },
+    {
       "path": "crates/permguard-host/src/composition.rs",
       "reason": "the Host's composition of the file backend: what it opens on the volume it is given"
     },

@@ -32,3 +32,36 @@ pub fn scratch_for(server: &Server, pool: usize, owners: &[Schema]) -> Scratch {
     }
     scratch
 }
+
+/// Every table the steps of `owners` create, the versions' own among them, in name order: what a
+/// database at this build's versions of them holds, and no other.
+pub fn tables_of(owners: &[Schema]) -> Vec<String> {
+    let tables: std::collections::BTreeSet<String> = owners
+        .iter()
+        .flat_map(Schema::steps)
+        .flat_map(|step| step.statements.lines())
+        .filter_map(|line| line.strip_prefix("CREATE TABLE "))
+        .map(|rest| rest.strip_prefix("IF NOT EXISTS ").unwrap_or(rest))
+        .filter_map(|rest| rest.split([' ', '(']).next())
+        .map(str::to_owned)
+        .collect();
+    tables.into_iter().collect()
+}
+
+/// Every table of the schema of `scratch`, in name order, as the database's catalog has them.
+pub fn tables_in(scratch: &Scratch) -> Vec<String> {
+    scratch
+        .database
+        .write(|unit| {
+            Ok(unit
+                .query(
+                    "SELECT table_name::text FROM information_schema.tables \
+                     WHERE table_schema = current_schema() ORDER BY table_name::text COLLATE \"C\"",
+                    &[],
+                )?
+                .iter()
+                .map(|row| row.get(0))
+                .collect())
+        })
+        .expect("the catalog reads")
+}

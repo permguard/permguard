@@ -1496,7 +1496,8 @@ fn followed_in_tables(
     };
     let followed = Followed::start_on(scratch, &|volume| {
         // The keys' and the secrets' section is the one every Host of these tests has.
-        let storage = hosts::shared_storage(volume, &database, &bucket);
+        let storage =
+            permguard_host_postgres_s3::testing::shared_storage(volume, &database, &bucket);
         let keys = storage.find("operations:\n").expect("its section");
         storage[..keys].to_owned()
     });

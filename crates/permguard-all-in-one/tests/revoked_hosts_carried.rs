@@ -260,6 +260,8 @@ fn iso_017_the_keys_of_a_carried_host_are_denied_again_on_postgresql_and_s3() {
         ..bucket
     };
     carried("revoked-hosts-carried-shared", |dir| {
-        Some(hosts::shared_storage(dir, &database, &bucket))
+        Some(permguard_host_postgres_s3::testing::shared_storage(
+            dir, &database, &bucket,
+        ))
     });
 }

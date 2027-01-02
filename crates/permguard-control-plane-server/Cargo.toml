@@ -92,6 +92,10 @@ tonic-prost.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# The server's own binary started on PostgreSQL and a bucket, for the tables its start makes
+# (`tests/shared_storage.rs`).
+permguard-host-postgres = { workspace = true, features = ["test-support"] }
+permguard-host-postgres-s3 = { workspace = true, features = ["test-support"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 # The tenants' fences of a test that is about something else, every tenant open.
 permguard-control-plane = { workspace = true, features = ["test-support"] }

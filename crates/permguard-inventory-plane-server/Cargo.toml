@@ -62,6 +62,11 @@ tracing.workspace = true
 
 
 [dev-dependencies]
+# The server's own binary started on PostgreSQL and a bucket, for the tables its start makes
+# (`tests/shared_storage.rs`), and the port it takes.
+permguard-conformance.workspace = true
+permguard-host-postgres = { workspace = true, features = ["test-support"] }
+permguard-host-postgres-s3 = { workspace = true, features = ["test-support"] }
 # The store pool's slow-store proof and a registrar on a test's volume.
 permguard-host = { workspace = true, features = ["test-support"] }
 # The ids and the names of the rings the tests compose a Host with.

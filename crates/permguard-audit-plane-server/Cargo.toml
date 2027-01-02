@@ -62,6 +62,10 @@ tonic.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# The server's own binary started on PostgreSQL and a bucket, for the tables its start makes
+# (`tests/shared_storage.rs`).
+permguard-host-postgres = { workspace = true, features = ["test-support"] }
+permguard-host-postgres-s3 = { workspace = true, features = ["test-support"] }
 # The credentials `credential::testing` writes, for the start's checks.
 permguard-host = { workspace = true, features = ["test-support"] }
 # A router asked in process, its answer read whole, for the store pool's slow-store proof.

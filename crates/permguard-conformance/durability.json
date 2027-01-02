@@ -14,6 +14,18 @@
       "reason": "a test's credential signed by its CA, `test-support` only, written where the test reads it before the Host does; never a file of a volume"
     },
     {
+      "source": "crates/permguard-host-postgres-s3/src/testing.rs",
+      "item": "Running::start",
+      "primitive": "write",
+      "reason": "the configuration of a server a test starts, `test-support` only, written before its process reads it; never a file of a volume"
+    },
+    {
+      "source": "crates/permguard-host-postgres-s3/src/testing.rs",
+      "item": "shared_storage",
+      "primitive": "write",
+      "reason": "the secrets a test's `storage` section names, `test-support` only, written before the server reads them, as an operator writes them"
+    },
+    {
       "source": "crates/permguard-host/src/api/replay/files.rs",
       "item": "COMPACTING",
       "primitive": "temporary",

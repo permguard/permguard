@@ -10,6 +10,7 @@
 
 #![allow(clippy::expect_used, clippy::panic)]
 
+pub use permguard_database::testing::{tables_in, tables_of};
 pub use permguard_postgres::testing::{
     SERVERS, Scratch, Server, VARIABLE, config, server, skipped,
 };

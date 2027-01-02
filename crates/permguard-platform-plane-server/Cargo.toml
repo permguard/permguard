@@ -50,6 +50,10 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tracing.workspace = true
 
 [dev-dependencies]
+# The server's own binary refused on PostgreSQL and a bucket, which it does not serve
+# (`tests/shared_storage.rs`), and the port it is given.
+permguard-conformance.workspace = true
+permguard-host-postgres-s3 = { workspace = true, features = ["test-support"] }
 http-body-util.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
 serde_norway.workspace = true

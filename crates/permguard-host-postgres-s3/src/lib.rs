@@ -35,6 +35,8 @@ mod owner;
 mod prefix;
 pub mod restore;
 mod stores;
+#[cfg(all(unix, feature = "test-support"))]
+pub mod testing;
 
 use anyhow::Result;
 

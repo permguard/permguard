@@ -85,6 +85,10 @@ tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# The server's own binary started on PostgreSQL and a bucket, for the tables its start makes
+# (`tests/shared_storage.rs`).
+permguard-host-postgres = { workspace = true, features = ["test-support"] }
+permguard-host-postgres-s3 = { workspace = true, features = ["test-support"] }
 # The client a workload uses: a JWT of an `oidc` source exchanged at `/token` end to end.
 permguard-peer-client = { workspace = true, features = ["authority", "http"] }
 # The token endpoint asked with a certificate, every answer read as it came, the same way on every

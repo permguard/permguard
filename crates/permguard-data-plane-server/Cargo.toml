@@ -79,6 +79,9 @@ tracing.workspace = true
 tikv-jemallocator.workspace = true
 
 [dev-dependencies]
+# The server's own binary refused on PostgreSQL and a bucket, which it does not serve
+# (`tests/shared_storage.rs`).
+permguard-host-postgres-s3 = { workspace = true, features = ["test-support"] }
 # The client a test drives the served interfaces with, and the mirror it provisions.
 permguard-client = { workspace = true, features = ["http", "grpc", "pdp"] }
 permguard-peer-client.workspace = true

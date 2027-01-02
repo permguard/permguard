@@ -15,6 +15,11 @@ repository.workspace = true
 # taken on crates.io is taken permanently.
 publish = false
 
+[features]
+# What the tests of a server on this backend share (`testing`): a storage section on the test
+# servers, and the server's binary started on them.
+test-support = ["permguard-host-postgres/test-support", "permguard-postgres/test-support", "permguard-s3/test-support"]
+
 [dependencies]
 anyhow.workspace = true
 permguard-core.workspace = true

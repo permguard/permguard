@@ -271,9 +271,13 @@ impl Followed {
         let scratch = Scratch::new(tag);
         let [root, cluster] = ["root", "cluster"].map(|name| scratch.volume(name));
         let [platform, authority, control] = [(); 3].map(|()| hosts::free_port());
-        let storage = shared
-            .as_ref()
-            .map(|shared| hosts::shared_storage(&root, &shared.database, &shared.bucket));
+        let storage = shared.as_ref().map(|shared| {
+            permguard_host_postgres_s3::testing::shared_storage(
+                &root,
+                &shared.database,
+                &shared.bucket,
+            )
+        });
         std::fs::write(
             root.join("config.yml"),
             hosts::trust_root(platform, authority, storage.as_deref()),

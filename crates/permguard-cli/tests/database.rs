@@ -14,6 +14,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use permguard_host_postgres::testing::{tables_in, tables_of};
+
 /// What a configuration says to serve every Plane that keeps tables: those that are dormant without
 /// a listener have one.
 const SERVING_ALL: &str = "runtime:\n  planes: [authority, control, audit, inventory]\n\
@@ -144,10 +146,7 @@ impl Deployment {
 
     /// Every table of the schema.
     fn tables(&self) -> Vec<String> {
-        self.listed(
-            "SELECT table_name::text FROM information_schema.tables \
-             WHERE table_schema = current_schema() ORDER BY 1",
-        )
+        tables_in(&self.schema)
     }
 
     /// Every version recorded, of each owner.
@@ -385,20 +384,14 @@ fn a_server_has_the_tables_of_its_own_plane_alone_on_postgresql() {
         let (code, run) = deployment.database(&["migrate", "--no-backup"]);
         assert_eq!(code, Some(0), "{run}");
         assert_eq!(owners(&run), expected, "{serving}");
-        let mut created: Vec<String> = std::iter::once(&permguard_host_postgres::SCHEMA)
-            .chain(
-                permguard_cli::backend::OWNERS
-                    .iter()
-                    .map(|owner| &owner.schema),
-            )
+        let owned: Vec<_> = permguard_cli::backend::OWNERS
+            .iter()
+            .map(|owner| owner.schema)
+            .chain([permguard_host_postgres::SCHEMA])
             .filter(|schema| expected.contains(&schema.scope))
-            .flat_map(|schema| schema.migrations)
-            .flat_map(|step| created_by(step.statements))
-            .chain(["schema_migrations".to_owned()])
             .collect();
-        created.sort_unstable();
         let found = deployment.tables();
-        assert_eq!(found, created, "{serving}");
+        assert_eq!(found, tables_of(&owned), "{serving}");
         for of_a_capability in [
             "permguard_member_entries",
             "permguard_task_sessions",
@@ -413,16 +406,6 @@ fn a_server_has_the_tables_of_its_own_plane_alone_on_postgresql() {
             );
         }
     }
-}
-
-/// The tables `statements` creates.
-fn created_by(statements: &str) -> Vec<String> {
-    statements
-        .lines()
-        .filter_map(|line| line.strip_prefix("CREATE TABLE "))
-        .filter_map(|rest| rest.split([' ', '(']).next())
-        .map(str::to_owned)
-        .collect()
 }
 
 /// What each shipped configuration says of its Planes, read by an offline command, serves the

@@ -348,7 +348,7 @@ fn p1_a_slow_bucket_holds_the_store_pool_and_sheds_past_it_on_postgresql_and_s3(
         ..bucket
     };
     // The Host's rings kept, as a Control Plane that signs its heads needs them.
-    let storage = hosts::shared_storage(&dir, &database, &bucket).replace(
+    let storage = permguard_host_postgres_s3::testing::shared_storage(&dir, &database, &bucket).replace(
         "keys: { custody: file,",
         "keys: { enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d, custody: file,",
     );

@@ -1465,6 +1465,14 @@ sections:
       - crates/permguard-cli/tests/restore_shared.rs::a_restore_refused_a_space_makes_no_table_first_on_postgresql_and_s3
       - crates/permguard-cli/tests/restore_shared.rs::every_answer_names_the_planes_not_known_on_postgresql_and_s3
       - crates/permguard-cli/tests/authority.rs::bootstrap_on_a_backend_needs_a_configuration_that_serves_the_authority_plane
+      - crates/permguard-all-in-one/tests/shared_storage.rs::iso_005_the_all_in_one_makes_the_tables_it_serves_alone_on_postgresql_and_s3
+      - crates/permguard-all-in-one/tests/shared_storage.rs::iso_005_the_all_in_one_runs_a_data_plane_on_files_alone
+      - crates/permguard-audit-plane-server/tests/shared_storage.rs::iso_005_the_audit_planes_server_makes_its_own_tables_alone_on_postgresql_and_s3
+      - crates/permguard-authority-plane-server/tests/shared_storage.rs::iso_005_the_authority_planes_server_makes_its_own_tables_alone_on_postgresql_and_s3
+      - crates/permguard-control-plane-server/tests/shared_storage.rs::iso_005_the_control_planes_server_makes_the_tables_it_serves_alone_on_postgresql_and_s3
+      - crates/permguard-data-plane-server/tests/shared_storage.rs::iso_005_the_data_planes_server_serves_from_files_alone
+      - crates/permguard-inventory-plane-server/tests/shared_storage.rs::iso_005_the_inventory_planes_server_makes_its_own_tables_alone_on_postgresql_and_s3
+      - crates/permguard-platform-plane-server/tests/shared_storage.rs::iso_005_the_platform_planes_server_serves_from_files_alone
       - crates/permguard-server/tests/shipped_configs.rs::every_shipped_configuration_names_the_planes_it_serves
     gaps:
       - "open (code): the PostgreSQL and S3 backend and everything of several instances are not built (iteration 03, phases 27 and 28); a configuration that names that backend is refused at start"

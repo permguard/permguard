@@ -499,7 +499,8 @@
         "access key"
       ],
       "paths": [
-        "crates/permguard-s3/"
+        "crates/permguard-s3/",
+        "crates/permguard-host-postgres-s3/src/testing.rs"
       ],
       "reason": "S3's access key: the object store's own credential, which the S3 client signs its requests with (D25, D-449)"
     },

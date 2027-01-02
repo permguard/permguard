@@ -37,7 +37,7 @@ fn a_start_on_a_database_that_does_not_answer_ends_within_its_wait_and_says_so()
 
     let scratch = Scratch::new("silent-database");
     let dir = scratch.volume("host");
-    let storage = hosts::shared_storage(
+    let storage = permguard_host_postgres_s3::testing::shared_storage(
         &dir,
         &permguard_postgres::Config {
             host: "127.0.0.1".to_owned(),

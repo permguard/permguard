@@ -691,7 +691,7 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgres
         prefix: format!("several-{}-{}/", std::process::id(), schema.schema),
         ..bucket
     };
-    let storage = support::hosts::shared_storage(&dir, &database, &bucket);
+    let storage = permguard_host_postgres_s3::testing::shared_storage(&dir, &database, &bucket);
     let Served { invoices, salaries } = two_control_planes(&dir, &storage);
 
     // The shared state: two spaces of one kind in the registry, each with its own catalog and its
