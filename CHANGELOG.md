@@ -288,6 +288,10 @@ is cut.
 
 - **On `postgresql-s3`, a task session opened or closed while a backup is taken no longer makes `backup verify` say `crash_consistent`.**
   A session says which member is connected now and means nothing in a restored database, so no manifest binds the sessions.
+- **The chart names a section of an `extraConfig` given as null.**
+  `controlPlane.extraConfig.operations: null`, which a values file writes with the key and nothing under it, stopped the rendering with `interface conversion: interface {} is nil`, and `operations.backup: null` with a sentence about `hostControls`, whose backup policy the null had hidden.
+  The chart now refuses it by its name, `controlPlane.extraConfig.operations is null, where a section of settings goes: leave it out, or state them.`, in each workload that runs and in each group of the Data Plane; a list or a value in a section's place is refused the same way.
+  It concerns the sections the chart reads: a null setting still states nothing.
 - **A Host asks the Audit Plane to register a space only once the Host itself is registered there.**
   A Host without `operations.keys` registers nowhere; its Plane's space was sent all the same once a minute, and refused each time with `a space registers only on a Host registered here first`.
   `host.registration_keyless` says at the start what is off, and that no trail of such a Host ships.

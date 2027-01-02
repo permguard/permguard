@@ -5779,6 +5779,151 @@ fn the_old_values_of_the_authority_plane_are_refused_by_name() {
     }
 }
 
+/// The sections of an `extraConfig` the chart reads, each by its keys, as its templates list them.
+fn sections_read() -> Vec<Vec<String>> {
+    let helpers = std::fs::read_to_string(chart().join("templates/_helpers.tpl")).unwrap();
+    let (_, block) = helpers
+        .split_once("define \"permguard.refuseNoSection\"")
+        .expect("the helper");
+    let (_, list) = block.split_once("$sections := \"").expect("its list");
+    let (list, _) = list.split_once('"').expect("its end");
+    list.split(' ')
+        .map(|path| path.split('/').map(str::to_owned).collect())
+        .collect()
+}
+
+/// A section of an `extraConfig` given as null, or as anything that holds no settings, is refused
+/// by a sentence that names it, at each depth and in each workload: it would hide what the chart
+/// states there, and no template could read below it. A null setting states nothing, as before.
+#[test]
+fn a_section_given_as_null_is_refused_by_its_name() {
+    /// `{a: {b: value}}`, and `a.b`.
+    fn nested(keys: &[String], value: &str) -> (String, String) {
+        let stated = keys.iter().rev().fold(value.to_owned(), |inner, key| {
+            format!("{{ \"{key}\": {inner} }}")
+        });
+        (stated, keys.join("."))
+    }
+    let refused = |values: &str, named: &str, is: &str| {
+        let refusal = render_with(values, &[])
+            .err()
+            .unwrap_or_else(|| panic!("the chart reads `{named}` given as {is}"));
+        assert!(
+            refusal.contains(&format!(
+                "{named} is {is}, where a section of settings goes: leave it out, or state them."
+            )) && refusal.contains("execution error at (permguard/templates/upgrade.yaml:"),
+            "`{named}`: {refusal}"
+        );
+    };
+    let all_in_one = |extra: &str| {
+        format!(
+            "allInOne: {{ enabled: true, tls: {{ secretName: all-in-one-tls }}, extraConfig: {extra} }}\ncontrolPlane: {{ enabled: false }}\ndataPlane: {{ enabled: false }}\n"
+        )
+    };
+    // Every section and every one it is in, where one process runs every Plane.
+    let mut told = BTreeSet::new();
+    for path in sections_read() {
+        for depth in 1..=path.len() {
+            if told.insert(path[..depth].to_vec()) {
+                let (stated, named) = nested(&path[..depth], "null");
+                refused(
+                    &all_in_one(&stated),
+                    &format!("allInOne.extraConfig.{named}"),
+                    "null",
+                );
+            }
+        }
+    }
+    assert!(told.len() > 30, "{told:?}");
+
+    // In each other workload, and in a group of the Data Plane as in all of them.
+    for (values, label) in [
+        ("controlPlane: { extraConfig: STATED }\n", "controlPlane"),
+        (
+            "authorityPlane: { extraConfig: STATED }\n",
+            "authorityPlane",
+        ),
+        (
+            "platformPlane: { enabled: true, extraConfig: STATED }\n",
+            "platformPlane",
+        ),
+        (
+            "auditPlane: { enabled: true, extraConfig: STATED }\n",
+            "auditPlane",
+        ),
+        (
+            "inventoryPlane: { enabled: true, extraConfig: STATED }\n",
+            "inventoryPlane",
+        ),
+        ("dataPlane: { extraConfig: STATED }\n", "dataPlane"),
+        (
+            "dataPlane: { groups: [{ name: a, selector: plane/data/a/* }, { name: b, selector: plane/data/b/*, extraConfig: STATED }] }\n",
+            "dataPlane.groups[b]",
+        ),
+    ] {
+        for (stated, named, is) in [
+            ("{ operations: null }", "operations", "null"),
+            ("{ operations: { keys: null } }", "operations.keys", "null"),
+            ("{ storage: [] }", "storage", "a list"),
+            ("{ host: { otel: \"on\" } }", "host.otel", "a value"),
+        ] {
+            refused(
+                &values.replace("STATED", stated),
+                &format!("{label}.extraConfig.{named}"),
+                is,
+            );
+        }
+    }
+
+    // A null setting is no section, a workload that does not run reads none, and an `extraConfig`
+    // that is null states nothing: what is refused then is what it lacks.
+    render("controlPlane: { extraConfig: { operations: { keys: { kek_ref: null } } } }\n");
+    render("inventoryPlane: { enabled: false, extraConfig: { operations: null } }\n");
+    self::refused(
+        "controlPlane: { extraConfig: null }\n",
+        "controlPlane: its Host keeps no signing rings",
+    );
+}
+
+/// What a template reads below a section of an `extraConfig` is below one of [`sections_read`].
+#[test]
+fn every_section_a_template_reads_below_is_listed() {
+    let listed = sections_read();
+    let roots: BTreeSet<&str> = listed.iter().map(|path| path[0].as_str()).collect();
+    let mut read = 0;
+    for entry in std::fs::read_dir(chart().join("templates")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for call in text.split("dig \"").skip(1) {
+            let mut keys = Vec::new();
+            let mut rest = call;
+            while let Some((key, after)) = rest.split_once('"') {
+                if key.is_empty() {
+                    break;
+                }
+                keys.push(key.to_owned());
+                let Some(next) = after.strip_prefix(" \"") else {
+                    break;
+                };
+                rest = next;
+            }
+            if !roots.contains(keys[0].as_str()) || keys.len() < 2 {
+                continue;
+            }
+            read += 1;
+            let below = &keys[..keys.len() - 1];
+            assert!(
+                listed.iter().any(|path| path.starts_with(below)),
+                "{} reads {}, and permguard.refuseNoSection does not list {}",
+                path.display(),
+                keys.join("."),
+                below.join("/")
+            );
+        }
+    }
+    assert!(read > 30, "{read}");
+}
+
 /// D-032: each Host keeps its identity, its keys and its Plane's state in a schema and under a
 /// prefix of its own. Two workloads on one of either are refused, whichever way each says it and
 /// as its server resolves it; a prefix inside the other's is one of them too.

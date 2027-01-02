@@ -331,6 +331,47 @@ JSON.
 {{- end -}}
 
 {{/*
+A section of an `extraConfig` the chart reads, given as null or as anything that holds no settings:
+refused by its name, in each workload that runs and in each group of the Data Plane. A null one
+would hide what the chart states there, and no template reads below it: Helm would stop on the
+first, with a message about a type. `$sections` is each section the templates read, `/` between its
+keys, for a ring's name holds a dot; what is above one is a section too. Renders nothing, or
+refuses.
+*/}}
+{{- define "permguard.refuseNoSection" -}}
+{{- $sections := "operations/backup operations/keys/kms operations/keys/pkcs11 operations/keys/rings/host.identity operations/keys/rings/host.operations operations/keys/rings/authority.tokens operations/secrets host/otel/tls storage/postgresql storage/s3 runtime decisions/log events/pull experimental/dogwood objectives dataPlane/decisions/log dataPlane/events/pull controlPlane/decisions controlPlane/events authorityPlane/public/http authorityPlane/egress/proxy platformPlane auditPlane inventoryPlane" -}}
+{{- $units := list -}}
+{{- range $label := list "allInOne" "controlPlane" "dataPlane" "authorityPlane" "platformPlane" "auditPlane" "inventoryPlane" -}}
+{{- if (get $.Values $label).enabled -}}
+{{- $units = append $units (dict "label" $label "extraConfig" (get $.Values $label).extraConfig) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.dataPlane.enabled -}}
+{{- range $group := (.Values.dataPlane.groups | default list) -}}
+{{- $units = append $units (dict "label" (printf "dataPlane.groups[%s]" $group.name) "extraConfig" $group.extraConfig) -}}
+{{- end -}}
+{{- end -}}
+{{- range $unit := $units -}}
+{{- range $section := splitList " " $sections -}}
+{{- $at := $unit.extraConfig | default dict -}}
+{{- $named := printf "%s.extraConfig" $unit.label -}}
+{{- range $key := splitList "/" $section -}}
+{{- $named = printf "%s.%s" $named $key -}}
+{{- if hasKey $at $key -}}
+{{- $at = get $at $key -}}
+{{- if not (kindIs "map" $at) -}}
+{{- $is := ternary "null" (ternary "a list" "a value" (kindIs "slice" $at)) (kindIs "invalid" $at) -}}
+{{- fail (printf "%s is %s, where a section of settings goes: leave it out, or state them." $named $is) -}}
+{{- end -}}
+{{- else -}}
+{{- $at = dict -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 What the values of 0.4.4 said in Control's place, now that the Authority Plane is a workload of its
 own: each refused with the value that takes its place, never read there. First the values of 0.4.4
 kept whole by `helm upgrade --reuse-values`, which hold neither this chart's defaults nor a value

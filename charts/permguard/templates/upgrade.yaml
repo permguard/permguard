@@ -7,7 +7,11 @@ What the values of the chart before still say, refused before any other template
 (`permguard.refuseMoved`): with `helm upgrade --reuse-values` they hold none of this chart's defaults,
 and every other template would stop on one of them first, with a message about nil.
 
+Before them, a section of an `extraConfig` given as null, which would stop any template the same way
+(`permguard.refuseNoSection`).
+
 Helm renders a chart's templates in the reverse order of their names (`sortTemplates`,
 pkg/engine/engine.go), so this one comes first by its name. Renders nothing, or refuses.
 */ -}}
+{{- include "permguard.refuseNoSection" . }}
 {{- include "permguard.refuseMoved" . }}
