@@ -34,6 +34,10 @@
 //! From a cold backup, the volume copied once the Host has stopped: what it wrote as it stopped is
 //! in the backup alone, and ships once the restored Host starts.
 //!
+//! Both Hosts stopped and started again, as a release installed again on its volumes, the Audit
+//! Plane's first: the other could not end its sessions there, so its next boot is refused as a clone
+//! until they expire, and registers then by itself.
+//!
 //! From a backup taken after a risk was accepted: what was given up is still at the Audit Plane, at
 //! numbers that backup went past, and is never taken for its own.
 
@@ -139,6 +143,23 @@ struct Ports {
     successor_peer: u16,
 }
 
+impl Ports {
+    fn free() -> Self {
+        Self {
+            platform: free_port(),
+            authority: free_port(),
+            audit: free_port(),
+            inventory: free_port(),
+            shared_peer: free_port(),
+            control: free_port(),
+            control_peer: free_port(),
+            control_admin: free_port(),
+            successor_audit: free_port(),
+            successor_peer: free_port(),
+        }
+    }
+}
+
 /// What every Host's configuration starts with: the Platform Plane it reads, its trails sealed and
 /// shipped every two seconds, and a stop with the time to end its sessions on a loaded machine: cut
 /// short, the next start is held as a clone until they expire (`registration_clone`), another
@@ -232,6 +253,20 @@ fn configure_successor(dir: &Path, ports: Ports) {
 /// `tls/<stem>.pem` and `.key`, for client and server use, under the DNS name `name`: what the
 /// operator's CA gives a Plane whose development identifier is not the one it runs as.
 fn attest(dir: &Path, stem: &str, identifier: &str, name: &str) {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    attest_key(dir, stem, identifier, name, &key, None);
+}
+
+/// [`attest`] for `key`, ending at `ends`, in seconds of the epoch, when one is given: no token
+/// obtained with the credential outlives it.
+fn attest_key(
+    dir: &Path,
+    stem: &str,
+    identifier: &str,
+    name: &str,
+    key: &rcgen::KeyPair,
+    ends: Option<u64>,
+) {
     let tls = dir.join("tls");
     let authority_key = rcgen::KeyPair::from_pem(
         &std::fs::read_to_string(tls.join("ca.key")).expect("the local authority's key"),
@@ -255,8 +290,10 @@ fn attest(dir: &Path, stem: &str, identifier: &str, name: &str) {
         rcgen::ExtendedKeyUsagePurpose::ClientAuth,
         rcgen::ExtendedKeyUsagePurpose::ServerAuth,
     ];
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
-    let certificate = params.signed_by(&key, &issuer).expect("signed");
+    if let Some(ends) = ends {
+        params.not_after = rcgen::date_time_ymd(1970, 1, 1) + Duration::from_secs(ends);
+    }
+    let certificate = params.signed_by(key, &issuer).expect("signed");
     std::fs::write(tls.join(format!("{stem}.pem")), certificate.pem()).expect("written");
     let key_path = tls.join(format!("{stem}.key"));
     std::fs::write(&key_path, key.serialize_pem()).expect("written");
@@ -449,6 +486,51 @@ fn ok(shared: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
     }
     assert_eq!(answered.status, 0, "{args:?}: {}", answered.said);
     answered.report
+}
+
+/// The prefix of every identifier of `kind`, each named below it, as the bootstrap bundle records
+/// one for all of them (D-019).
+fn every(kind: &str) -> String {
+    format!("{PREFIX}/{kind}/")
+}
+
+/// The permissions of the specification's table toward the shared Planes: every Host's, every Control
+/// Plane's and the shared Planes' own.
+fn attach_shared_planes(shared: &Path, ports: Ports) {
+    let (hosts, control_planes) = (every("host"), every("control-plane"));
+    for (identifier, resource, scope) in [
+        (hosts.as_str(), AUDIT_PLANE, "host-member@plane/audit/*"),
+        (
+            hosts.as_str(),
+            INVENTORY_PLANE,
+            "host-member@plane/inventory/*",
+        ),
+        (
+            control_planes.as_str(),
+            AUDIT_PLANE,
+            "audit-member@plane/audit/*",
+        ),
+        (
+            control_planes.as_str(),
+            AUTHORITY_PLANE,
+            "key-reporter@plane/authority",
+        ),
+        (AUTHORITY_PLANE, AUDIT_PLANE, "audit-member@plane/audit/*"),
+        (INVENTORY_PLANE, AUDIT_PLANE, "audit-member@plane/audit/*"),
+        (AUDIT_PLANE, AUTHORITY_PLANE, "key-reporter@plane/authority"),
+        (
+            INVENTORY_PLANE,
+            AUTHORITY_PLANE,
+            "key-reporter@plane/authority",
+        ),
+    ] {
+        identities::attach(
+            &|args| ok(shared, ports, args),
+            identifier,
+            resource,
+            &[scope],
+        );
+    }
 }
 
 /// The test the offline command line runs in, when this test binary is started for it.
@@ -984,18 +1066,7 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
         root.join("shared"),
         root.join("control"),
     );
-    let ports = Ports {
-        platform: free_port(),
-        authority: free_port(),
-        audit: free_port(),
-        inventory: free_port(),
-        shared_peer: free_port(),
-        control: free_port(),
-        control_peer: free_port(),
-        control_admin: free_port(),
-        successor_audit: free_port(),
-        successor_peer: free_port(),
-    };
+    let ports = Ports::free();
     configure_platform(&platform_dir, ports, false);
     let platform = start(&platform_dir, false);
     share_authority(&platform_dir, &shared_dir);
@@ -1033,38 +1104,8 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
 
     // The permissions of the specification's table, and the administrator's: zones and fences on the
     // Control Plane, and the trails at the Audit Plane, which reconcile reads (D-635).
-    let host_prefix = format!("{PREFIX}/host/");
-    // Every Control Plane, each named, below the one prefix the bootstrap bundle records (D-019).
-    let control_prefix = format!("{PREFIX}/control-plane/");
+    attach_shared_planes(&shared_dir, ports);
     for (identifier, resource, scope) in [
-        (
-            host_prefix.as_str(),
-            AUDIT_PLANE,
-            "host-member@plane/audit/*",
-        ),
-        (
-            host_prefix.as_str(),
-            INVENTORY_PLANE,
-            "host-member@plane/inventory/*",
-        ),
-        (
-            control_prefix.as_str(),
-            AUDIT_PLANE,
-            "audit-member@plane/audit/*",
-        ),
-        (
-            control_prefix.as_str(),
-            AUTHORITY_PLANE,
-            "key-reporter@plane/authority",
-        ),
-        (AUTHORITY_PLANE, AUDIT_PLANE, "audit-member@plane/audit/*"),
-        (INVENTORY_PLANE, AUDIT_PLANE, "audit-member@plane/audit/*"),
-        (AUDIT_PLANE, AUTHORITY_PLANE, "key-reporter@plane/authority"),
-        (
-            INVENTORY_PLANE,
-            AUTHORITY_PLANE,
-            "key-reporter@plane/authority",
-        ),
         (
             ADMINISTRATOR,
             control_plane.as_str(),
@@ -1218,8 +1259,11 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
         configure_successor(&successor_dir, ports);
         world._successor = Some(start(&successor_dir, true));
         for (identifier, scope) in [
-            (host_prefix.as_str(), "host-member@plane/audit/*"),
-            (control_prefix.as_str(), "audit-member@plane/audit/*"),
+            (every("host").as_str(), "host-member@plane/audit/*"),
+            (
+                every("control-plane").as_str(),
+                "audit-member@plane/audit/*",
+            ),
             (AUTHORITY_PLANE, "audit-member@plane/audit/*"),
             (INVENTORY_PLANE, "audit-member@plane/audit/*"),
             (ADMINISTRATOR, "auditor@plane/audit/*"),
@@ -1339,6 +1383,192 @@ fn restored_through(name: &str, taken: Taken) -> Restored {
         marker.awaiting
     );
     world
+}
+
+/// Key registration, "once the last holder's session has ended, closed or past its lease", and
+/// Restore and clone (SEC-007, D-720), between two Hosts: both stopped and started again on their
+/// volumes, the Audit Plane's first. The Control Plane's Host finds no Audit Plane to end its
+/// sessions at, so its next boot is refused `registration_clone` for its own space and its Plane's,
+/// and the registrations of the boot before are kept. Nobody touches it: once those sessions'
+/// tokens have expired, and never before, the same boot registers both, the claim held and nothing
+/// refused as stale. The tokens end with the credentials they were obtained with, which are short.
+#[cfg(unix)]
+#[test]
+fn sec_007_two_hosts_started_again_wait_for_the_old_sessions_to_expire_and_then_register() {
+    use permguard_host::registration::registrar::{RegistrationStore as _, space_key};
+    use permguard_host::registration::store::VolumeRegistrations;
+
+    /// Longer than the start, the permissions and the first shipping take; the sessions last this
+    /// and the tolerance a token's expiry is given.
+    const CREDENTIALS_LAST: u64 = 90;
+    /// That tolerance (`permguard_audit_plane::ingest`).
+    const TOLERANCE: u64 = 60;
+
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("past 1970")
+            .as_secs()
+    };
+    let root = std::env::temp_dir().join(format!("permguard-clone-window-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let _scratch = Scratch(root.clone());
+    let (platform_dir, shared_dir, control_dir) = (
+        root.join("platform"),
+        root.join("shared"),
+        root.join("control"),
+    );
+    let ports = Ports::free();
+    configure_platform(&platform_dir, ports, false);
+    let _platform = start(&platform_dir, false);
+    share_authority(&platform_dir, &shared_dir);
+    share_authority(&platform_dir, &control_dir);
+    // Its first start reaches no shared Plane: it makes its identity and its credentials alone.
+    configure_control(&control_dir, ports, "2s");
+    start(&control_dir, true).stop();
+    configure_shared(&shared_dir, ports);
+    let shared = start(&shared_dir, true);
+    attach_shared_planes(&shared_dir, ports);
+    let control_plane = every("control-plane") + "default";
+    identities::attach(
+        &|args| ok(&shared_dir, ports, args),
+        ADMINISTRATOR,
+        &control_plane,
+        &["zone-manager@plane/control/*"],
+    );
+
+    let identifier = |stem: &str| {
+        permguard_host::credential::identifier_of(&control_dir.join(format!("tls/{stem}.pem")))
+            .expect("a credential")
+    };
+    let host = identifier("host");
+    let host_id =
+        HostId::parse_hyphenated(host.name().expect("a Host's name").as_str()).expect("a host_id");
+    let plane_id = permguard_host::spaces::space_at(&control_dir, Kind::ControlPlane)
+        .expect("the registry reads")
+        .expect("the Control Plane's space")
+        .plane_id();
+    let spaces = [PlaneId::HOST, plane_id];
+    let held = || {
+        let audit = permguard_host::spaces::space_at(&shared_dir, Kind::AuditPlane)
+            .expect("the registry reads")
+            .expect("the Audit Plane's space");
+        let registry = VolumeRegistrations::new(&shared_dir, audit.plane_id())
+            .load()
+            .expect("the registrations read");
+        spaces.map(|space| {
+            registry
+                .spaces
+                .get(&space_key(&host_id, &space.to_string()))
+                .map(|held| (held.boot_id.clone(), held.generation))
+        })
+    };
+    // The same keys under a certificate that ends at `ends`, or as long as any.
+    let credentials = |ends: Option<u64>| {
+        for (stem, identifier) in [
+            ("host", &host),
+            ("control-plane", &identifier("control-plane")),
+        ] {
+            let key = control_dir.join(format!("tls/{stem}.key"));
+            let key = rcgen::KeyPair::from_pem(&std::fs::read_to_string(key).expect("its key"))
+                .expect("parses");
+            let identifier = identifier.to_string();
+            attest_key(&control_dir, stem, &identifier, "localhost", &key, ends);
+        }
+    };
+
+    let ends = now() + CREDENTIALS_LAST;
+    credentials(Some(ends));
+    let control = start(&control_dir, true);
+    let dirs = [shared_dir.as_path(), control_dir.as_path()];
+    // A record of the Control Plane's own space: what it ships opens its session.
+    let endpoint = format!("https://localhost:{}", ports.control);
+    ok(
+        &shared_dir,
+        ports,
+        &[
+            "--control-plane",
+            &control_plane,
+            "--control-endpoint",
+            &endpoint,
+            "zones",
+            "create",
+            "one",
+        ],
+    );
+    // When each space's session ends, as the Audit Plane keeps it: a boot that shipped has one.
+    let sessions = |boots: &[String; 2]| {
+        let store = audit_store(&shared_dir)?;
+        let mut ends = Vec::new();
+        for (space, boot) in spaces.iter().zip(boots) {
+            let boot = permguard_core::identifier::Uuid::parse(boot).expect("a boot_id");
+            ends.push(store.session(space.as_bytes(), boot.as_bytes()).ok()??);
+        }
+        Some(ends)
+    };
+    let (before, expire) = wait_for(&dirs, "both spaces registered and shipping", || {
+        let [Some(own), Some(plane)] = held() else {
+            return None;
+        };
+        let boots = [own.0.clone(), plane.0.clone()];
+        sessions(&boots).map(|expire| ([own, plane], expire))
+    });
+    assert!(
+        expire.iter().all(|expire| *expire <= ends),
+        "no session outlives its credential: {expire:?}, {ends}"
+    );
+    let first = *expire.iter().min().expect("two sessions") + TOLERANCE;
+    assert!(!logged(&control_dir).contains("registration_clone"));
+
+    // The Audit Plane's Host stops first, so the other ends no session there.
+    shared.stop();
+    let running = logged(&control_dir).len();
+    control.stop();
+    let said = logged(&control_dir).split_off(running);
+    assert!(said.contains("host.audit_ship_close_failed"), "{said}");
+    assert!(!said.contains("host.audit_ship_closed\""), "{said}");
+
+    credentials(None);
+    let _shared = start(&shared_dir, true);
+    let _control = start(&control_dir, true);
+    wait_for(&dirs, "the new boot refused as a clone", || {
+        logged(&control_dir)
+            .contains("\"code\":\"registration_clone\"")
+            .then_some(())
+    });
+    assert!(now() < first, "too slow to see the window: make it longer");
+
+    // By itself, and not before the first of them has expired.
+    let after = wait_within(
+        &dirs,
+        "both spaces registered by the new boot",
+        Duration::from_secs(CREDENTIALS_LAST + TOLERANCE + 120),
+        || {
+            let held = held();
+            for (held, before) in held.iter().zip(&before) {
+                let held = held.as_ref().expect("a registration is never lost");
+                assert!(
+                    held == before || now() >= first,
+                    "registered beside a live session: {held:?}"
+                );
+            }
+            let [Some(own), Some(plane)] = held else {
+                return None;
+            };
+            (own.0 != before[0].0 && plane.0 != before[1].0).then_some([own, plane])
+        },
+    );
+    assert_eq!(after[0].0, after[1].0, "one boot, never started again");
+    assert_eq!(
+        after.map(|(_, claim)| claim),
+        before.map(|(_, claim)| claim),
+        "the claim held"
+    );
+    assert!(
+        !logged(&control_dir).contains("registration_stale"),
+        "{}",
+        logged(&control_dir)
+    );
 }
 
 /// SEC-027, SEC-010 (`req1-iam-community.md` Restore and clone): a Control Plane restored `dr` is
@@ -2239,18 +2469,7 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
     let _scratch = Scratch(root.clone());
     let (platform_dir, whole_dir, copy_dir) =
         (root.join("platform"), root.join("whole"), root.join("copy"));
-    let ports = Ports {
-        platform: free_port(),
-        authority: free_port(),
-        audit: free_port(),
-        inventory: free_port(),
-        shared_peer: free_port(),
-        control: free_port(),
-        control_peer: free_port(),
-        control_admin: free_port(),
-        successor_audit: free_port(),
-        successor_peer: free_port(),
-    };
+    let ports = Ports::free();
     configure_platform(&platform_dir, ports, false);
     let _platform = start(&platform_dir, false);
     share_authority(&platform_dir, &whole_dir);
