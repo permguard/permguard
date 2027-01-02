@@ -129,6 +129,7 @@ is cut.
   They are there when the configuration runs that Plane, and only then, as `App::with_plane_part` and `Composition::with_plane_part` have it: a server with several Planes linked answers for those it runs.
   A Plane that coordinates registrations does not start on a Host no part of which takes them: the Control Plane needs the `memberships`.
   A Host without the memberships serves its own API on both listeners: their routes and services are not there, nor is the PeerChannel on the Peer API.
+  It knows no contract of a task, so a Plane that takes part in Permguard's is declared there with `Declaration::without_tasks`, as an embedded Data Plane is in a build with no memberships.
   `host_api::routes`, `peer_routes` and `grpc_routes` take the memberships as an `Option` for that.
   The calls of the memberships are `permguard_host::api::members::MembershipsApi`'s, and no longer `HostApi`'s.
   What a Host follows is asked of any part: `authz::bootstrap::Joined` is `Coordinators`, and `inventory::SpaceMemberships` is `Followed`.

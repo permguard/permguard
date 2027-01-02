@@ -166,13 +166,7 @@ impl Builder {
         // A Control Plane to follow, asked of a build that holds no memberships.
         .with_startup_check(check_followed)
         // The Plane declares itself to the Host before any service starts, and is required.
-        .with_plane_declaration(|config| {
-            Some((
-                PLANE,
-                true,
-                permguard_data_plane::embedded::declaration(config),
-            ))
-        })
+        .with_plane_declaration(|config| Some((PLANE, true, plane_declaration(config))))
         // What the Host serves beside its Plane: its streams' reads here, and its memberships once
         // it serves.
         .with_host_part(Arc::new(StreamReadsPart))
@@ -181,9 +175,7 @@ impl Builder {
         .with_startup_check(|config| {
             register_streams(vec![DeclaredStreams {
                 description: "embedded Data Plane",
-                streams: permguard_data_plane::embedded::declaration(config)
-                    .streams()
-                    .to_vec(),
+                streams: plane_declaration(config).streams().to_vec(),
             }])
         })
         .with_startup_check(permguard_data_plane::embedded::startup_check)
@@ -208,6 +200,17 @@ impl Builder {
             },
             started,
         ))
+    }
+}
+
+/// What the Data Plane declares to the Host composed for it. Its tasks are given by a membership, so
+/// a build that holds none declares none.
+fn plane_declaration(config: &Config) -> permguard_host::composition::Declaration {
+    let declaration = permguard_data_plane::embedded::declaration(config);
+    if cfg!(feature = "membership") {
+        declaration
+    } else {
+        declaration.without_tasks()
     }
 }
 

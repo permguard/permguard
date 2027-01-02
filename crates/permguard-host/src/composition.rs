@@ -500,6 +500,14 @@ impl Declaration {
         )
     }
 
+    /// This declaration with no side of any task: the Plane's on a Host that holds no memberships,
+    /// which knows no contract to compare one with and is given no task.
+    pub fn without_tasks(mut self) -> Self {
+        self.tasks.clear();
+        self.provided.clear();
+        self
+    }
+
     /// The ring this Plane signs what it sends of the version `version` of `task` under; `None` when
     /// it declared none.
     pub fn task_ring(
@@ -6317,6 +6325,29 @@ mod tests {
             .expect("a task of its own");
         assert_eq!(registration.answered, [(REPORT.task_type, 1)]);
         assert!(registration.provided.is_empty(), "its members provide it");
+    }
+
+    /// A Plane that takes part in Permguard's tasks registers with a Host that holds no memberships
+    /// once it declares none of them, and then says that it takes part in no membership.
+    #[test]
+    fn a_plane_on_a_host_of_no_memberships_declares_no_task() {
+        use crate::tasks::contracts::ContractRole;
+
+        let bare = || Host::builder().build();
+        let plane = || {
+            Declaration::new("data")
+                .task(&PULL, ContractRole::Consumer)
+                .provides_task(SHIP.signed_under(DATA_ATTEST))
+        };
+        assert!(matches!(
+            bare().register(plane()),
+            Err(CompositionError::ForeignTask { task, .. }) if task == "part.pull"
+        ));
+        let alone = plane().without_tasks();
+        assert_eq!(alone.memberships(), PlaneMemberships::default());
+        assert_eq!(alone.task_ring(SHIP.task_type, SHIP.version), None);
+        let registration = bare().register(alone).expect("no task to compare");
+        assert!(registration.answered.is_empty() && registration.provided.is_empty());
     }
 
     /// WP-5.1: a Plane reaches, through the Host's engine, the producer of a stream it declared,
