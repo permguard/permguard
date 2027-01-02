@@ -414,8 +414,8 @@ pub trait TokenStore: Send + Sync + std::fmt::Debug {
     /// Answers how many it retired: none when run again.
     fn retire_every_list(&self, by: &str, now: u64) -> Result<usize, TokenError>;
 
-    /// Forgets every token of `tenant`, the tenant its `sub` names, once each has expired at
-    /// `now`, and on a volume the tenant's `tokens/` directory whole: the last step of deleting a
+    /// Forgets every token of `tenant`, the tenant its `sub` names, once each is a clock skew past
+    /// its expiry at `now`, until when a Plane accepts it, and on a volume the tenant's `tokens/` directory whole: the last step of deleting a
     /// tenant (`req1-iam-community.md` Tenants on the volume; D-885). Until then it forgets
     /// nothing, since a revoked token's row is what its status list entry is read from on
     /// PostgreSQL, and the same on a volume. Refused while a token of the tenant is neither

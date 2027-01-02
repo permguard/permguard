@@ -288,7 +288,7 @@ fn a_certificate_outlives_the_tenant_and_the_lists<S: TokenStore + ?Sized>(store
     let gone = permguard_core::identifier::Tenant::parse(tenant).expect("a tenant");
     assert_eq!(
         store
-            .remove_tenant(gone, token.expires_at)
+            .remove_tenant(gone, token.expires_at + CLOCK_SKEW)
             .expect("forgotten"),
         1
     );
@@ -485,7 +485,13 @@ fn a_deleted_tenant_is_forgotten<S: TokenStore + ?Sized>(store: &S) {
         "a revoked token not yet expired is kept"
     );
     assert_eq!(entry(store, &token), status::INVALID);
-    let past = token.expires_at;
+    let past = token.expires_at + CLOCK_SKEW;
+    assert_eq!(
+        store.remove_tenant(gone, past - 1).expect("kept"),
+        0,
+        "a Plane accepts it until a clock skew past its expiry: its entry still refuses it"
+    );
+    assert_eq!(entry(store, &token), status::INVALID);
     assert_eq!(store.remove_tenant(gone, past).expect("forgotten"), 1);
     assert!(store.token(&token.jti).expect("the token reads").is_none());
     assert_eq!(held(store, &kept).status, status::VALID);

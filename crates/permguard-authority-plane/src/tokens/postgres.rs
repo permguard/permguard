@@ -887,17 +887,18 @@ impl TokenStore for PostgresTokens {
     fn remove_tenant(&self, tenant: Tenant, now: u64) -> Result<usize, TokenError> {
         let tenant_text = tenant.to_string();
         // Their elements go with them, by their foreign key; a list entry is read from its row,
-        // so a row goes only once its token has expired.
+        // so a row goes only once no Plane accepts its token, a clock skew past its expiry.
         self.change(|unit| {
             let row = unit.query_one(
                 "SELECT count(*) FILTER (WHERE status <> $3 AND expires_at > $4),
-                        count(*) FILTER (WHERE expires_at > $4)
+                        count(*) FILTER (WHERE expires_at + $5 > $4)
                  FROM permguard_authority_tokens WHERE plane_id = $1 AND tenant = $2",
                 &[
                     &self.plane(),
                     &tenant_text,
                     &i16::from(status::INVALID),
                     &kept(now)?,
+                    &kept(CLOCK_SKEW)?,
                 ],
             )?;
             let (live, unexpired): (i64, i64) = (row.get(0), row.get(1));

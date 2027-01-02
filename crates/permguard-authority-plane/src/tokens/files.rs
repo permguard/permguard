@@ -827,7 +827,10 @@ impl TokenStore for FileTokens {
                 "a token of the tenant `{tenant}` is still live: revoke it first"
             )));
         }
-        if theirs.iter().any(|token| token.expires_at > now) {
+        if theirs
+            .iter()
+            .any(|token| token.expires_at.saturating_add(CLOCK_SKEW) > now)
+        {
             return Ok(0);
         }
         let theirs: Vec<[u8; 16]> = theirs.iter().map(|token| token.jti).collect();
