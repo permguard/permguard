@@ -97,7 +97,7 @@ impl PlaneModule for FixturePlane {
     /// The memberships its own task is granted in, and the reads of its stream.
     fn host_surfaces(&self) -> Vec<Arc<dyn HostSurface>> {
         vec![
-            permguard_server::plane::stream_reads(),
+            permguard_stream_server::surface(),
             Arc::new(Memberships),
         ]
     }

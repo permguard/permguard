@@ -1,8 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The gRPC binding of the Operations API: `permguard.host.v1`, `permguard.membership.v1` and
-//! `permguard.stream.v1`, each served rpc one call into the facade, the same facade the REST routes
+//! The gRPC binding of the Operations API: `permguard.host.v1` and `permguard.membership.v1`, each
+//! served rpc one call into the facade, the same facade the REST routes
 //! call. An rpc of a contract no package serves yet is `UNIMPLEMENTED`, the protocol's own word for
 //! it, where REST has no route.
 
@@ -103,7 +103,7 @@ fn b64(bytes: &[u8]) -> String {
 }
 
 /// The bytes of a member the facade answers base64url, as gRPC carries them.
-fn raw(text: &str) -> Result<Vec<u8>, Status> {
+pub fn raw(text: &str) -> Result<Vec<u8>, Status> {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(text)
@@ -230,7 +230,8 @@ fn gc_report(report: permguard_host_core::operations::host::Report) -> v1::GcRep
     }
 }
 
-fn blank(text: String) -> Option<String> {
+/// A text proto3 leaves empty for one nobody gave.
+pub fn blank(text: String) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 

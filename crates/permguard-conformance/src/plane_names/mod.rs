@@ -130,6 +130,7 @@ const SCOPES: &[(&str, Scope)] = &[
     ("permguard-mirror", Scope::Capability),
     ("permguard-notp", Scope::Capability),
     ("permguard-stream", Scope::Capability),
+    ("permguard-stream-server", Scope::Capability),
     ("permguard-sync", Scope::Capability),
     (
         "permguard-authority-contract",

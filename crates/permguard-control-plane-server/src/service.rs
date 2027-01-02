@@ -104,7 +104,7 @@ impl PlaneModule for ControlPlaneModule {
     /// It admits the Data Planes that follow it, which are its Host's members.
     fn host_surfaces(&self) -> Vec<std::sync::Arc<dyn permguard_server::HostSurface>> {
         vec![
-            permguard_server::plane::stream_reads(),
+            permguard_stream_server::surface(),
             std::sync::Arc::new(Memberships),
         ]
     }

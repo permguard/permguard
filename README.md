@@ -1134,6 +1134,7 @@ It then resolves every server, library and binary as it is built, and refuses a 
 | `permguard-offline`                     | composition | Offline volume administration the server and the command line share: configuration, keys, custody.                |
 | `permguard-runtime`                     | composition | The Host's headless runtime: its composition and its own services.                                                |
 | `permguard-membership`                  | composition | The memberships of a Host, a part of it, and how a member reaches the Control Plane it follows.                   |
+| `permguard-stream-server`               | composition | The reads of a Host's streams served on its Operations API, which the Planes with streams bring.                  |
 | `permguard-evaluation-worker`           | composition | The dedicated supervised evaluation worker an embedded Data Plane may name.                                       |
 | `permguard-outbound`                    | composition | What a Host asks of other servers: its trust, its record, its registrations, reports and trails.                  |
 | `permguard-embedded`                    | composition | The Data Plane embedded over a Host the headless runtime composes for it, with the capabilities named.            |

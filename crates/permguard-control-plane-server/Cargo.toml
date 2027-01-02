@@ -69,6 +69,8 @@ permguard-objects.workspace = true
 # The server kit: this Plane's module is registered with it. What the binary owns beside the kit
 # is the `bin` feature's.
 permguard-server.workspace = true
+# The reads of its streams, on its Host's Operations API.
+permguard-stream-server.workspace = true
 permguard-host-postgres-s3 = { workspace = true, optional = true }
 permguard-control-plane-postgres-s3 = { workspace = true, optional = true }
 permguard-authority-plane-postgres-s3 = { workspace = true, optional = true }

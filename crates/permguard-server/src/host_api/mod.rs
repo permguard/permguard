@@ -38,12 +38,6 @@ pub mod membership_v1 {
     pub use permguard_contracts::membership::v1::*;
 }
 
-/// The generated server half of `permguard.stream.v1`.
-#[allow(clippy::all, missing_docs)]
-pub mod stream_v1 {
-    pub use permguard_contracts::stream::v1::*;
-}
-
 use std::sync::Arc;
 
 use permguard_host::api::members::MembershipsApi;
@@ -183,9 +177,6 @@ pub fn grpc_routes(served: &Served, memberships: Option<Arc<MembershipsApi>>) ->
         routes
             .add_service(membership_v1::grant_service_server::GrantServiceServer::new(memberships));
     }
-    routes.add_service(stream_v1::stream_service_server::StreamServiceServer::new(
-        served.clone(),
-    ));
     routes.add_service(v1::evidence_service_server::EvidenceServiceServer::new(
         served.clone(),
     ));

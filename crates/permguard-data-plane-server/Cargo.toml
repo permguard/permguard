@@ -58,6 +58,8 @@ permguard-objects.workspace = true
 # The server kit: this Plane's module is registered with it. What the binary owns beside the kit
 # is the `bin` feature's.
 permguard-server.workspace = true
+# The reads of its streams, on its Host's Operations API.
+permguard-stream-server.workspace = true
 permguard-stream.workspace = true
 # The actor a request carries, read where a route authorizes (WP-2.4).
 permguard-transport.workspace = true

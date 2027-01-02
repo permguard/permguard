@@ -90,6 +90,9 @@ const KIT: &[Held] = &[
 /// Planes that hold one bring.
 const MEMBERSHIPS: &[Held] = &[("contracts", "host-client"), ("membership", "dial")];
 
+/// The reads of a Host's streams, which the two Planes that write or keep one bring.
+const STREAM_READS: &[Held] = &[("contracts", "stream stream-server"), ("stream-server", "")];
+
 /// The stream engine, whose consumers the shared backend's adapter keeps.
 const STREAM_UNTIL_06: &[Held] = &[("stream", "")];
 
@@ -207,7 +210,7 @@ const CLIENT_FULL: &[Held] = &[
     (
         "contracts",
         "audit audit-client authority authority-client control control-client data data-client host \
-         host-client inventory inventory-client",
+         host-client inventory inventory-client stream stream-client",
     ),
     ("language-core", ""),
     ("mirror", ""),
@@ -305,6 +308,7 @@ const BUILDS: &[Build] = &[
             SHARED_BACKEND,
             CONTROL,
             MEMBERSHIPS,
+            STREAM_READS,
             &[
                 ("control-plane-postgres-s3", ""),
                 ("control-plane-server", "bin default"),
@@ -324,6 +328,7 @@ const BUILDS: &[Build] = &[
             BINARY,
             DATA,
             MEMBERSHIPS,
+            STREAM_READS,
             &[("data-plane-server", "bin default")],
         ],
         until: &[],
@@ -369,6 +374,7 @@ const BUILDS: &[Build] = &[
             CONTROL,
             DATA,
             MEMBERSHIPS,
+            STREAM_READS,
             INVENTORY,
             PLATFORM,
             &[
@@ -475,13 +481,13 @@ const BUILDS: &[Build] = &[
     Build {
         package: "permguard-control-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, TABLES, CONTROL, MEMBERSHIPS],
+        holds: &[KIT, TABLES, CONTROL, MEMBERSHIPS, STREAM_READS],
         until: &[],
     },
     Build {
         package: "permguard-data-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, DATA, MEMBERSHIPS],
+        holds: &[KIT, DATA, MEMBERSHIPS, STREAM_READS],
         until: &[],
     },
     Build {
@@ -650,7 +656,7 @@ const BUILDS: &[Build] = &[
             TRANSPORTS,
             &[
                 ("client", "grpc host http"),
-                ("contracts", "host host-client"),
+                ("contracts", "host host-client stream stream-client"),
             ],
         ],
         until: &[],

@@ -1686,7 +1686,7 @@ fn a_surface_of_the_client_links_the_contract_of_its_own_plane_alone() {
         ("authority", "authority-client", &[][..]),
         ("audit", "audit-client", &[][..]),
         ("inventory", "inventory-client", &[][..]),
-        ("host", "host-client", &[][..]),
+        ("host", "host-client stream-client", &[][..]),
         // A transport alone brings no Plane's.
         ("grpc", "", &[][..]),
     ] {

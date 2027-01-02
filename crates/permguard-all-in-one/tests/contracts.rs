@@ -87,6 +87,23 @@ fn each_contract_is_brought_by_the_plane_whose_routes_it_states() {
         admission::CONTRACTS.len(),
         "the server's own, as checked in"
     );
+    // What a capability of the Host answers is stated of the Host, and comes with the capability.
+    let of_a_part =
+        |contract: &&Contract| !the_servers(contract) && contract.planes.contains("host");
+    let brought: BTreeSet<&str> = modules()
+        .iter()
+        .flat_map(|module| module.host_surfaces())
+        .flat_map(|surface| surface.contracts())
+        .collect();
+    assert!(
+        brought
+            == on_disk
+                .iter()
+                .filter(of_a_part)
+                .map(|contract| contract.text.as_str())
+                .collect(),
+        "the capabilities of the Host bring what states their routes, as checked in"
+    );
     for module in modules() {
         let stated: BTreeSet<&str> = on_disk
             .iter()
@@ -103,7 +120,7 @@ fn each_contract_is_brought_by_the_plane_whose_routes_it_states() {
     }
     let planes: BTreeSet<&str> = on_disk
         .iter()
-        .filter(|contract| !the_servers(contract))
+        .filter(|contract| !the_servers(contract) && !of_a_part(contract))
         .flat_map(|contract| contract.planes.iter().map(String::as_str))
         .collect();
     let composed: Vec<Box<dyn PlaneModule>> = modules().into();

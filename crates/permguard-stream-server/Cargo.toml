@@ -1,0 +1,42 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "permguard-stream-server"
+description = "The reads of a Host's streams served on its Operations API, over REST and gRPC: what the Planes with streams bring to their Host."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Not a library: this workspace is one product, released as binaries and images from one tag.
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+# The contract these routes speak, and no other.
+permguard-contracts = { workspace = true, features = ["stream-server"] }
+permguard-core.workspace = true
+# The Host whose facade answers, and the part it runs for it.
+permguard-host.workspace = true
+# The answers, as the Host and the client both read them.
+permguard-host-core.workspace = true
+permguard-runtime.workspace = true
+# The server kit: the listener these routes are added to.
+permguard-server.workspace = true
+permguard-transport.workspace = true
+tonic.workspace = true
+
+[dev-dependencies]
+# The cross-transport vectors: the parity harness, the contracts read and the generated client.
+permguard-conformance.workspace = true
+permguard-host = { workspace = true, features = ["test-support"] }
+base64.workspace = true
+http-body-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+# A service asked once, without a listener.
+tower = { workspace = true, features = ["util"] }

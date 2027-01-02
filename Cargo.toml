@@ -59,6 +59,7 @@ members = [
     "crates/permguard-server",
     "crates/permguard-std",
     "crates/permguard-stream",
+    "crates/permguard-stream-server",
     "crates/permguard-sync",
     "crates/permguard-telemetry",
     "crates/permguard-tls",
@@ -147,6 +148,7 @@ permguard-runtime = { path = "crates/permguard-runtime", version = "0.1.0" }
 permguard-server = { path = "crates/permguard-server", version = "0.1.0" }
 permguard-std = { path = "crates/permguard-std", version = "0.1.0", default-features = false }
 permguard-stream = { path = "crates/permguard-stream", version = "0.1.0" }
+permguard-stream-server = { path = "crates/permguard-stream-server", version = "0.1.0" }
 permguard-sync = { path = "crates/permguard-sync", version = "0.1.0" }
 permguard-telemetry = { path = "crates/permguard-telemetry", version = "0.1.0" }
 permguard-tls = { path = "crates/permguard-tls", version = "0.1.0" }

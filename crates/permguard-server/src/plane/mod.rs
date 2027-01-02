@@ -16,7 +16,7 @@
 
 #[cfg(all(feature = "cli", feature = "signals", feature = "authority-refresh"))]
 use std::process::ExitCode;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -29,8 +29,6 @@ use permguard_core::{
     BoxFuture, BuildSettings, Config, Metrics, PlaneContext, PlaneTask, ProductIdentity,
     ServerContext, Service, TlsSettings, ready,
 };
-use permguard_host::composition::HostPart;
-use permguard_runtime::StreamReadsPart;
 use permguard_std::audit::TracingAuditSink;
 use permguard_std::keys::KeyService;
 use permguard_std::metrics::Registry;
@@ -1122,21 +1120,6 @@ impl PlaneServer {
     }
 }
 
-/// The reads of the streams of a Host, as a server brings them: the same ones at every call, so the
-/// Planes of a Host that bring them bring one part. The kit answers their routes itself.
-pub fn stream_reads() -> Arc<dyn HostSurface> {
-    static PART: LazyLock<Arc<dyn HostPart>> = LazyLock::new(|| Arc::new(StreamReadsPart));
-    struct StreamReads;
-
-    impl HostSurface for StreamReads {
-        fn part(&self) -> Arc<dyn HostPart> {
-            Arc::clone(&PART)
-        }
-    }
-
-    Arc::new(StreamReads)
-}
-
 /// A plane's background service, started only when the runtime selects its plane.
 ///
 /// The listeners already honour `runtime.planes`; this makes the plane's services honour the same
@@ -1453,15 +1436,6 @@ mod tests {
     use axum::routing::{get, post};
     use permguard_core::lifecycle::{Kind, Lifecycle, Phase};
     use tower::ServiceExt as _;
-
-    /// Two Planes of one Host bring one part of each name, which a Host refuses two of.
-    #[test]
-    fn the_part_every_plane_brings_is_the_same_one() {
-        assert!(std::ptr::addr_eq(
-            Arc::as_ptr(&stream_reads().part()),
-            Arc::as_ptr(&stream_reads().part())
-        ));
-    }
 
     #[test]
     fn a_plane_of_another_product_never_takes_a_permguard_plane_id() {

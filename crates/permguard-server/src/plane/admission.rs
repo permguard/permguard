@@ -38,11 +38,11 @@ use super::open::OpenRoutes;
 use super::routes::{Routes, Served};
 
 /// The contracts of what the server itself serves, on the Host's own surfaces and on every
-/// Plane's: each Plane brings its own ([`PlaneModule::contracts`]).
-pub const CONTRACTS: [&str; 5] = [
+/// Plane's: each Plane brings its own ([`PlaneModule::contracts`]), and with a part of the Host the
+/// contracts of what it answers ([`HostSurface::contracts`](crate::HostSurface::contracts)).
+pub const CONTRACTS: [&str; 4] = [
     include_str!("../../../../contracts/openapi/host.json"),
     include_str!("../../../../contracts/openapi/membership.json"),
-    include_str!("../../../../contracts/openapi/streams.json"),
     include_str!("../../../../contracts/openapi/health.json"),
     include_str!("../../../../contracts/openapi/discovery.json"),
 ];
@@ -652,10 +652,12 @@ mod tests {
         );
     }
 
-    /// The Operations API's routes on a Plane's resources admit under that Plane too.
+    /// The Operations API's routes on a Plane's resources admit under that Plane too, those a
+    /// capability of the Host brings among them.
     #[test]
     fn a_route_of_the_host_admits_under_the_planes_its_contract_names() {
-        let host = Stated::of_the_host(Vec::new())
+        let brought = include_str!("../../../../contracts/openapi/streams.json");
+        let host = Stated::of_the_host(vec![brought])
             .expect("the contracts read")
             .admitted;
         let streams = host

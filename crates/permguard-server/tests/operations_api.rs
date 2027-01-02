@@ -12,14 +12,13 @@ use std::sync::Arc;
 
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt as _;
-use permguard_conformance::contracts::{host_v1, membership_v1, stream_v1};
+use permguard_conformance::contracts::{host_v1, membership_v1};
 use permguard_conformance::parity::{Outcome, assert_parity, serve};
 use permguard_core::authz::{Actor, ActorContext, Authenticator, Principal, operations};
 use permguard_core::config::{
     SETTING_ADMIN_ADDR, SETTING_ADMIN_TLS_CERT, SETTING_ADMIN_TLS_KEY, SETTING_ASSURANCE_PROFILE,
     SETTING_AUTOGENERATE, SETTING_DEVELOPMENT_MODE, SETTING_WORKING_DIR,
 };
-use permguard_core::identifier::HostId;
 use permguard_core::{
     AccessDenial, BuildSettings, Config, Disclosure, Layers, ProductIdentity, ServerContext,
     Service as _,
@@ -47,14 +46,14 @@ use support::{
     reduced_http, scratch, walk, walk_rest,
 };
 
-/// A facade with its memberships and its streams ([`host_with`]).
+/// A facade with its memberships ([`host_with`]).
 fn facade(tag: &str) -> Arc<MembershipsApi> {
     facade_on(tag).0
 }
 
 /// [`facade`], and the volume it keeps its stores on.
 fn facade_on(tag: &str) -> (Arc<MembershipsApi>, PathBuf) {
-    let (_, memberships, root) = host_of(tag, Parts::BOTH);
+    let (_, memberships, root) = host_of(tag, Parts::MEMBERSHIPS);
     (memberships.expect("the Host has memberships"), root)
 }
 
@@ -62,18 +61,11 @@ fn facade_on(tag: &str) -> (Arc<MembershipsApi>, PathBuf) {
 #[derive(Clone, Copy, Debug)]
 struct Parts {
     memberships: bool,
-    streams: bool,
 }
 
 impl Parts {
-    const NONE: Self = Self {
-        memberships: false,
-        streams: false,
-    };
-    const BOTH: Self = Self {
-        memberships: true,
-        streams: true,
-    };
+    const NONE: Self = Self { memberships: false };
+    const MEMBERSHIPS: Self = Self { memberships: true };
 }
 
 /// The facade of a Host of `parts`, its memberships when it has them, and the volume it keeps its
@@ -84,17 +76,10 @@ fn host_of(tag: &str, parts: Parts) -> (Arc<HostApi>, Option<Arc<MembershipsApi>
         if parts.memberships {
             memberships = Some(memberships_of(volume, api));
         }
-        let streams = parts.streams.then(|| permguard_host::api::Answers {
-            streams: Some(Arc::new(FixedStreams)),
-            ..permguard_host::api::Answers::default()
-        });
-        streams
+        memberships
+            .as_ref()
+            .map(|memberships| memberships.answers())
             .into_iter()
-            .chain(
-                memberships
-                    .as_ref()
-                    .map(|memberships| memberships.answers()),
-            )
             .collect()
     });
     (api, memberships, root)
@@ -160,182 +145,6 @@ fn holding<'a>(context: ServerContext<'a>, api: Arc<MembershipsApi>) -> ServerCo
         .with_host_handles(api)
 }
 
-/// A stream engine answering one decision stream on `plane/data/tenant/platform/profile/native/zone/z/ledger/l`, its producer's
-/// prefix through 4 deleted (WP-5.7a).
-struct FixedStreams;
-
-const RUN: &str = "0123456789abcdef0123456789abcdef";
-const PRODUCER: HostId = HostId::from_bytes([
-    0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10,
-]);
-
-fn fixed_anchor() -> permguard_host_core::operations::streams::AnchorView {
-    permguard_host_core::operations::streams::AnchorView {
-        role: "producer".to_owned(),
-        producer: PRODUCER,
-        run: RUN.to_owned(),
-        through: 4,
-        low_watermark: 5,
-        terminal_head: format!("sha256:{}", "a".repeat(64)),
-        covering: 2,
-        anchor: "oQEC".to_owned(),
-    }
-}
-
-impl permguard_host::api::streams::StreamReads for FixedStreams {
-    fn list(&self) -> Result<Vec<permguard_host_core::operations::streams::StreamView>, String> {
-        Ok(vec![permguard_host_core::operations::streams::StreamView {
-            plane: "data".to_owned(),
-            stream_type: "decisions".to_owned(),
-            version: 1,
-            role: "producer".to_owned(),
-            retention: "evidence".to_owned(),
-            ring: "data.attest".to_owned(),
-            task: Some("decisions.ship".to_owned()),
-            resources: vec![permguard_host_core::operations::streams::ResourceState {
-                resource: "plane/data/tenant/platform/profile/native/zone/z/ledger/l".to_owned(),
-                state: "open".to_owned(),
-                collected: Some(3),
-            }],
-        }])
-    }
-
-    fn unnamed_producers(&self) -> Result<Vec<String>, String> {
-        Ok(Vec::new())
-    }
-
-    fn frontier(
-        &self,
-        plane: &str,
-        stream_type: &str,
-        resource: &str,
-    ) -> Result<Option<permguard_host_core::operations::streams::Frontier>, String> {
-        if (plane, stream_type) != ("data", "decisions") {
-            return Ok(None);
-        }
-        Ok(Some(permguard_host_core::operations::streams::Frontier {
-            resource: resource.to_owned(),
-            producer: vec![permguard_host_core::operations::streams::ProducerRun {
-                run: RUN.to_owned(),
-                ended: false,
-                last_seq: 8,
-                sealed: 8,
-                acknowledged: Some(6),
-                low_watermark: 5,
-            }],
-            consumer: vec![permguard_host_core::operations::streams::ConsumerRun {
-                producer: PRODUCER,
-                run: RUN.to_owned(),
-                acked: 8,
-                oldest_retained: 1,
-            }],
-        }))
-    }
-
-    fn records(
-        &self,
-        plane: &str,
-        stream_type: &str,
-        resource: &str,
-        _run: Option<(&HostId, &[u8; 16])>,
-        from: u64,
-        limit: usize,
-    ) -> Result<Option<permguard_host_core::operations::streams::RecordPage>, String> {
-        if (plane, stream_type) != ("data", "decisions") {
-            return Ok(None);
-        }
-        let first = from.max(5);
-        let records: Vec<_> = (first..=8)
-            .take(limit)
-            .map(|seq| permguard_host_core::operations::streams::RecordView {
-                seq,
-                record: "cjE".to_owned(),
-                digest: format!("sha256:{}", "b".repeat(64)),
-            })
-            .collect();
-        Ok(Some(permguard_host_core::operations::streams::RecordPage {
-            resource: resource.to_owned(),
-            run: RUN.to_owned(),
-            next: records
-                .last()
-                .map(|record| record.seq + 1)
-                .filter(|next| *next <= 8),
-            records,
-            gap: (from < 5).then(|| permguard_host_core::operations::streams::GapView {
-                low_watermark: 5,
-                anchor: fixed_anchor(),
-            }),
-        }))
-    }
-
-    fn signers(
-        &self,
-        plane: &str,
-        stream_type: &str,
-        _: &str,
-    ) -> Result<Option<Vec<permguard_host_core::operations::streams::RunSigners>>, String> {
-        Ok(((plane, stream_type) == ("data", "decisions")).then(|| {
-            vec![permguard_host_core::operations::streams::RunSigners {
-                role: "producer".to_owned(),
-                producer: PRODUCER,
-                run: RUN.to_owned(),
-                spans: vec![permguard_host_core::operations::streams::SpanView {
-                    from_seq: 1,
-                    kid: "kid-1".to_owned(),
-                    jwk: "{}".to_owned(),
-                }],
-            }]
-        }))
-    }
-
-    fn subscriptions(
-        &self,
-        plane: &str,
-        stream_type: &str,
-        _: &str,
-    ) -> Result<Option<Vec<permguard_host_core::operations::streams::SubscriptionView>>, String>
-    {
-        Ok(((plane, stream_type) == ("data", "decisions")).then(|| {
-            vec![permguard_host_core::operations::streams::SubscriptionView {
-                membership: "0198f2aa-0000-7000-8000-000000000001".to_owned(),
-                task: "decisions".to_owned(),
-                required: true,
-                state: "active".to_owned(),
-                reason: None,
-                acked: vec![permguard_host_core::operations::streams::RunAck {
-                    run: RUN.to_owned(),
-                    acked: 6,
-                }],
-            }]
-        }))
-    }
-
-    fn gaps(
-        &self,
-        plane: &str,
-        stream_type: &str,
-        _: &str,
-    ) -> Result<Option<Vec<permguard_host_core::operations::streams::GapEntry>>, String> {
-        Ok(((plane, stream_type) == ("data", "decisions")).then(|| {
-            vec![permguard_host_core::operations::streams::GapEntry {
-                role: "producer".to_owned(),
-                producer: PRODUCER,
-                run: RUN.to_owned(),
-                low_watermark: 5,
-            }]
-        }))
-    }
-
-    fn anchors(
-        &self,
-        plane: &str,
-        stream_type: &str,
-        _: &str,
-    ) -> Result<Option<Vec<permguard_host_core::operations::streams::AnchorView>>, String> {
-        Ok(((plane, stream_type) == ("data", "decisions")).then(|| vec![fixed_anchor()]))
-    }
-}
-
 /// `receipt` with its signature's last byte changed: the same plan, other bytes.
 fn tampered(receipt: &str) -> String {
     use base64::Engine as _;
@@ -355,140 +164,6 @@ impl Transport {
         ))
         .await
         .expect("the gRPC endpoint answers")
-    }
-
-    async fn streams(
-        &self,
-    ) -> stream_v1::stream_service_client::StreamServiceClient<tonic::transport::Channel> {
-        stream_v1::stream_service_client::StreamServiceClient::connect(format!(
-            "http://{}",
-            self.grpc_url()
-        ))
-        .await
-        .expect("the gRPC endpoint answers")
-    }
-
-    /// A stream read `what` of `plane/stream_type` on `resource`; `query` adds the REST query
-    /// members of `records` (WP-5.7a).
-    async fn stream_read(
-        &self,
-        who: Option<&str>,
-        what: &str,
-        stream: &str,
-        resource: &str,
-        from: Option<u64>,
-        limit: Option<u32>,
-    ) -> Outcome {
-        let (plane, stream_type) = stream.split_once('/').unwrap_or((stream, ""));
-        match self {
-            Self::Rest(_) => {
-                let path = if what == "list" {
-                    "/host/v1/streams".to_owned()
-                } else {
-                    let mut path = format!(
-                        "/host/v1/streams/{plane}/{stream_type}/{what}?resource={resource}"
-                    );
-                    if let Some(from) = from {
-                        path.push_str(&format!("&from={from}"));
-                    }
-                    if let Some(limit) = limit {
-                        path.push_str(&format!("&limit={limit}"));
-                    }
-                    path
-                };
-                self.rest("GET", &path, who, None).await
-            }
-            Self::Grpc(_) => {
-                let mut client = self.streams().await;
-                let (plane, stream_type, resource) = (
-                    plane.to_owned(),
-                    stream_type.to_owned(),
-                    resource.to_owned(),
-                );
-                match what {
-                    "list" => reduced_grpc(
-                        client
-                            .list_streams(Self::grpc_request(who, stream_v1::ListStreamsRequest {}))
-                            .await,
-                    ),
-                    "frontier" => reduced_grpc(
-                        client
-                            .get_stream_frontier(Self::grpc_request(
-                                who,
-                                stream_v1::GetStreamFrontierRequest {
-                                    plane,
-                                    stream_type,
-                                    resource,
-                                },
-                            ))
-                            .await,
-                    ),
-                    "records" => reduced_grpc(
-                        client
-                            .list_stream_records(Self::grpc_request(
-                                who,
-                                stream_v1::ListStreamRecordsRequest {
-                                    plane,
-                                    stream_type,
-                                    resource,
-                                    from,
-                                    limit,
-                                    ..Default::default()
-                                },
-                            ))
-                            .await,
-                    ),
-                    "signers" => reduced_grpc(
-                        client
-                            .list_stream_signers(Self::grpc_request(
-                                who,
-                                stream_v1::ListStreamSignersRequest {
-                                    plane,
-                                    stream_type,
-                                    resource,
-                                },
-                            ))
-                            .await,
-                    ),
-                    "subscriptions" => reduced_grpc(
-                        client
-                            .list_stream_subscriptions(Self::grpc_request(
-                                who,
-                                stream_v1::ListStreamSubscriptionsRequest {
-                                    plane,
-                                    stream_type,
-                                    resource,
-                                },
-                            ))
-                            .await,
-                    ),
-                    "gaps" => reduced_grpc(
-                        client
-                            .list_stream_gaps(Self::grpc_request(
-                                who,
-                                stream_v1::ListStreamGapsRequest {
-                                    plane,
-                                    stream_type,
-                                    resource,
-                                },
-                            ))
-                            .await,
-                    ),
-                    _ => reduced_grpc(
-                        client
-                            .list_stream_anchors(Self::grpc_request(
-                                who,
-                                stream_v1::ListStreamAnchorsRequest {
-                                    plane,
-                                    stream_type,
-                                    resource,
-                                },
-                            ))
-                            .await,
-                    ),
-                }
-            }
-        }
     }
 
     async fn audit_records(&self, who: Option<&str>, class: &str, resource: &str) -> Outcome {
@@ -1556,79 +1231,6 @@ async fn script(transport: &Transport) -> Vec<(&'static str, Outcome)> {
         "export the audit trail",
         transport.audit_export(admin, "operations").await,
     ));
-    // The stream reads (WP-5.7a), over a fixed engine.
-    let ledger = "plane/data/tenant/platform/profile/native/zone/z/ledger/l";
-    for (case, what) in [
-        ("list the streams", "list"),
-        ("read a stream's frontier", "frontier"),
-        ("read a stream's signers", "signers"),
-        ("read a stream's subscriptions", "subscriptions"),
-        ("read a stream's gaps", "gaps"),
-        ("read a stream's anchors", "anchors"),
-    ] {
-        steps.push((
-            case,
-            transport
-                .stream_read(admin, what, "data/decisions", ledger, None, None)
-                .await,
-        ));
-    }
-    steps.push((
-        "read a stream's records",
-        transport
-            .stream_read(admin, "records", "data/decisions", ledger, Some(5), Some(2))
-            .await,
-    ));
-    steps.push((
-        "read a stream's records below its low watermark",
-        transport
-            .stream_read(admin, "records", "data/decisions", ledger, Some(1), None)
-            .await,
-    ));
-    steps.push((
-        "read a stream's records with a limit out of range",
-        transport
-            .stream_read(admin, "records", "data/decisions", ledger, None, Some(1001))
-            .await,
-    ));
-    steps.push((
-        "read an unknown stream's frontier",
-        transport
-            .stream_read(admin, "frontier", "data/nothing", ledger, None, None)
-            .await,
-    ));
-    steps.push((
-        "read a stream's frontier as a stranger",
-        transport
-            .stream_read(
-                Some(STRANGER),
-                "frontier",
-                "data/decisions",
-                ledger,
-                None,
-                None,
-            )
-            .await,
-    ));
-    steps.push((
-        "read an unknown stream's frontier as a stranger",
-        transport
-            .stream_read(
-                Some(STRANGER),
-                "frontier",
-                "data/nothing",
-                ledger,
-                None,
-                None,
-            )
-            .await,
-    ));
-    steps.push((
-        "read a stream's frontier out of the grammar",
-        transport
-            .stream_read(admin, "frontier", "data/decisions", "zone:x", None, None)
-            .await,
-    ));
     steps.push(("read the status", transport.status(admin).await));
     steps.push((
         "read the status as a stranger",
@@ -1954,7 +1556,6 @@ async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations()
     // The server halves are the server crate's own; the client halves below are the
     // conformance crate's, generated from the same proto, as any caller's would be.
     use permguard_server::host_api::membership_v1 as served_membership_v1;
-    use permguard_server::host_api::stream_v1 as served_stream_v1;
     use permguard_server::host_api::v1 as served_v1;
     grpc.add_service(
         served_v1::identity_service_server::IdentityServiceServer::with_interceptor(
@@ -1977,12 +1578,6 @@ async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations()
     grpc.add_service(
         served_membership_v1::grant_service_server::GrantServiceServer::with_interceptor(
             memberships,
-            bearer_interceptor,
-        ),
-    );
-    grpc.add_service(
-        served_stream_v1::stream_service_server::StreamServiceServer::with_interceptor(
-            served.clone(),
             bearer_interceptor,
         ),
     );
@@ -2020,9 +1615,8 @@ fn by_revision(outcome: Outcome) -> Outcome {
     Outcome::Answered(value)
 }
 
-/// The documents of the Operations API's operations: the Host's own, its memberships' and its
-/// streams'.
-const DOCUMENTS: [&str; 3] = ["host.json", "membership.json", "streams.json"];
+/// The documents of the Operations API's operations: the Host's own and its memberships'.
+const DOCUMENTS: [&str; 2] = ["host.json", "membership.json"];
 
 /// The schema of [`DOCUMENTS`] each answered step of the script conforms to.
 fn schema_of(case: &str) -> &'static str {
@@ -2034,15 +1628,6 @@ fn schema_of(case: &str) -> &'static str {
         "read the audit records" => "AuditRecordPage",
         "read the audit checkpoints" => "AuditCheckpoints",
         "export the audit trail" => "AuditExportPage",
-        "list the streams" => "StreamList",
-        "read a stream's frontier" => "StreamFrontier",
-        "read a stream's records" | "read a stream's records below its low watermark" => {
-            "StreamRecordPage"
-        }
-        "read a stream's signers" => "StreamSignerList",
-        "read a stream's subscriptions" => "StreamSubscriptionList",
-        "read a stream's gaps" => "StreamGapList",
-        "read a stream's anchors" => "StreamAnchorList",
         "read the status" => "HostStatus",
         "read the effective configuration" => "EffectiveConfig",
         "prepare a backup" => "BackupPrepared",
@@ -2886,15 +2471,11 @@ const REGISTRATION_IS_NO_OPERATORS: &str =
     "Key registration is made with a token toward a Control Plane of the Host, never the Host's";
 
 /// The contracts of the Operations API's gRPC half, each with its package.
-const PROTOS: [(&str, &str); 3] = [
+const PROTOS: [(&str, &str); 2] = [
     ("permguard.host.v1", "proto/permguard/host/v1/host.proto"),
     (
         "permguard.membership.v1",
         "proto/permguard/membership/v1/membership.proto",
-    ),
-    (
-        "permguard.stream.v1",
-        "proto/permguard/stream/v1/stream.proto",
     ),
 ];
 
@@ -3055,7 +2636,7 @@ async fn a_call_a_token_allowed_names_its_jti_in_the_access_trail() {
 /// carries one.
 #[test]
 fn every_rest_mutation_takes_its_idempotency_key_as_a_header() {
-    let documents = support::documents(&DOCUMENTS);
+    let documents = support::documents(&["host.json", "membership.json", "streams.json"]);
     let mut offences = Vec::new();
     let mut walked = 0;
     for (_, path, operations) in operations_of(&documents) {
@@ -3138,7 +2719,6 @@ async fn a_malformed_query_is_invalid_to_the_admitted_and_denied_to_everyone_els
         "/host/v1/audit/security/records?resource=host&cursor=",
         "/host/v1/audit/security/checkpoints?resource=host&period=",
         "/host/v1/audit/security/export?resource=host&frontier",
-        "/host/v1/streams/data/decisions/frontier?resource=host&unknown=1",
         "/host/v1/members?status=",
         "/host/v1/plans?status=pending&status=ready",
     ] {
@@ -3476,8 +3056,8 @@ async fn a_host_of_no_part_starts_both_its_listeners() {
 }
 
 /// D-040: the Host's API is served whatever parts its Planes brought. Without the memberships their
-/// routes, their services and the PeerChannel are not there, to the administrator either; without
-/// the reads of the streams those are `unavailable`, which is what a Host of no stream answers.
+/// routes, their services and the PeerChannel are not there, to the administrator either; nor is
+/// what a surface brings, on a Host no Plane brought one to.
 #[tokio::test]
 async fn the_host_api_serves_what_the_parts_of_the_host_bring() {
     let served_as_the_listeners_do = |routes: Routes, surface: &str, api: &Arc<HostApi>| {
@@ -3490,12 +3070,9 @@ async fn the_host_api_serves_what_the_parts_of_the_host_bring() {
     };
     let unimplemented = Some("12");
 
-    for (memberships, streams) in [(false, false), (true, false), (false, true), (true, true)] {
-        let parts = Parts {
-            memberships,
-            streams,
-        };
-        let (api, members, _) = host_of(&format!("parts-{memberships}-{streams}"), parts);
+    for memberships in [false, true] {
+        let parts = Parts { memberships };
+        let (api, members, _) = host_of(&format!("parts-{memberships}"), parts);
         let operations = served_as_the_listeners_do(
             host_api::routes(&served(&api, Store::OperationsApi), members.clone()),
             "Operations API",
@@ -3530,10 +3107,7 @@ async fn the_host_api_serves_what_the_parts_of_the_host_bring() {
             ),
             ("/host/v1/plans", StatusCode::OK),
             ("/host/v1/members", when(memberships, StatusCode::NOT_FOUND)),
-            (
-                "/host/v1/streams",
-                when(streams, StatusCode::SERVICE_UNAVAILABLE),
-            ),
+            ("/host/v1/streams", StatusCode::NOT_FOUND),
         ] {
             assert_eq!(get(&operations, path).await, expected, "{path}, {parts:?}");
         }
@@ -3549,10 +3123,7 @@ async fn the_host_api_serves_what_the_parts_of_the_host_bring() {
                     unimplemented
                 },
             ),
-            (
-                "stream.v1.StreamService/ListStreams",
-                if streams { Some("0") } else { Some("14") },
-            ),
+            ("stream.v1.StreamService/ListStreams", unimplemented),
             // The Peer API's, whatever the Host has.
             (
                 "membership.v1.PeerSessionService/PeerChannel",
@@ -3614,10 +3185,7 @@ async fn a_host_without_the_memberships_serves_no_operation_of_theirs() {
     use permguard_server::plane::routes::Served;
 
     let served_with = |memberships: bool| {
-        let parts = Parts {
-            memberships,
-            streams: true,
-        };
+        let parts = Parts { memberships };
         let (api, members, _) = host_of(&format!("memberships-{memberships}"), parts);
         host_api::routes(&served(&api, Store::OperationsApi), members)
     };

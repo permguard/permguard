@@ -10,7 +10,7 @@
 //! | [`data::v1`]         | `permguard.data.v1`      | `data`, `data-client`, `data-server`             |
 //! | [`host::v1`]         | `permguard.host.v1`      | `host`, `host-client`, `host-server`             |
 //! | [`membership::v1`]   | `permguard.membership.v1` | `host`, `host-client`, `host-server`            |
-//! | [`stream::v1`]       | `permguard.stream.v1`    | `host`, `host-client`, `host-server`             |
+//! | [`stream::v1`]       | `permguard.stream.v1`    | `stream`, `stream-client`, `stream-server`       |
 //! | [`authority::v1`]    | `permguard.authority.v1` | `authority`, `authority-client`, `authority-server` |
 //! | [`audit::v1`]        | `permguard.audit.v1`     | `audit`, `audit-client`, `audit-server`          |
 //! | [`inventory::v1`]    | `permguard.inventory.v1` | `inventory`, `inventory-client`, `inventory-server` |
@@ -57,7 +57,7 @@ pub mod membership {
 }
 
 /// `permguard.stream.v1`: the reads of a Host's streams.
-#[cfg(feature = "host")]
+#[cfg(feature = "stream")]
 pub mod stream {
     #[allow(clippy::all, clippy::pedantic, missing_docs)]
     pub mod v1 {

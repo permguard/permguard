@@ -23,7 +23,8 @@
     "permguard-s3",
     "permguard-server",
     "permguard-std",
-    "permguard-stream"
+    "permguard-stream",
+    "permguard-stream-server"
   ],
   "backends": [
     {

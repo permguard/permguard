@@ -2521,6 +2521,7 @@ dependencies = [
  "permguard-server",
  "permguard-std",
  "permguard-stream",
+ "permguard-stream-server",
  "permguard-sync",
  "permguard-transport",
  "rcgen",
@@ -2918,6 +2919,7 @@ dependencies = [
  "permguard-server",
  "permguard-std",
  "permguard-stream",
+ "permguard-stream-server",
  "permguard-tls",
  "permguard-transport",
  "prost",
@@ -3005,6 +3007,7 @@ dependencies = [
  "permguard-server",
  "permguard-std",
  "permguard-stream",
+ "permguard-stream-server",
  "permguard-transport",
  "prost",
  "prost-types",
@@ -3716,6 +3719,29 @@ dependencies = [
  "serde_json",
  "sha2",
  "tracing",
+]
+
+[[package]]
+name = "permguard-stream-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "http-body-util",
+ "permguard-conformance",
+ "permguard-contracts",
+ "permguard-core",
+ "permguard-host",
+ "permguard-host-core",
+ "permguard-runtime",
+ "permguard-server",
+ "permguard-transport",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tonic",
+ "tower",
 ]
 
 [[package]]

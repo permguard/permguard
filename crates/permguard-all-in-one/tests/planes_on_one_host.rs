@@ -14,7 +14,6 @@ use permguard_host::composition::{
     CompositionError, DATA_ATTEST, DecisionBatchV1, Declaration, HOST_OPERATIONS, HeadStatementV1,
     Host,
 };
-use permguard_server::plane::stream_reads;
 
 #[path = "../../permguard-control-plane-server/tests/support/host.rs"]
 mod support;
@@ -31,10 +30,10 @@ fn both_planes_register_on_one_host_without_colliding() {
         .expect("the data plane registers beside it");
 }
 
-/// D-044: the two Planes whose spaces hold memberships bring what reads them, and the other four
-/// follow no Control Plane and admit no member. Every one brings the reads of its streams.
+/// D-044: the two Planes whose spaces hold memberships and streams bring what serves them, and the
+/// other four, which follow no Control Plane, admit no member and write no stream, bring nothing.
 #[test]
-fn only_the_planes_that_hold_memberships_bring_them() {
+fn only_the_planes_that_hold_memberships_and_streams_bring_them() {
     let brought = [
         permguard_platform_plane_server::module(),
         permguard_authority_plane_server::module(),
@@ -51,7 +50,7 @@ fn only_the_planes_that_hold_memberships_bring_them() {
             .collect();
         let reads = parts
             .iter()
-            .any(|part| Arc::ptr_eq(part, &stream_reads().part()));
+            .any(|part| Arc::ptr_eq(part, &permguard_stream_server::surface().part()));
         let memberships = parts
             .iter()
             .any(|part| Arc::ptr_eq(part, &permguard_membership::part()));
@@ -61,12 +60,12 @@ fn only_the_planes_that_hold_memberships_bring_them() {
     assert_eq!(
         brought,
         [
-            ("platform", 1, true, false),
-            ("authority", 1, true, false),
-            ("audit", 1, true, false),
+            ("platform", 0, false, false),
+            ("authority", 0, false, false),
+            ("audit", 0, false, false),
             ("control", 2, true, true),
             ("data", 2, true, true),
-            ("inventory", 1, true, false),
+            ("inventory", 0, false, false),
         ]
     );
 }

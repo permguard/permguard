@@ -27,6 +27,8 @@ const SURFACES: &[Surface] = &[
             "crates/permguard-server/src/host_api/grpc.rs",
             "crates/permguard-server/src/host_api/grpc/evidence.rs",
             "crates/permguard-server/src/host_api/grpc/members.rs",
+            "crates/permguard-stream-server/src/http.rs",
+            "crates/permguard-stream-server/src/grpc.rs",
         ],
         field: "api",
         facade: "HostApi",

@@ -47,8 +47,9 @@ permguard-host = { path = "../../crates/permguard-host" }
 permguard-membership = { path = "../../crates/permguard-membership", features = ["dial"] }
 # The durable files the Plane keeps its own state in.
 permguard-host-core = { path = "../../crates/permguard-host-core" }
-# The engine the Plane opens its own stream with.
+# The engine the Plane opens its own stream with, and the routes that read it.
 permguard-stream = { path = "../../crates/permguard-stream" }
+permguard-stream-server = { path = "../../crates/permguard-stream-server" }
 # The shared backend a Plane adds its table to, the versions its table is kept at and the connection.
 permguard-database = { path = "../../crates/permguard-database", optional = true }
 permguard-host-postgres-s3 = { path = "../../crates/permguard-host-postgres-s3", optional = true }

@@ -122,7 +122,7 @@ permguard-membership = { workspace = true, features = ["dial"] }
 permguard-server = { workspace = true, features = ["cli", "signals", "authority-refresh", "otel", "kms"] }
 permguard-transport.workspace = true
 # The server stubs of the contracts, for the tests that stand a fake server on them.
-permguard-contracts = { workspace = true, features = ["control-server", "data-server", "host-server", "authority-server"] }
+permguard-contracts = { workspace = true, features = ["control-server", "data-server", "host-server", "stream-server", "authority-server"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 # The loopback ports reserved for a test, which nothing else is handed while it runs (`ports`).
 permguard-conformance.workspace = true

@@ -29,7 +29,7 @@ use permguard_host::blocking::{Blocking, Store};
 use permguard_host::credential::{HOST, PLANES, Space};
 use permguard_host::time::TimeGuard;
 use permguard_host_core::storage::volume::Volume;
-use permguard_server::plane::{PlaneModule, stream_reads};
+use permguard_server::plane::PlaneModule;
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::metrics::Registry;
 use permguard_std::storage::MemoryStorage;
@@ -49,7 +49,10 @@ fn modules() -> [Box<dyn PlaneModule>; 6] {
 /// The actions the all-in-one opens its trails with: the Host's, its parts' and its Planes'.
 fn registry() -> Arc<[ActionSchema]> {
     let config = Config::default();
-    let parts = [stream_reads().part(), permguard_membership::part()];
+    let parts = [
+        permguard_stream_server::surface().part(),
+        permguard_membership::part(),
+    ];
     audit::registry_with(
         parts.iter().flat_map(|part| part.actions()).copied().chain(
             modules()

@@ -125,7 +125,7 @@ is cut.
   A part is a `permguard_host::composition::HostPart`: it opens over what the Planes opened, answers the Host's facade, and runs beside the server.
   `Composition::with_host_part` takes the place of `with_peer_connector`: how a member reaches its Control Plane is the argument of `permguard_membership::MembershipsPart::reaching`, and of `Embedded::with_membership_reaching` for a Host inside an application.
   A Host runs one part of each name: one brought by two Planes is the same `Arc` of each, and two different ones refuse the start.
-  A `PlaneModule` names the parts its Plane brings in `host_parts`, which has no default: `permguard_server::plane::stream_reads()` gives the reads of the streams, `permguard_membership::part()` the memberships, and an empty list brings none.
+  A `PlaneModule` names what its Plane brings to the Host in `host_surfaces`, which has no default: each `HostSurface` is a part, its routes on the Host's two APIs and the contracts that state them, `permguard_stream_server::surface()` the reads of the streams, and an empty list brings none.
   They are there when the configuration runs that Plane, and only then, as `App::with_plane_part` and `Composition::with_plane_part` have it: a server with several Planes linked answers for those it runs.
   A Plane that coordinates registrations does not start on a Host no part of which takes them: the Control Plane needs the `memberships`.
   A Host without the memberships serves its own API on both listeners: their routes and services are not there, nor is the PeerChannel on the Peer API.
@@ -161,6 +161,7 @@ is cut.
 - **The Authority, Audit, Inventory and Platform Plane's servers hold no memberships.**
   Their spaces follow no Control Plane and admit no member: the routes and the services of the memberships are not there, nor is the PeerChannel on their Peer API.
   `host identity verify`, asked of one of them, is refused with `peer_client_unconfigured`: it answers on a Host that follows a Control Plane or coordinates members.
+  They write no stream and keep none, so `/host/v1/streams…` and `permguard.stream.v1.StreamService` are not there either: `404` over REST and `UNIMPLEMENTED` over gRPC, where each read was refused as `unavailable`.
   The Control Plane's and the Data Plane's answer as before, and so does the all-in-one that runs one of the two.
 - **An application whose Data Plane follows a Control Plane needs the feature `membership` of `permguard-embedded`.**
   Without it a configuration with `dataPlane.control` is refused as it is read, naming the feature: that build holds no memberships, and would never join that Control Plane.

@@ -4871,13 +4871,16 @@ sections:
     paths:
       - crates/permguard-host/src/api/streams.rs
       - crates/permguard-stream/src/engine/reads.rs
-      - crates/permguard-server/src/host_api/http.rs
-      - crates/permguard-server/src/host_api/grpc/evidence.rs
+      - crates/permguard-stream-server/src/lib.rs
+      - crates/permguard-stream-server/src/http.rs
+      - crates/permguard-stream-server/src/grpc.rs
     tests:
       - crates/permguard-host/src/api/streams.rs::the_stream_reads_authorize_first_and_say_what_they_lack
       - crates/permguard-host/src/api/streams.rs::a_records_read_is_bounded_and_names_a_whole_run
       - crates/permguard-stream/src/engine/tests.rs::the_operations_api_reads_what_the_engine_holds
-      - crates/permguard-server/tests/operations_api.rs::both_transports_answer_the_same_vectors_and_replay_the_same_mutations
+      - crates/permguard-stream-server/tests/stream_reads.rs::both_transports_answer_the_same_reads
+      - crates/permguard-stream-server/tests/stream_reads.rs::every_read_answers_as_its_contract_states
+      - crates/permguard-stream-server/tests/stream_reads.rs::every_read_refuses_nobody_and_strangers_and_admits_the_administrator
     gaps:
       - "open (code, deferred by the owner): POST /host/v1/streams/{plane}/{type}/batches and ShipStreamBatch are not served"
   "7-contracts/8-contract-operations-peer-apis.md#lifecycle-configuration-and-operations":

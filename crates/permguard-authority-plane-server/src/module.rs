@@ -152,10 +152,10 @@ impl PlaneModule for AuthorityPlaneModule {
         "authority plane"
     }
 
-    /// Its Host answers for its streams as every server of Permguard does, and holds no membership:
-    /// no space of it follows a Control Plane or coordinates members.
+    /// It writes no stream and holds no membership: no space of its Host follows a Control Plane or
+    /// coordinates members.
     fn host_surfaces(&self) -> Vec<Arc<dyn permguard_server::HostSurface>> {
-        vec![permguard_server::plane::stream_reads()]
+        Vec::new()
     }
 
     fn section(&self) -> Option<permguard_server::plane::PlaneSection> {

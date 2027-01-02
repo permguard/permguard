@@ -43,10 +43,10 @@ const CONTRACTS: &[(&str, &[&str], bool)] = &[
             "permguard/host/v1/common.proto",
             "permguard/host/v1/host.proto",
             "permguard/membership/v1/membership.proto",
-            "permguard/stream/v1/stream.proto",
         ],
         true,
     ),
+    ("STREAM", &["permguard/stream/v1/stream.proto"], true),
     (
         "AUTHORITY",
         &["permguard/authority/v1/authority.proto"],

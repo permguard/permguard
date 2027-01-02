@@ -78,7 +78,8 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
    A stream's batch `typ`, its record domain, its ring and its task are named under the Plane, `reme.<name>`, and the engine refuses any that is not.
    The start is refused when the Plane opens a stream it does not declare, or seals one under a key set it does not declare.
    The engine keeps what a Host writes on files alone: on `postgresql-s3` a Plane writes no stream, and declares none.
-   A Plane that runs in no space keeps its streams in the Host's, and `GET /host/v1/streams` shows them beside Permguard's.
+   A Plane that runs in no space keeps its streams in the Host's.
+   Bring `permguard_stream_server::surface()` in `PlaneModule::host_surfaces`, and `GET /host/v1/streams` shows them beside Permguard's.
    Give the engine's check of them in `PlaneModule::stream_verifier`: the binary's `streams verify` reads a copy of one with it, and a binary none of whose Planes gives one has no such command.
 7. Compose the edition with the Planes it needs: its own, and any open-source Plane reused as it is.
 8. Give the binary a `main` that runs the edition with the kit's default features, which add the command line and the process's signals:
