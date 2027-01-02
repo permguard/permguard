@@ -143,14 +143,6 @@ impl<R> Answered<R> {
     pub(crate) fn report(&self) -> &R {
         &self.report
     }
-
-    /// The same names beside what `shown` makes of the report.
-    pub(crate) fn map<S>(self, shown: impl FnOnce(R) -> S) -> Answered<S> {
-        Answered {
-            report: shown(self.report),
-            planes_not_known: self.planes_not_known,
-        }
-    }
 }
 
 impl<R: crate::output::Report> crate::output::Report for Answered<R> {
@@ -852,19 +844,44 @@ fn rotated(config: &permguard_core::Config, _store: &str) -> Result<bool, Failur
 /// `permguard host spaces remove` on the `postgresql-s3` backend `server_config` names
 /// (`req1-iam-community.md` Configuration and runtime state): the Host opened offline, the space
 /// confirmed by its identifier, then removed under the Host's lease, refused while an instance of
-/// the Host holds it.
+/// the Host holds it; its objects in the bucket go once the removal is committed. A removal stopped
+/// between the two is finished by the same command, the space out of the registry by then.
 #[cfg(feature = "shared-backend")]
 pub(crate) fn remove_space(
     server_config: Option<&Path>,
     plane_id: permguard_host_core::ids::PlaneId,
     confirm: Option<&str>,
     trace: &crate::trace::Trace,
-) -> Result<Answered<permguard_host::spaces::Space>, Failure> {
+) -> Result<Answered<super::host::SpaceRemoved>, Failure> {
+    use permguard_host_postgres_s3::restore;
+
     let host = SharedBackend::connect(server_config, trace)?.open()?;
+    host.put_back_start()?;
+    let unavailable = |error: anyhow::Error| Failure::unavailable(format!("{error:#}"));
+    let answer = |identifier, objects| {
+        let removed = super::host::SpaceRemoved {
+            plane_id: plane_id.to_string(),
+            identifier,
+            objects: Some(objects),
+        };
+        answered(removed, Some(&host.config))
+    };
     let registry = host.spaces()?;
-    let space = registry
-        .get(plane_id)
-        .ok_or_else(|| Failure::usage(format!("the Host's registry holds no space {plane_id}")))?;
+    let Some(space) = registry.get(plane_id) else {
+        // Only after a removal this Host recorded: another space's objects may be all that is left
+        // of a registry lost.
+        let left = if restore::removal_recorded(&host.connected, plane_id).map_err(unavailable)? {
+            restore::retire_space_objects(&host.connected, plane_id).map_err(unavailable)?
+        } else {
+            0
+        };
+        return match left {
+            0 => Err(Failure::usage(format!(
+                "the Host's registry holds no space {plane_id}"
+            ))),
+            left => Ok(answer(None, left)),
+        };
+    };
     super::host::confirmed_space(space, confirm)?;
     // The Host's lease is an instance's for the moment it writes the registry, so a replica may be
     // giving tokens still: an Authority Plane's space goes in the turn of a change among them.
@@ -876,7 +893,7 @@ pub(crate) fn remove_space(
         ),
         _ => None,
     };
-    let removed = permguard_host_postgres_s3::restore::remove_space(
+    let removed = restore::remove_space(
         &host.connected,
         ordered.as_deref().unwrap_or(host.mutations.as_ref()),
         plane_id,
@@ -886,9 +903,14 @@ pub(crate) fn remove_space(
     .map_err(|error| match error {
         permguard_host::operations::mutation::MutationError::Refused(why) => Failure::usage(why),
         other => Failure::unavailable(other.to_string()),
-    });
-    host.put_back_start()?;
-    Ok(answered(removed?, Some(&host.config)))
+    })?;
+    let objects = restore::retire_space_objects(&host.connected, plane_id).map_err(|error| {
+        Failure::unavailable(format!(
+            "the space {plane_id} is removed, and objects of it are left in the bucket: run the \
+             same command again to remove them: {error:#}"
+        ))
+    })?;
+    Ok(answer(Some(removed.identifier().to_string()), objects))
 }
 
 #[cfg(not(feature = "shared-backend"))]
@@ -897,7 +919,7 @@ pub(crate) fn remove_space(
     _plane_id: permguard_host_core::ids::PlaneId,
     _confirm: Option<&str>,
     _trace: &crate::trace::Trace,
-) -> Result<Answered<permguard_host::spaces::Space>, Failure> {
+) -> Result<Answered<super::host::SpaceRemoved>, Failure> {
     Err(unsupported(&config_of(server_config)?))
 }
 

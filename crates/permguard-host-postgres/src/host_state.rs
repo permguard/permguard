@@ -123,8 +123,8 @@ impl SharedSpaces {
 }
 
 impl SharedSpaces {
-    /// Deletes every row keyed by the space `plane_id`, its registry row with them, in one
-    /// transaction under the Host's lease this store holds (`req1-iam-community.md` Configuration
+    /// Deletes every row of the space `plane_id`, the keys and the records of its rings and its
+    /// registry row with them, in one transaction under the Host's lease this store holds (`req1-iam-community.md` Configuration
     /// and runtime state: `permguard host spaces remove`): what removing a space deletes of the
     /// database. The bucket's objects of the space, which no row names any longer, are the
     /// caller's to remove.
@@ -537,17 +537,18 @@ pub fn layout_findings(database: &Database) -> Result<Vec<String>, String> {
 /// What a `clone` restore does to the snapshot's spaces in the shared state (`req1-iam-community.md`
 /// Restore and clone: `clone` starts no copied space), as a volume's removes every directory of
 /// `spaces/`: in one transaction under the restore's holding `held`, every row of every table keyed
-/// by a space but the Host's own, whoever keeps it, the registry's with them. The rows that
-/// reference others go first. The bucket's objects of those spaces, which no row names any longer,
+/// by a space but the Host's own, whoever keeps it, the registry's with them, and every key and
+/// record of their rings. The rows that reference others go first. The bucket's objects of those spaces, which no row names any longer,
 /// are the caller's to remove.
 pub fn retire_spaces(database: &Database, held: &Lease) -> Result<(), String> {
     under(database, held, |unit| {
-        delete_keyed(unit, "plane_id <> $1", PlaneId::HOST)
+        delete_keyed(unit, "plane_id <> $1", PlaneId::HOST)?;
+        delete_rings(unit, |space| space != PlaneId::HOST)
     })
 }
 
-/// Deletes every row keyed by the space `plane_id`, its registry row with them, in one transaction
-/// under `held`: what removing a space deletes of the database, and what `restore reconcile` does
+/// Deletes every row of the space `plane_id`, the keys and the records of its rings and its registry
+/// row with them, in one transaction under `held`: what removing a space deletes of the database, and what `restore reconcile` does
 /// again when it replays a removal. Answers whether the registry held the space.
 pub fn retire_space(database: &Database, held: &Lease, plane_id: PlaneId) -> Result<bool, String> {
     let found = std::cell::Cell::new(false);
@@ -559,9 +560,60 @@ pub fn retire_space(database: &Database, held: &Lease, plane_id: PlaneId) -> Res
             )?
             .is_some(),
         );
-        delete_keyed(unit, "plane_id = $1", plane_id)
+        delete_keyed(unit, "plane_id = $1", plane_id)?;
+        delete_rings(unit, |space| space == plane_id)
     })?;
     Ok(found.get())
+}
+
+/// Whether the Host recorded that it removed the space `plane_id`: the operation that did, committed
+/// with the space's rows, before the objects it kept in the bucket go.
+pub fn removal_recorded(database: &Database, plane_id: PlaneId) -> Result<bool, String> {
+    database
+        .write(|unit| {
+            unit.query_opt(
+                "SELECT 1 FROM permguard_mutations
+                 WHERE domain = $1 AND operation = $2 AND target = $3 AND state = 'applied'
+                 LIMIT 1",
+                &[
+                    &permguard_host::spaces::DOMAIN,
+                    &permguard_host::spaces::REMOVE,
+                    &plane_id.to_string(),
+                ],
+            )
+        })
+        .map(|recorded| recorded.is_some())
+        .map_err(said)
+}
+
+/// The tables keyed by the name of a ring, and the column that holds it: a space's ring is named by
+/// its plane id and its kind, `<plane_id>.<kind>`. The evidence of a retired Host's rings,
+/// `permguard_ring_evidence`, is not among them: it is kept for good.
+const BY_RING: [(&str, &str); 5] = [
+    ("permguard_key_slots", "scope"),
+    ("permguard_ring_entries", "ring"),
+    ("permguard_ring_records", "ring"),
+    ("permguard_ring_kept_bindings", "ring"),
+    ("permguard_ring_public_keys", "ring"),
+];
+
+/// Deletes the keys and the records of every ring of the spaces `removed` names.
+fn delete_rings(
+    unit: &permguard_postgres::Unit,
+    removed: impl Fn(PlaneId) -> bool,
+) -> Result<(), permguard_postgres::SqlError> {
+    for (table, column) in BY_RING {
+        for row in unit.query(&format!("SELECT DISTINCT {column} FROM {table}"), &[])? {
+            let ring: String = row.get(0);
+            if permguard_host_core::rings::space_of(&ring).is_some_and(&removed) {
+                unit.execute(
+                    &format!("DELETE FROM {table} WHERE {column} = $1"),
+                    &[&ring],
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Deletes the rows of every table keyed by a space whose `plane_id` meets `filter`, `$1` being

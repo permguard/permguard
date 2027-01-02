@@ -14,7 +14,7 @@
 //! | the layout scan of `spaces/` and `tenants/`  | the registry and the tenant keys: [`layout_findings`] |
 //! | a `clone` removes every directory of `spaces/` | [`Fence::retire_copied_spaces`]                 |
 //! | a backup's barrier goes with the process     | the snapshot's barrier lowered: [`lower_barrier`] |
-//! | `host spaces remove` deletes `spaces/<plane_id>/` | its rows and objects: [`remove_space`]     |
+//! | `host spaces remove` deletes `spaces/<plane_id>/` | its rows: [`remove_space`], then its objects: [`retire_space_objects`] |
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -136,8 +136,10 @@ impl Fence {
 /// Removes the space `plane_id` of the Host this backend keeps (`req1-iam-community.md`
 /// Configuration and runtime state: `permguard host spaces remove`), offline, under the Host's
 /// lease taken as `holder` and held to the end: refused while an instance holds it. One operation
-/// of `engine`, a security mutation of the Host's own space, deletes every row keyed by the space,
-/// its registry row with them, then its objects in the bucket.
+/// of `engine`, a security mutation of the Host's own space, deletes every row of the space, its keys
+/// and its registry row with them. Its objects in the bucket are the caller's to remove once this
+/// answered, with [`retire_space_objects`]: removed before the commit, a crash would put back rows
+/// whose objects are gone.
 pub fn remove_space(
     connected: &Connected,
     engine: &dyn permguard_host::operations::mutation::Engine,
@@ -150,18 +152,22 @@ pub fn remove_space(
 > {
     let store =
         permguard_host_postgres::host_state::SharedSpaces::new(connected.database.clone(), holder);
-    let state = SharedState {
-        store: &store,
-        connected,
-    };
+    let state = SharedState { store: &store };
     permguard_host::spaces::remove(engine, &store, plane_id, initiator, &state)
 }
 
-/// The state of a space on this backend: its rows, and its objects in the bucket. The layout is one
-/// for the whole database, so none goes with a space.
+/// Whether the Host recorded that it removed the space `plane_id`: what of it may be left is its
+/// objects, which [`retire_space_objects`] removes.
+pub fn removal_recorded(connected: &Connected, plane_id: PlaneId) -> Result<bool> {
+    permguard_host_postgres::host_state::removal_recorded(&connected.database, plane_id)
+        .map_err(anyhow::Error::msg)
+        .context("reading the removals of spaces")
+}
+
+/// The rows of a space, which its removal deletes in its own transaction. The layout is one for the
+/// whole database, so none goes with a space.
 struct SharedState<'a> {
     store: &'a permguard_host_postgres::host_state::SharedSpaces,
-    connected: &'a Connected,
 }
 
 impl permguard_host::spaces::SpaceState for SharedState<'_> {
@@ -174,10 +180,7 @@ impl permguard_host::spaces::SpaceState for SharedState<'_> {
     }
 
     fn remove(&self, plane_id: PlaneId) -> std::result::Result<bool, String> {
-        self.store.retire(plane_id)?;
-        retire_space_objects(self.connected, plane_id)
-            .map(|_| true)
-            .map_err(|error| format!("{error:#}"))
+        self.store.retire(plane_id).map(|()| true)
     }
 }
 

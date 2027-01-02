@@ -399,6 +399,54 @@ impl Snapshot {
             .expect("counted")
     }
 
+    /// The columns of the whole database that name the space `plane_id` in some row, as
+    /// `table.column`: by its plane id, or by a text that holds it, as a ring's name does.
+    fn naming(&self, plane_id: PlaneId) -> Vec<String> {
+        let text = format!("%{plane_id}%");
+        self.schema
+            .database
+            .write(|unit| {
+                let mut naming = Vec::new();
+                for row in unit.query(
+                    "SELECT c.table_name::text, c.column_name::text, c.data_type = 'bytea'
+                     FROM information_schema.columns c
+                     JOIN information_schema.tables t
+                       ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+                     WHERE c.table_schema = current_schema() AND t.table_type = 'BASE TABLE'
+                       AND c.data_type IN ('bytea', 'text')
+                     ORDER BY 1, 2",
+                    &[],
+                )? {
+                    let (table, column): (String, String) = (row.get(0), row.get(1));
+                    let named = if row.get(2) {
+                        unit.query_opt(
+                            &format!("SELECT 1 FROM {table} WHERE {column} = $1 LIMIT 1"),
+                            &[&plane_id.as_bytes().as_slice()],
+                        )?
+                    } else {
+                        unit.query_opt(
+                            &format!("SELECT 1 FROM {table} WHERE {column} LIKE $1 LIMIT 1"),
+                            &[&text],
+                        )?
+                    };
+                    if named.is_some() {
+                        naming.push(format!("{table}.{column}"));
+                    }
+                }
+                Ok(naming)
+            })
+            .expect("read")
+    }
+
+    /// Whether the bucket holds the object `key`.
+    fn holds(&self, key: &str) -> bool {
+        self.bucket
+            .list("")
+            .expect("listed")
+            .iter()
+            .any(|object| object.key == key)
+    }
+
     /// Sets the Host's lease as another holder took it since: what an instance's start does.
     fn lease_taken_since(&self) {
         self.schema
@@ -931,8 +979,12 @@ fn sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3() {
     let Some(snapshot) = Snapshot::new(test) else {
         return;
     };
-    let spaces = snapshot.start(&[CONTROL, DATA]);
-    let control = plane(&spaces, CONTROL);
+    let spaces = snapshot.start(&[AUTHORITY, CONTROL, DATA]);
+    let (authority, control) = (plane(&spaces, AUTHORITY), plane(&spaces, CONTROL));
+    let held = snapshot.naming(authority);
+    for column in KEYS_OF_A_SPACE {
+        assert!(held.iter().any(|named| named == column), "{held:?}");
+    }
     snapshot.number(control, 1);
     let copied = format!("{control}/tenants/platform/zones/z/objects/ab");
     snapshot
@@ -1010,6 +1062,14 @@ fn sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3() {
         "permguard_task_sessions",
     ] {
         assert_eq!(snapshot.rows_of_spaces(table), 0, "{table}");
+    }
+    for space in spaces.iter() {
+        assert_eq!(
+            snapshot.naming(space.plane_id()),
+            [""; 0],
+            "nothing of {} is left, its keys first",
+            space.identifier()
+        );
     }
     let keys: Vec<String> = snapshot
         .bucket
@@ -1376,6 +1436,134 @@ fn d_884_a_space_is_removed_offline_under_the_hosts_lease_on_postgresql_and_s3()
         "{}",
         stderr(&again)
     );
+}
+
+/// The columns a space with a ring of its own is named by in the tables of its rings and of their
+/// keys.
+const KEYS_OF_A_SPACE: [&str; 5] = [
+    "permguard_key_slots.scope",
+    "permguard_ring_entries.ring",
+    "permguard_ring_kept_bindings.ring",
+    "permguard_ring_public_keys.ring",
+    "permguard_ring_records.ring",
+];
+
+/// WP-10: a space removed leaves nothing of its own in the database, its private keys first: they
+/// and its rings are keyed by their set's name, which holds the plane id, and by no plane id of
+/// their own. What names it still is the operation that removed it. The keys of the other spaces
+/// and the Host's stay.
+#[test]
+fn a_space_removed_leaves_no_key_behind_on_postgresql_and_s3() {
+    let test = "a_space_removed_leaves_no_key_behind_on_postgresql_and_s3";
+    let Some(snapshot) = Snapshot::new(test) else {
+        return;
+    };
+    let spaces = snapshot.start(&[AUTHORITY, CONTROL]);
+    let (authority, control) = (plane(&spaces, AUTHORITY), plane(&spaces, CONTROL));
+    let held = snapshot.naming(authority);
+    for column in KEYS_OF_A_SPACE {
+        assert!(held.iter().any(|named| named == column), "{held:?}");
+    }
+    let kept = snapshot.naming(control);
+    let rings =
+        || permguard_host_postgres::ring::held(&snapshot.schema.database).expect("the rings read");
+    let of_the_host: Vec<String> = rings()
+        .into_iter()
+        .filter(|ring| permguard_host_core::rings::space_of(ring).is_none())
+        .collect();
+    assert!(!of_the_host.is_empty(), "the Host signs with a ring");
+
+    let space = authority.to_string();
+    json(&snapshot.run(&[
+        "host",
+        "spaces",
+        "remove",
+        "--space",
+        &space,
+        "--confirm",
+        AUTHORITY,
+    ]));
+    assert_eq!(
+        snapshot.naming(authority),
+        ["permguard_mutations.target"],
+        "rows are left"
+    );
+    assert_eq!(snapshot.naming(control), kept);
+    assert_eq!(rings(), of_the_host);
+}
+
+/// WP-10: the objects of a space removed go once its removal is committed, so a removal stopped
+/// there leaves none that a row names and that is gone. The same command removes what is left and
+/// says how many; of a space whose removal the Host never recorded, it removes nothing.
+#[test]
+fn a_removal_stopped_before_the_bucket_is_finished_by_the_same_command_on_postgresql_and_s3() {
+    let test =
+        "a_removal_stopped_before_the_bucket_is_finished_by_the_same_command_on_postgresql_and_s3";
+    let Some(snapshot) = Snapshot::new(test) else {
+        return;
+    };
+    let spaces = snapshot.start(&[CONTROL, DATA]);
+    let data = plane(&spaces, DATA);
+    let objects = ["a", "b"].map(|zone| format!("{data}/tenants/platform/zones/{zone}/mirror"));
+    let never_removed = format!(
+        "{}/tenants/platform/zones/z/mirror",
+        PlaneId::from_bytes([7; 16])
+    );
+    for key in objects.iter().chain([&never_removed]) {
+        snapshot.bucket.put_new(key, b"bytes").expect("written");
+    }
+    let remove = |plane_id: PlaneId| {
+        let plane_id = plane_id.to_string();
+        snapshot.runner(&[
+            "host",
+            "spaces",
+            "remove",
+            "--space",
+            &plane_id,
+            "--confirm",
+            DATA,
+        ])
+    };
+
+    let stopped = remove(data)
+        .env(
+            permguard_host_core::storage::crash::CRASH_AT,
+            "postgres.mutation.committed",
+        )
+        .output()
+        .expect("the binary runs");
+    assert!(aborted(stopped.status), "{}", stderr(&stopped));
+    assert!(snapshot.registry().get(data).is_none(), "removed");
+    for object in &objects {
+        assert!(snapshot.holds(object), "{object}");
+    }
+
+    let finished = json(&remove(data).output().expect("the binary runs"));
+    assert_eq!(
+        finished["plane_id"],
+        data.to_string().as_str(),
+        "{finished}"
+    );
+    assert_eq!(finished["objects"], 2, "{finished}");
+    assert_eq!(
+        finished["identifier"],
+        serde_json::Value::Null,
+        "{finished}"
+    );
+    for object in &objects {
+        assert!(!snapshot.holds(object), "{object}");
+    }
+
+    for nothing_to_finish in [data, PlaneId::from_bytes([7; 16])] {
+        let refused = remove(nothing_to_finish).output().expect("the binary runs");
+        assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
+        assert!(
+            stderr(&refused).contains("holds no space"),
+            "{}",
+            stderr(&refused)
+        );
+    }
+    assert!(snapshot.holds(&never_removed), "left as it is");
 }
 
 /// SEC-044, D-048: an Authority Plane's space is removed in the turn of a change among the tokens.

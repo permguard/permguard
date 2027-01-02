@@ -386,6 +386,14 @@ is cut.
 - **A removal of a space that v0.4.4 left half way is finished too.**
   That version removed the space's files before it wrote the registry, and neither its start nor its command finished a removal stopped half way: the Host refused every change from then on.
   While the registry names the space, a start of this version refuses the volume and names the command, `permguard host spaces remove`, that finishes the removal; once it names it no more, the start finishes it.
+- **On `postgresql-s3`, a space removed takes its private keys with it.**
+  Before, `permguard host spaces remove`, its replay by `restore reconcile` and a `clone` restore left the keys of the space's rings in `permguard_key_slots`, as the custody had stored them, and the rings' records in the tables `permguard_ring_*`: both are keyed by the ring's name, which holds the plane id, and the removal looked for a column `plane_id`.
+  They now go in the transaction that removes the space.
+  What a retired Host's rings left as evidence, `permguard_ring_evidence`, stays.
+  A database of 0.4.4, which this version does not read, still holds the keys of every space removed from it: drop its schema once nothing needs it.
+- **On `postgresql-s3`, the objects of a space removed go once its removal is committed.**
+  Before, they went first, and a crash between the two left a space whose rows named objects that were gone.
+  A removal stopped before its objects went is finished by the same command, which answers the `plane_id` and how many `objects` it removed; so does the removal itself.
 - **Every key of a revoked Host is denied, however many it registered.**
   A Host registers a new key at each renewal of a credential, and its keys were reported to the Authority Plane in one request.
   Past 1024 of them, or past the `limits.body_bytes` of the Authority Plane, the request was refused at every pass and none of the keys was denied: `the keys of a revoked Host are not reported yet`.

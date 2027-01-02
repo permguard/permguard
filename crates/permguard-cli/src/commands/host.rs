@@ -310,7 +310,6 @@ fn spaces_remove(
         && (globals.volume.is_none() || super::shared::keeps_no_volume(server_config)?);
     let removed = if shared {
         super::shared::remove_space(server_config, plane_id, confirm.as_deref(), trace)?
-            .map(|space| Some(space.identifier().to_string()))
     } else {
         let volume = volume_of(globals)?;
         let held = claim(&volume, trace)?;
@@ -349,16 +348,16 @@ fn spaces_remove(
                 )));
             }
         };
-        super::shared::answered(removed, None)
+        super::shared::answered(
+            SpaceRemoved {
+                plane_id: plane_id.to_string(),
+                identifier: removed,
+                objects: None,
+            },
+            None,
+        )
     };
-    render(
-        &removed.map(|identifier| SpaceRemoved {
-            plane_id: plane_id.to_string(),
-            identifier,
-        }),
-        globals.output,
-        trace,
-    )?;
+    render(&removed, globals.output, trace)?;
     Ok(ExitCode::from(EXIT_READY))
 }
 
@@ -389,11 +388,14 @@ fn known_layouts(
 
 /// What `host spaces remove` prints: the space removed.
 #[derive(Debug, Serialize)]
-struct SpaceRemoved {
-    plane_id: String,
+pub(crate) struct SpaceRemoved {
+    pub(super) plane_id: String,
     /// Not there when the registry named the space no more, and this run removed what was left of it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    identifier: Option<String>,
+    pub(super) identifier: Option<String>,
+    /// How many objects of the space this run removed from the bucket; not there on a volume.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) objects: Option<usize>,
 }
 
 impl Report for SpaceRemoved {
@@ -401,11 +403,15 @@ impl Report for SpaceRemoved {
         writeln!(out, "space removed")?;
         writeln!(out, "  plane id:   {}", self.plane_id)?;
         match &self.identifier {
-            Some(identifier) => writeln!(out, "  identifier: {identifier}"),
+            Some(identifier) => writeln!(out, "  identifier: {identifier}")?,
             None => writeln!(
                 out,
                 "  an earlier removal of it, stopped half way, is finished"
-            ),
+            )?,
+        }
+        match self.objects {
+            Some(objects) => writeln!(out, "  objects:    {objects} removed from the bucket"),
+            None => Ok(()),
         }
     }
 }

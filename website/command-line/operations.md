@@ -528,8 +528,13 @@ The space is confirmed by its identifier, typed at the terminal or given with `-
 The removal is a security mutation recorded in the Host's trail, which `restore reconcile` replays.
 On a volume the last space of a Plane takes its layout with it, `host/layout/<subsystem>/`, so a server that runs the other Planes alone starts on the volume.
 
-A removal stopped half way, by a crash or a disk that failed, is finished by the same command or by the next start.
+On a volume, a removal stopped half way, by a crash or a disk that failed, is finished by the same command or by the next start.
 When the space had left the registry, the command removes what was left of it, its keys first, and answers its `plane_id` with no `identifier`.
+
+On `postgresql-s3` the space's rows, its private keys among them, go in the transaction that takes it out of the registry, so a removal stopped before that changed nothing.
+Its objects in the bucket go after, and the answer counts them in `objects`.
+A removal stopped between the two is finished by the same command alone, never by a start: no row names those objects any longer.
+Objects below a plane id whose removal the Host never recorded are left as they are, and the command is refused.
 
 v0.4.4 removed a space's files before it took the space out of the registry, and finished no removal it was stopped in: from then on the Host refused every change.
 When the registry still names such a space, a start of this version refuses the volume and names the command that finishes the removal; that command removes the space, and no other space is removed before it.
