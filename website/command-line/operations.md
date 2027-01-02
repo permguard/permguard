@@ -1268,6 +1268,9 @@ A Host registers its keys again at each start, key rotation and renewed credenti
 Where the original Host registered after the backup, the restored one names an older registration, and the Audit Plane refuses it at every pass with `registration_stale`: none of its trails ships.
 
 - The Host's log says `registration_stale`, and `permguard audit hosts` shows the Host `stale`, then `dead`.
+- A Control Plane that holds a later registration of the Host refuses it the same way, and goes on with the keys it holds.
+- On `postgresql-s3` the lease generation goes back with the database, and a registration below the one held is refused too.
+- A backup from before a `host identity rotate` is refused one step sooner, when the Host enrolls: `the enrollment names an identity epoch before the one enrolled`.
 - A copy of a Host that was stopped, and not started since, is not affected.
 
 Its records stay on its volume, or in its database and bucket, as above: nothing registers such a Host again yet.
