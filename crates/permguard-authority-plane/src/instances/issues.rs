@@ -663,8 +663,86 @@ const TERMS: &str = "permguard_authority_state_terms";
 const ASSERTIONS: &str = "permguard_authority_assertions";
 const CERTIFICATES: &str = "permguard_authority_certificates";
 
-/// Every writer there is, by what an operator or a pass of the Authority Plane does.
-const WRITERS: [Writer; 12] = [
+/// A space of the database that no replica serves, its revision rows made: what an import fills.
+fn another_space(replicas: &Replicas) -> permguard_host_core::ids::PlaneId {
+    let other = permguard_host_core::ids::PlaneId::from_bytes([0x5a; 16]);
+    crate::state::postgres::open_space(&replicas.third, &other).expect("another space");
+    other
+}
+
+/// A table of a volume holding `item`, as it is exported.
+fn exported<T: crate::state::Item>(item: T) -> crate::state::Exported<T> {
+    crate::state::Exported {
+        revision: 1,
+        tenants: std::collections::BTreeMap::new(),
+        items: vec![item],
+        operations: Vec::new(),
+    }
+}
+
+/// Writes back an identity's suspension, as `restore reconcile` does of its record.
+fn reconcile_an_identity(replicas: &Replicas) -> Result<(), String> {
+    let space = crate::state::postgres::space(&replicas.third);
+    fn of_tenants<T: crate::state::Item + 'static>(
+        replicas: &Replicas,
+        space: permguard_host_core::ids::PlaneId,
+        store: &'static str,
+        table: &'static str,
+    ) -> Arc<PostgresTable<T>> {
+        let held = PostgresTable::of_tenants(replicas.third.clone(), space, store, table);
+        Arc::new(held.expect("a table of the tenants' data"))
+    }
+    let state = crate::replay::State {
+        identities: Arc::new(LocalDirectory::new(of_tenants(
+            replicas,
+            space,
+            crate::identities::STORE,
+            crate::layout::tables::IDENTITIES,
+        ))),
+        moves: Arc::new(PostgresTable::new(
+            replicas.third.clone(),
+            space,
+            crate::identities::MOVES,
+        )),
+        identity_sources: Arc::new(crate::identity_sources::local::LocalSources::new(
+            of_tenants(
+                replicas,
+                space,
+                crate::identity_sources::STORE,
+                crate::layout::tables::IDENTITY_SOURCES,
+            ),
+        )),
+        revocations: Arc::new(PostgresTable::new(
+            replicas.third.clone(),
+            space,
+            crate::revocations::STORE,
+        )),
+        successions: Arc::new(PostgresTable::new(
+            replicas.third.clone(),
+            space,
+            crate::successions::STORE,
+        )),
+    };
+    let suspended = crate::identities::Identity {
+        state: crate::identities::IdentityState::Suspended,
+        ..crate::bench::identity(DP, &[])
+    };
+    let mutation = crate::security::Mutation::Identity {
+        identity: suspended.reference(),
+        identifier: suspended.identifier.clone(),
+        r#type: suspended.r#type,
+        after: Some(Box::new(suspended)),
+        moved: None,
+        move_ended: false,
+    };
+    crate::replay::apply(&state, mutation, NOW)
+}
+
+/// Every writer there is, by what an operator or a pass of the Authority Plane does, but two that
+/// run from the command line, a whole operation each in the turn its handle takes, and are proved
+/// there (`crates/permguard-cli/tests/restore_shared.rs`): the removal of a space, and
+/// `restore reconcile`, whose writes are here each in a turn of its own.
+const WRITERS: [Writer; 18] = [
     (
         "an identity changed",
         &[IDENTITIES, REVISIONS],
@@ -719,6 +797,86 @@ const WRITERS: [Writer; 12] = [
     ("a tenant's tokens forgotten", &[LISTS], |replicas| {
         said(replicas.registry().remove_tenant(crate::test_account(), 1))
     }),
+    (
+        "a tenant deleted",
+        &[IDENTITIES, SOURCES, LISTS, REVISIONS],
+        |replicas| {
+            replicas
+                .changing()
+                .delete_tenant(crate::test_account(), "t")
+                .map(drop)
+                .map_err(|refusal| format!("{refusal:?}"))
+        },
+    ),
+    (
+        "a volume's identities imported",
+        &[IDENTITIES, REVISIONS],
+        |replicas| {
+            let table = PostgresTable::of_tenants(
+                replicas.third.clone(),
+                another_space(replicas),
+                crate::identities::STORE,
+                crate::layout::tables::IDENTITIES,
+            )
+            .expect("a table of the tenants' data");
+            said(table.import(&exported(crate::bench::identity(DP, &[]))))
+        },
+    ),
+    (
+        "a volume's sources imported",
+        &[SOURCES, REVISIONS],
+        |replicas| {
+            let table = PostgresTable::of_tenants(
+                replicas.third.clone(),
+                another_space(replicas),
+                crate::identity_sources::STORE,
+                crate::layout::tables::IDENTITY_SOURCES,
+            )
+            .expect("a table of the tenants' data");
+            let ca = Ca::new("imported CA", None);
+            let source = crate::bench::x509_source(Tenant::Platform, "imported-ca", &ca);
+            said(table.import(&exported(source)))
+        },
+    ),
+    (
+        "a volume's revocations imported",
+        &[STATE, TERMS, REVISIONS],
+        |replicas| {
+            let table = PostgresTable::new(
+                replicas.third.clone(),
+                another_space(replicas),
+                crate::revocations::STORE,
+            );
+            said(table.import(&exported(crate::revocations::Revoked::Host {
+                identifier: crate::tokens::test_id(
+                    "permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9ab0",
+                ),
+                at: NOW,
+            })))
+        },
+    ),
+    (
+        "a volume's tokens imported",
+        &[LISTS, ASSERTIONS, CERTIFICATES, REVISIONS],
+        |replicas| {
+            let store = PostgresTokens::new(replicas.third.clone(), another_space(replicas));
+            said(store.import(&crate::tokens::Exported {
+                revision: 1,
+                spent: vec![Spent {
+                    source: "platform/corp-idp".to_owned(),
+                    issuer: "https://idp.acme.com".to_owned(),
+                    jti: "j-imported".to_owned(),
+                    until: NOW + 360,
+                }],
+                ..crate::tokens::Exported::default()
+            }))
+        },
+    ),
+    (
+        "an identity reconciled by a restore",
+        &[IDENTITIES, REVISIONS],
+        reconcile_an_identity,
+    ),
     ("what a start completes", &[LISTS, REVISIONS], |replicas| {
         said(crate::completion::in_its_turn(
             Some(&replicas.third),

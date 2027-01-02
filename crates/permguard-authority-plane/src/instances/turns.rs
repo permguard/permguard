@@ -595,3 +595,143 @@ fn a_turn_closes_no_ring_with_the_queue_the_barrier_or_the_publication_on_postgr
     given();
     assert_eq!(replicas.changed(), before, "nothing of the change is kept");
 }
+
+/// Ends, at the server, the one session stopped by `held`: a connection lost in the middle of its
+/// work.
+fn lose_who_waits_for(third: &Database, held: &permguard_postgres::Unit) {
+    let holder: i32 = held
+        .query_one("SELECT pg_backend_pid()", &[])
+        .expect("the session's id")
+        .get(0);
+    let ended = third
+        .write(|unit| {
+            unit.query(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                 WHERE $1 = ANY(pg_blocking_pids(pid))",
+                &[&holder],
+            )
+        })
+        .expect("the sessions read");
+    assert_eq!(ended.len(), 1, "one waits for it");
+}
+
+/// SEC-044, D-047: a connection lost while it holds a turn gives it back, and keeps nothing. A
+/// token's, lost before its last statement: no token is written, its caller is refused unavailable,
+/// and the change that waited for it is made. A change's, lost as it writes: nothing of it is kept,
+/// and the token that waited for it is given. Each replica then goes on with another connection.
+#[test]
+fn a_connection_lost_in_its_turn_gives_it_back_and_keeps_nothing_on_postgresql() {
+    let Some(replicas) = Replicas::new(
+        "a_connection_lost_in_its_turn_gives_it_back_and_keeps_nothing_on_postgresql",
+    ) else {
+        return;
+    };
+    let stopped_at = |table: &str| {
+        let held = replicas.third.begin().expect("a unit of work");
+        held.batch_execute(&format!("LOCK TABLE {table} IN SHARE MODE"))
+            .expect("the table held");
+        held
+    };
+    let request = certified(&replicas.ca, DP, CP);
+    let issue = |at: u64| replicas.issuing[0].issue_token(&request, &address(at));
+
+    let held = stopped_at("permguard_authority_token_details");
+    std::thread::scope(|scope| {
+        let token = scope.spawn(|| issue(1));
+        waiting_for(&replicas.third, &held, 1);
+        let change = scope.spawn(|| replicas.give_a_crl(1).map(drop));
+        waiting_a_turn(&replicas.third);
+        lose_who_waits_for(&replicas.third, &held);
+        let refused = token.join().expect("the issue ends").expect_err("lost");
+        assert!(
+            matches!(refused, crate::authority::TokenRefusal::Unavailable(_)),
+            "{refused:?}"
+        );
+        change.join().expect("the change ends").expect("made");
+    });
+    drop(held);
+    assert!(replicas.tokens().is_empty(), "no token is kept");
+    let changed = replicas.changed();
+    assert_eq!(changed, [crate::identity_sources::DOMAIN]);
+
+    let held = stopped_at(crate::layout::tables::IDENTITY_SOURCES);
+    std::thread::scope(|scope| {
+        let change = scope.spawn(|| replicas.give_a_crl(2).map(drop));
+        waiting_for(&replicas.third, &held, 1);
+        let token = scope.spawn(|| issue(2));
+        waiting_a_turn(&replicas.third);
+        lose_who_waits_for(&replicas.third, &held);
+        change.join().expect("the change ends").expect_err("lost");
+        token.join().expect("the issue ends").expect("a token");
+    });
+    drop(held);
+    assert_eq!(replicas.changed(), changed, "nothing of the change is kept");
+    replicas.give_a_crl(2).expect("the same change, made");
+    issue(3).expect("and a token");
+}
+
+/// Two Authority Planes in one database take their turns together, and share nothing else: a change
+/// of one waits for a token of the other under way, and neither reads, refuses or retires what the
+/// other holds, one `jti` of one issuer, the lists and the tokens among them.
+#[test]
+fn two_authority_planes_in_one_database_share_their_turns_alone_on_postgresql() {
+    let Some(replicas) =
+        Replicas::new("two_authority_planes_in_one_database_share_their_turns_alone_on_postgresql")
+    else {
+        return;
+    };
+    let other = permguard_host_core::ids::PlaneId::from_bytes([0x5a; 16]);
+    crate::state::postgres::open_space(&replicas.third, &other).expect("another space");
+    let ours = replicas.registry();
+    let theirs = PostgresTokens::new(replicas.third.clone(), other);
+    let now = permguard_core::time::unix_now();
+    let draft = || TokenDraft {
+        subject: crate::tokens::test_id(DP),
+        audience: crate::tokens::test_id(CP),
+        details: vec![AuthorizationDetail {
+            actions: [operations::DECISION_EVALUATE.to_owned()].into(),
+            selector: Selector::parse("plane/data/*").expect("a selector"),
+        }],
+        expires_at: now + 600,
+        spent: Some(crate::tokens::Spent {
+            source: "platform/corp-idp".to_owned(),
+            issuer: "https://idp.acme.com".to_owned(),
+            jti: "j-one".to_owned(),
+            until: now + 360,
+        }),
+        ..TokenDraft::default()
+    };
+
+    // A token of the other under way: a change of ours waits for it, and then is made.
+    let under_way = issue_under_way(&replicas.third);
+    std::thread::scope(|scope| {
+        let change = scope.spawn(|| replicas.give_a_crl(1).map(drop));
+        waiting_a_turn(&replicas.third);
+        let inside = replicas.third.enter(&under_way);
+        theirs.issue(draft(), now).expect("theirs");
+        drop(inside);
+        under_way.commit().expect("the token is given");
+        change.join().expect("the change ends").expect("made");
+    });
+    drop(under_way);
+
+    ours.issue(draft(), now).expect("the jti is ours to spend");
+    for store in [&ours, &theirs] {
+        assert!(
+            matches!(
+                store.issue(draft(), now),
+                Err(crate::tokens::TokenError::Replayed)
+            ),
+            "spent once in each"
+        );
+        assert_eq!(store.live_tokens(now).expect("read").len(), 1);
+    }
+    let held = theirs.list_ids().expect("read");
+    assert_eq!((held.len(), ours.list_ids().expect("read").len()), (1, 1));
+    let revision = theirs.revision().expect("read");
+    assert_eq!(ours.retire_every_list("t", now).expect("retired"), 1);
+    assert!(ours.live_tokens(now).expect("read").is_empty());
+    assert_eq!(theirs.list_ids().expect("read"), held);
+    assert_eq!(theirs.live_tokens(now).expect("read").len(), 1);
+    assert_eq!(theirs.revision().expect("read"), revision, "none of theirs");
+}
