@@ -18,6 +18,7 @@ use permguard_client::catalog;
 
 use crate::args::{FenceAction, Globals, LedgersAction, TenantsAction, ZonesAction};
 use crate::failure::{EXIT_READY, Failure};
+use crate::new_file::NewFile;
 use crate::session::{open_store, render};
 use crate::trace::{self, Trace};
 use crate::workspace_out;
@@ -189,8 +190,9 @@ pub fn catalog_command(
                 render(&ImportReport(&imported), globals.output, trace)?;
             }
             ZonesAction::Export { zone, out } => {
+                let claimed = NewFile::claim(&out)?;
                 let export = backend.export_zone(&zone).map_err(failed)?;
-                written(&out, &export, globals, trace)?;
+                written(claimed, &out, &export, globals, trace)?;
             }
         },
         CatalogAction::Ledgers(action) => match action {
@@ -211,8 +213,9 @@ pub fn catalog_command(
                 render(&ImportReport(&imported), globals.output, trace)?;
             }
             LedgersAction::Export { zone, ledger, out } => {
+                let claimed = NewFile::claim(&out)?;
                 let export = backend.export_ledger(&zone, &ledger).map_err(failed)?;
-                written(&out, &export, globals, trace)?;
+                written(claimed, &out, &export, globals, trace)?;
             }
             LedgersAction::Create { zone, name } => {
                 let ledger = backend.create_ledger(&zone, &name).map_err(failed)?;
@@ -463,39 +466,15 @@ impl crate::output::Report for ExportReport<'_> {
     }
 }
 
-/// Writes `export`'s archive to the new file `output`, readable by its owner only, and reports
-/// it (WP-7.10).
+/// Puts `export`'s archive in the file claimed for it, and reports it (WP-7.10).
 fn written(
+    claimed: NewFile,
     output: &std::path::Path,
     export: &catalog::Export,
     globals: &Globals,
     trace: &Trace,
 ) -> Result<(), Failure> {
-    use std::io::Write as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(output)
-        .map_err(|error| Failure::usage(format!("--out {}: {error}", output.display())))?;
-    if let Err(error) = crate::owner_only::restrict(output) {
-        drop(file);
-        let _ = std::fs::remove_file(output);
-        return Err(Failure::unavailable(error));
-    }
-    if let Err(error) = file.write_all(&export.archive) {
-        // A partial archive is not left where a retry would be refused for it.
-        drop(file);
-        let _ = std::fs::remove_file(output);
-        return Err(Failure::unavailable(format!(
-            "writing {}: {error}",
-            output.display()
-        )));
-    }
+    claimed.fill(&export.archive)?;
     render(
         &ExportReport {
             path: output.display().to_string(),

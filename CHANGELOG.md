@@ -367,6 +367,11 @@ is cut.
   The fence of a tenant stays a difference: a Control Plane writes it when a Data Plane mirrors a tenant for the first time or acknowledges a fence that changed, and a backup taken across that is taken again.
 - **A verification a member satisfies while a backup is taken is consumed at its next session.**
   Its document was removed under the barrier, so the snapshot did not hold what the manifest binds.
+- **A file a command writes with `--out` is whole on the disk before the command says so, and a failed one leaves nothing.**
+  No command asked the disk before it answered, so a power cut could leave an empty or a partial file after a success; `restore plan` and `host identity reset plan` left a partial one after a full disk.
+  Every `--out` goes through one writer now: the name is taken first, before the command asks for anything, and the whole file takes its place once it is flushed.
+  A disk that refuses it is exit `69` with the path and the system's reason, and neither the file nor a temporary stays; a file that exists is refused as before, exit `64`, by `zones export`, `ledgers export` and the two plans too before they ask or hold anything.
+  A command stopped half way may leave an empty file, which every command that reads one refuses, and a temporary named `.tmp-…` beside it.
 - **A certificate whose serial number is written longer than DER allows no longer escapes its CRL.**
   A CRL names a certificate by the octets of its serial number, so a CA that wrote `00 05` for `05` gave a certificate no CRL found.
   Such a certificate is refused at `/token`, and such a CRL when it is given or read; a serial number of more than 20 octets, and one for the sign, is refused too (RFC 5280, 4.1.2.2).

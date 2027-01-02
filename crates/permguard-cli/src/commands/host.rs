@@ -35,6 +35,7 @@ use crate::args::{
     MemberControlAction, MemberRevokeAction, MembersAction, ResetAction,
 };
 use crate::failure::{EXIT_READY, Failure};
+use crate::new_file::NewFile;
 use crate::output::Report;
 use crate::session::render;
 use crate::trace::Trace;
@@ -1658,7 +1659,7 @@ fn members(
                 expected_revision,
                 out,
             } => {
-                let reserved = Reserved::claim(&rooted_file(globals, &out))?;
+                let reserved = NewFile::claim(&rooted_file(globals, &out))?;
                 let answer = online_host_about(globals, trace, about.resource())?
                     .plan_member_revoke(
                         &id,
@@ -1977,6 +1978,8 @@ fn reset(
                     "--reason is printable text of 1 to 256 bytes",
                 ));
             }
+            // First of all, so an `--out` already there changes and records nothing.
+            let reserved = NewFile::claim(&out)?;
             let held = claim(&volume, trace)?;
             let config = super::offline_ops::server_config_of(server_config)?;
             let custodian = custodian(&held, server_config)?;
@@ -2048,9 +2051,9 @@ fn reset(
             })?;
 
             // The plans store the Operations API reads, approvals included; then the receipt file,
-            // so an `--out` already there records nothing; then the plan.
+            // so a receipt the disk refuses records nothing; then the plan.
             let replay = open_plans(&held, &mutations, now)?;
-            write_new(&out, &issued.envelope)?;
+            reserved.fill(&issued.envelope)?;
             let target = Some(format!("reset:{}", opened.host_id().hyphenated()));
             let recorded = mutations.run(
                 Begin {
@@ -2346,83 +2349,6 @@ pub(super) fn open_plans(
         .recover(&replay)
         .map_err(|error| Failure::unavailable(format!("recovering the plans: {error}")))?;
     Ok(replay)
-}
-
-/// Writes `bytes` to a new file at `path`, readable by its owner only.
-/// A new owner-only `--out` file, claimed before the Host is asked (after the TC-2 review): an
-/// answer the Host gives, a plan above all, always has its file, and a file that exists is refused
-/// before anything changes. Dropped unfilled, it is removed.
-pub(super) struct Reserved {
-    path: std::path::PathBuf,
-    file: Option<std::fs::File>,
-}
-
-impl Reserved {
-    pub(super) fn claim(path: &Path) -> Result<Self, Failure> {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let file = options
-            .open(path)
-            .map_err(|error| Failure::usage(format!("--out {}: {error}", path.display())))?;
-        if let Err(error) = crate::owner_only::restrict(path) {
-            drop(file);
-            let _ = std::fs::remove_file(path);
-            return Err(Failure::unavailable(error));
-        }
-        Ok(Self {
-            path: path.to_owned(),
-            file: Some(file),
-        })
-    }
-
-    /// Writes `bytes`, the whole file.
-    pub(super) fn fill(mut self, bytes: &[u8]) -> Result<(), Failure> {
-        use std::io::Write as _;
-        let mut file = self
-            .file
-            .take()
-            .ok_or_else(|| Failure::internal("filled twice"))?;
-        let written = file.write_all(bytes);
-        drop(file);
-        written.map_err(|error| {
-            let _ = std::fs::remove_file(&self.path);
-            Failure::unavailable(format!("writing {}: {error}", self.path.display()))
-        })
-    }
-}
-
-impl Drop for Reserved {
-    fn drop(&mut self) {
-        if self.file.take().is_some() {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
-pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
-    use std::io::Write as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .map_err(|error| Failure::usage(format!("--out {}: {error}", path.display())))?;
-    if let Err(error) = crate::owner_only::restrict(path) {
-        drop(file);
-        let _ = std::fs::remove_file(path);
-        return Err(Failure::unavailable(error));
-    }
-    file.write_all(bytes)
-        .map_err(|error| Failure::unavailable(format!("writing {}: {error}", path.display())))
 }
 
 /// An audit engine on `held`, stamped with `identity`.

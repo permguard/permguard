@@ -13,9 +13,10 @@ use permguard_client::audit::AuditClient;
 use permguard_host::authz::server::UnderAnchor;
 use permguard_peer_client::tls::ServerTrusted;
 
-use super::host::{Reserved, render_json, rooted_file};
+use super::host::{render_json, rooted_file};
 use crate::args::{AuditPlaneAction, Globals};
 use crate::failure::{EXIT_READY, Failure};
+use crate::new_file::NewFile;
 use crate::trace::Trace;
 
 /// The Audit Plane the Platform Plane names, over a connection that presents the configured
@@ -111,7 +112,7 @@ pub fn audit_command(
     // The file first, for an export: what the Audit Plane answers has somewhere to go.
     let reserved = match &action {
         AuditPlaneAction::Export { out, .. } => {
-            Some((Reserved::claim(&rooted_file(globals, out))?, out.clone()))
+            Some((NewFile::claim(&rooted_file(globals, out))?, out.clone()))
         }
         _ => None,
     };

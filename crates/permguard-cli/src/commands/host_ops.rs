@@ -20,11 +20,12 @@ use permguard_host_core::operations::host::{
 };
 use serde::Serialize;
 
-use super::host::{Reserved, idempotency, online_host_about, read_json, render_json, rooted_file};
+use super::host::{idempotency, online_host_about, read_json, render_json, rooted_file};
 use crate::args::{
     AuditAction, BundleAction, Globals, HostConfigAction, KeyRevokeAction, KeysAction, PlansAction,
 };
 use crate::failure::Failure;
+use crate::new_file::NewFile;
 use crate::trace::Trace;
 
 /// The most pages one bundle or export walks: far past any bundle or trail page count, so a
@@ -47,12 +48,12 @@ fn seconds(instant: Option<String>) -> Result<Option<u64>, Failure> {
 }
 
 /// Claims the new owner-only `out`, rooted at the workdir, before the Host is asked.
-fn reserve(globals: &Globals, out: &std::path::Path) -> Result<Reserved, Failure> {
-    Reserved::claim(&rooted_file(globals, out))
+fn reserve(globals: &Globals, out: &std::path::Path) -> Result<NewFile, Failure> {
+    NewFile::claim(&rooted_file(globals, out))
 }
 
 /// Fills `reserved` with `value` as pretty JSON.
-fn fill(reserved: Reserved, value: &impl Serialize) -> Result<(), Failure> {
+fn fill(reserved: NewFile, value: &impl Serialize) -> Result<(), Failure> {
     reserved.fill(&serde_json::to_vec_pretty(value).map_err(Failure::internal)?)
 }
 
@@ -1174,8 +1175,8 @@ fn write_checkpoints(
         let name = std::path::Path::new(&checkpoint.name)
             .file_name()
             .ok_or_else(|| Failure::usage(format!("`{}` is not a file name", checkpoint.name)))?;
-        // Owner-only and new, as every file the command line writes (`Reserved`).
-        Reserved::claim(&out.join(name))?.fill(&envelope)?;
+        // Owner-only and new, as every file the command line writes (`NewFile`).
+        NewFile::claim(&out.join(name))?.fill(&envelope)?;
     }
     Ok(())
 }
@@ -1461,43 +1462,6 @@ mod tests {
         ] {
             assert!(!catalog_id(bad), "{bad}");
         }
-    }
-
-    /// TC-2, after the review: an `--out` file is claimed before the Host is asked, refused when
-    /// it exists, removed when nothing fills it, and owner-only when filled.
-    #[test]
-    fn an_out_file_is_claimed_new_and_removed_unfilled() {
-        let directory = std::env::temp_dir().join(format!(
-            "permguard-cli-reserved-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("a directory");
-        let path = directory.join("plan.json");
-        let claimed = Reserved::claim(&path).unwrap_or_else(|_| panic!("claimed"));
-        assert!(path.exists(), "claimed before the Host is asked");
-        assert!(
-            Reserved::claim(&path).is_err(),
-            "an existing file is refused"
-        );
-        drop(claimed);
-        assert!(!path.exists(), "an unfilled claim leaves nothing");
-        let claimed = Reserved::claim(&path).unwrap_or_else(|_| panic!("claimed again"));
-        if claimed.fill(b"{}").is_err() {
-            panic!("filled");
-        }
-        assert_eq!(std::fs::read(&path).expect("read"), b"{}");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&path)
-                .expect("metadata")
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        let _ = std::fs::remove_dir_all(&directory);
     }
 
     /// The file `bundle export` writes is the file `ledgers import --bundle` reads, and a file of

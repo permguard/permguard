@@ -28,6 +28,7 @@ mod event_out;
 mod failure;
 mod inspect;
 mod narrator;
+mod new_file;
 mod output;
 mod owner_only;
 mod platform;

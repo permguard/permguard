@@ -62,13 +62,14 @@ use permguard_host_core::storage::volume::Volume;
 
 use super::host::{
     INITIATOR, ResetReport, audit_offline, custodian, emergency, hold, open_identity, open_plans,
-    refusal_text, reset_report, resumed_report, volume_of, write_new,
+    refusal_text, reset_report, resumed_report, volume_of,
 };
 use super::offline_ops::{offline_config, planner};
 #[cfg(feature = "shared-backend")]
 use super::shared::SharedBackend;
 use crate::args::{Globals, RestoreAction};
 use crate::failure::{EXIT_READY, Failure};
+use crate::new_file::NewFile;
 use crate::output::Report;
 use crate::session::render;
 use crate::trace::Trace;
@@ -627,6 +628,8 @@ fn plan(
     use permguard_host::operations::plan::{PlanSigner, RESTORE};
 
     reason_checked(&reason)?;
+    // First of all, so an `--out` already there changes and records nothing.
+    let reserved = NewFile::claim(out)?;
     let now = permguard_core::time::unix_now();
     let volume = volume_of(globals)?;
     let held = hold(&volume, trace)?;
@@ -692,10 +695,10 @@ fn plan(
         Failure::unavailable(format!("{}: {remedy}", refusal_text(&refusal)))
     })?;
 
-    // The plans store, then the receipt file, so an `--out` already there records nothing; then
+    // The plans store, then the receipt file, so a receipt the disk refuses records nothing; then
     // the plan.
     let replay = open_plans(&held, &mutations, now)?;
-    write_new(out, &issued.envelope)?;
+    reserved.fill(&issued.envelope)?;
     let target = Some(format!("restore-plan:{}", mode.as_str()));
     let recorded = mutations.run(
         Begin {
@@ -1635,6 +1638,8 @@ fn plan_shared(
     use permguard_host::operations::plan::LIFETIME;
 
     reason_checked(&reason)?;
+    // First of all, so an `--out` already there takes no fence and records nothing.
+    let reserved = NewFile::claim(out)?;
     // Before the fence: taking it raises the lease's generation, whatever the plan then meets.
     let backend = SharedBackend::connect_to_every_space(server_config, trace)?;
     no_clone_under_way(backend.shared.restore.as_ref())?;
@@ -1645,7 +1650,9 @@ fn plan_shared(
             .map_err(|error| Failure::unavailable(format!("{error:#}")))?
             .ok_or_else(|| lease_held(&backend))?;
     let guard = fence.guard();
-    let planned = planned_shared(globals, backend, &fence, &holder, mode, reason, out, trace);
+    let planned = planned_shared(
+        globals, backend, &fence, &holder, mode, reason, out, reserved, trace,
+    );
     drop(guard);
     if planned.is_err() {
         // No plan binds the fence: the next instance takes the lease at once.
@@ -1664,6 +1671,7 @@ fn planned_shared(
     mode: Mode,
     reason: String,
     out: &Path,
+    reserved: NewFile,
     trace: &Trace,
 ) -> Result<(), Failure> {
     use permguard_host::api::plans::{Issue, sign_plan};
@@ -1735,7 +1743,7 @@ fn planned_shared(
             refusal_text(&refusal)
         ))
     })?;
-    write_new(out, &issued.envelope)?;
+    reserved.fill(&issued.envelope)?;
     let target = Some(format!("restore-plan:{}", mode.as_str()));
     let recorded = host.mutations.run(
         Begin {

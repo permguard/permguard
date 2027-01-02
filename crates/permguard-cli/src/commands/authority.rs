@@ -25,7 +25,7 @@ use permguard_core::ErrorClass;
 use permguard_core::identifier::Tenant;
 use permguard_peer_client::tls::Secret;
 
-use super::host::{Reserved, idempotency_key, rooted_file};
+use super::host::{idempotency_key, rooted_file};
 use crate::args::{
     AuthorityAction, AuthorityPlansAction, Globals, IdentitiesAction, IdentityPermissionsAction,
     IdentitySourcesAction, PermissionsAction, PlanArgs, SourcesOf, TokenAction, TokensAction,
@@ -37,6 +37,7 @@ use crate::authority_out::{
     TokenTable, overlap_warning,
 };
 use crate::failure::{EXIT_READY, Failure};
+use crate::new_file::NewFile;
 use crate::trace::Trace;
 
 /// Prints `answer` as `-o json` and `-o yaml` print the Authority Plane's answers, and `view` in
@@ -647,7 +648,7 @@ fn token(
         Some(_) => {
             let client =
                 crate::client_token::client(globals, &store, trace)?.ok_or_else(no_client)?;
-            reserved = Reserved::claim(&rooted_file(globals, out))?;
+            reserved = NewFile::claim(&rooted_file(globals, out))?;
             let issued = client.issue(resource.as_deref(), lifetime)?;
             let token = std::str::from_utf8(issued.token.expose())
                 .map_err(|_| Failure::internal("the token is not text"))?
@@ -909,7 +910,7 @@ fn exported<T: serde::Serialize>(
     said: impl FnOnce(&T) -> serde_json::Value,
     trace: &Trace,
 ) -> Result<(), Failure> {
-    let reserved = Reserved::claim(&rooted_file(globals, out))?;
+    let reserved = NewFile::claim(&rooted_file(globals, out))?;
     let document = export().map_err(failed)?;
     let text = serde_norway::to_string(&document).map_err(Failure::internal)?;
     if text.len() > MOST_DOCUMENT {

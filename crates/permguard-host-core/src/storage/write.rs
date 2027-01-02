@@ -203,11 +203,25 @@ pub fn replace_bytes(dir: &Dir, name: &str, bytes: &[u8]) -> Result<()> {
 }
 
 fn replace_through(dir: &Dir, name: &str, bytes: Vec<u8>) -> Result<()> {
+    replace_restricted(dir, name, &bytes, &|_| Ok(()))
+}
+
+/// [`replace_bytes`] for a file outside any volume, its owner's alone: `restrict` is given the path
+/// of the temporary once it is made and before it holds a byte, and what it refuses refuses the
+/// file. On Unix the temporary is made `0600` and there is nothing to add; on Windows its access
+/// list is the folder's until it is given one, and the rename keeps the one it has.
+pub fn replace_restricted(
+    dir: &Dir,
+    name: &str,
+    bytes: &[u8],
+    restrict: &dyn Fn(&std::path::Path) -> std::io::Result<()>,
+) -> Result<()> {
     let temp = temp_name();
     let outcome = (|| {
         let path = dir.child_path(&temp);
         let mut file = dir.create_exclusive(&temp)?;
-        permguard_core::fault::write(&path, bytes.len(), || file.write_all(&bytes))
+        restrict(&path).map_err(io(format!("restricting {} to its owner", path.display())))?;
+        permguard_core::fault::write(&path, bytes.len(), || file.write_all(bytes))
             .map_err(io(format!("writing {}", path.display())))?;
         point("view.temp_written");
         permguard_core::fault::sync(&path, || file.sync_all())
@@ -503,6 +517,41 @@ mod tests {
             read_view(&dir, "state", format::VIEW).expect_err("damaged"),
             StorageError::Corruption(_)
         ));
+    }
+
+    /// A restricted file is given to `restrict` before it holds a byte, and under the name it ends
+    /// under only once it is whole; what `restrict` refuses leaves what was there, and no temporary.
+    #[test]
+    fn a_restricted_file_is_its_owners_before_it_holds_a_byte() {
+        let dir = scratch("restricted");
+        let held = || {
+            std::fs::read_dir(dir.path())
+                .expect("the directory")
+                .map(|entry| entry.expect("an entry").file_name())
+                .collect::<Vec<_>>()
+        };
+        replace_restricted(&dir, "receipt", b"whole", &|path| {
+            assert_ne!(path, dir.child_path("receipt"));
+            assert_eq!(std::fs::read(path).expect("made"), b"");
+            Ok(())
+        })
+        .expect("written");
+        assert_eq!(
+            dir.read("receipt").expect("read").as_deref(),
+            Some(&b"whole"[..])
+        );
+        let refused = replace_restricted(&dir, "receipt", b"another", &|_| {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        });
+        assert!(
+            matches!(refused, Err(StorageError::Io { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(
+            dir.read("receipt").expect("read").as_deref(),
+            Some(&b"whole"[..])
+        );
+        assert_eq!(held(), ["receipt"]);
     }
 
     /// The idempotent answer is a durable claim too: it flushes the file and the directory, so a
