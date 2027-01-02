@@ -1474,8 +1474,6 @@ sections:
       - crates/permguard-inventory-plane-server/tests/shared_storage.rs::iso_005_the_inventory_planes_server_makes_its_own_tables_alone_on_postgresql_and_s3
       - crates/permguard-platform-plane-server/tests/shared_storage.rs::iso_005_the_platform_planes_server_serves_from_files_alone
       - crates/permguard-server/tests/shipped_configs.rs::every_shipped_configuration_names_the_planes_it_serves
-    gaps:
-      - "open (code): the PostgreSQL and S3 backend and everything of several instances are not built (iteration 03, phases 27 and 28); a configuration that names that backend is refused at start"
   "1-architecture/8-architecture-storage-operations.md#postgresql-foundations":
     paths:
       - crates/permguard-postgres/src/database.rs
