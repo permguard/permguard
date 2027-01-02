@@ -23,7 +23,7 @@ use tokio::sync::Notify;
 
 use permguard_core::metrics::{Label, Metric, Recorder, Sample};
 use permguard_core::{Limits, Metrics};
-use permguard_transport::{ACCEPTED, CONNECTIONS, Surface};
+use permguard_transport::{ACCEPTED, CONNECTIONS, Surface, bound_body};
 
 /// A handler that reads its whole body, and one that takes longer than any timeout under test.
 fn router() -> Router {
@@ -937,8 +937,6 @@ async fn test_a_head_bound_below_the_floor_serves_with_the_floor() {
 /// while one already carrying a request finishes it before `finish` returns.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_stopped_intake_serves_no_new_connection_and_finishes_the_open_one() {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
     let entered = Arc::new(Tally::default());
     let release = Arc::new(Notify::new());
     let router = axum::Router::new().route(
@@ -1518,4 +1516,75 @@ async fn test_a_flood_is_logged_once_at_its_start_and_once_at_its_end_with_its_c
         .stop(Duration::from_secs(1))
         .await
         .expect("the listener stops");
+}
+
+/// What a body of `bytes` bytes, declared and not yet sent, is answered by a surface that takes
+/// `limit`: the bytes the server says from the head alone, then, the body sent when it asked for
+/// it, those it says after. In memory, no port: what the client of every Permguard command relies
+/// on (`permguard-peer-client`, `http.rs`).
+async fn answered_to_a_waiting_body(limit: usize, bytes: usize) -> (String, String) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let router = bound_body(
+        Router::new().route(
+            "/",
+            post(|body: axum::body::Bytes| async move { body.len().to_string() }),
+        ),
+        limit,
+    );
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let served = tokio::spawn(hyper::server::conn::http1::Builder::new().serve_connection(
+        hyper_util::rt::TokioIo::new(server),
+        hyper_util::service::TowerToHyperService::new(router),
+    ));
+    let head = format!(
+        "POST / HTTP/1.1\r\nHost: iam\r\nContent-Length: {bytes}\r\nConnection: close\r\n\
+         Expect: 100-continue\r\n\r\n"
+    );
+    client.write_all(head.as_bytes()).await.expect("the head");
+    let mut first = vec![0_u8; 4096];
+    let read = client.read(&mut first).await.expect("an answer");
+    let first = String::from_utf8_lossy(&first[..read]).into_owned();
+    let mut then = String::new();
+    if first.starts_with("HTTP/1.1 100") {
+        client
+            .write_all(&vec![b'-'; bytes])
+            .await
+            .expect("the body");
+    }
+    client.read_to_string(&mut then).await.expect("the answer");
+    served.await.expect("served").expect("the connection");
+    (first, then)
+}
+
+/// D-050: a body declared past the limit by more than the surface lingers for is refused from its
+/// head, the limit and the setting that holds it named, with no `100 Continue` before it, so a
+/// client that waits for one reads the refusal; any other body is asked for and then judged.
+#[tokio::test]
+async fn a_client_that_waits_is_told_of_a_body_too_large_before_it_sends_it() {
+    const LIMIT: usize = 1024 * 1024;
+    const LINGERED: usize = 4 * 1024 * 1024;
+    let refusal = "the request body is larger than 1048576 bytes (`limits.body_bytes`)";
+
+    let (first, then) = answered_to_a_waiting_body(LIMIT, LINGERED + 1).await;
+    assert!(first.starts_with("HTTP/1.1 413"), "{first}");
+    let whole = first + &then;
+    assert!(
+        whole.contains(refusal) && whole.contains("body_too_large"),
+        "{whole}"
+    );
+
+    let (first, then) = answered_to_a_waiting_body(LIMIT, LINGERED).await;
+    assert!(first.starts_with("HTTP/1.1 100 Continue"), "{first}");
+    assert!(
+        then.starts_with("HTTP/1.1 413") && then.contains(refusal),
+        "{then}"
+    );
+
+    let (first, then) = answered_to_a_waiting_body(LIMIT, LIMIT).await;
+    assert!(first.starts_with("HTTP/1.1 100 Continue"), "{first}");
+    assert!(
+        then.starts_with("HTTP/1.1 200") && then.ends_with("1048576"),
+        "{then}"
+    );
 }

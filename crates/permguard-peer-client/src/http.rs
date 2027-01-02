@@ -488,6 +488,7 @@ impl Client {
         let tcp = Deadlined {
             tcp,
             deadline: Instant::now() + self.timeout,
+            sooner: None,
         };
 
         let (mut stream, listener) = self.wrap(endpoint, &address, tcp, certificate.as_ref())?;
@@ -537,14 +538,10 @@ impl Client {
                 endpoint.host_header(),
                 if retry { "keep-alive" } else { "close" }
             );
-            // The request in one write: a listener that refused its first bytes, a TLS listener
-            // reached in plain HTTP, closes once its client stops sending, and a second write
-            // made after that close is reset, the refusal it answered with lost with it.
-            let mut request = head.into_bytes();
-            request.extend_from_slice(body.unwrap_or_default());
-            send(&mut stream, &request, endpoint, &address, self.timeout)?;
-            let response = answer(
+            let (response, sent) = ask(
                 &mut stream,
+                head,
+                body.unwrap_or_default(),
                 retry,
                 endpoint,
                 &address,
@@ -560,7 +557,10 @@ impl Client {
                     ),
                 });
             }
-            if retry && let Some(given) = nonce_asked(&response) {
+            if retry
+                && sent
+                && let Some(given) = nonce_asked(&response)
+            {
                 nonce = Some(given);
                 continue;
             }
@@ -641,12 +641,14 @@ impl Client {
 struct Deadlined {
     tcp: TcpStream,
     deadline: Instant,
+    /// An instant that ends the reads before the deadline does, while it is set.
+    sooner: Option<Instant>,
 }
 
 impl Deadlined {
-    /// What is left of the deadline, or the timeout that ends the exchange.
-    fn left(&self) -> io::Result<Duration> {
-        let left = self.deadline.saturating_duration_since(Instant::now());
+    /// What is left until `until`, or the timeout that ends the wait.
+    fn left(until: Instant) -> io::Result<Duration> {
+        let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -659,7 +661,10 @@ impl Deadlined {
 
 impl Read for Deadlined {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let left = self.left()?;
+        let left = Self::left(
+            self.sooner
+                .map_or(self.deadline, |sooner| sooner.min(self.deadline)),
+        )?;
         // A connection its peer has reset refuses the option itself on macOS (EINVAL): the read
         // then says what happened to the connection, the failure to report, within the bound
         // set before, never longer than the whole timeout.
@@ -670,7 +675,7 @@ impl Read for Deadlined {
 
 impl Write for Deadlined {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let left = self.left()?;
+        let left = Self::left(self.deadline)?;
         // As for a read: the write says what happened to a connection that refuses the option.
         let _ = self.tcp.set_write_timeout(Some(left));
         self.tcp.write(bytes)
@@ -682,9 +687,23 @@ impl Write for Deadlined {
 }
 
 /// A stream a request can be written to and a response read from.
-trait ReadWrite: Read + Write {}
+trait ReadWrite: Read + Write {
+    /// Ends the reads at `sooner`, as timeouts, where that is before the exchange's deadline;
+    /// none gives them the deadline back.
+    fn within(&mut self, sooner: Option<Instant>);
+}
 
-impl<T: Read + Write> ReadWrite for T {}
+impl ReadWrite for Deadlined {
+    fn within(&mut self, sooner: Option<Instant>) {
+        self.sooner = sooner;
+    }
+}
+
+impl ReadWrite for StreamOwned<ClientConnection, Deadlined> {
+    fn within(&mut self, sooner: Option<Instant>) {
+        self.sock.within(sooner);
+    }
+}
 
 /// Connects to `endpoint`, written `address` in a failure, within the deadline, trying every
 /// address its host resolves to as [`permguard_core::resolve`] says: the system's answer, and the
@@ -854,19 +873,122 @@ fn read_error(address: &str, timeout: Duration, tls: bool, source: io::Error) ->
     transport_error(address, timeout, source)
 }
 
+/// The largest body sent with its head. A Permguard surface reads a body this large before it
+/// refuses it (BUG-0395); a larger one it refuses from its head alone and closes on, and a client
+/// still sending would read a connection reset, an outage, where the answer was `body_too_large`.
+const UNASKED_BODY: usize = 4 * 1024 * 1024;
+
+/// How long a server is waited for to ask for a body past [`UNASKED_BODY`] or to refuse it: one
+/// that does not know the expectation says nothing, and is sent the body (RFC 9110, 10.1.1).
+const ASKED_WITHIN: Duration = Duration::from_secs(1);
+
+/// Writes one request, its `head` and its `body`, and reads the answer's bytes: for a body past
+/// [`UNASKED_BODY`] the head alone first, then the body once the server asks for it, or nothing
+/// more when what it answers is its refusal. Beside the answer, whether the body was sent: one
+/// that was not leaves the connection to no other request.
+#[allow(clippy::too_many_arguments)]
+fn ask(
+    stream: &mut Box<dyn ReadWrite>,
+    head: String,
+    body: &[u8],
+    kept: bool,
+    endpoint: &Endpoint,
+    address: &str,
+    timeout: Duration,
+    max: u64,
+) -> Result<(Vec<u8>, bool), Error> {
+    let mut request = head.into_bytes();
+    let mut begun = Vec::new();
+    let mut sent = true;
+    if body.len() <= UNASKED_BODY {
+        // The request in one write: a listener that refused its first bytes, a TLS listener
+        // reached in plain HTTP, closes once its client stops sending, and a second write
+        // made after that close is reset, the refusal it answered with lost with it.
+        request.extend_from_slice(body);
+        send(stream, &request, endpoint, address, timeout)?;
+    } else {
+        request.truncate(request.len() - 2);
+        request.extend_from_slice(b"Expect: 100-continue\r\n\r\n");
+        send(stream, &request, endpoint, address, timeout)?;
+        stream.within(Some(Instant::now() + ASKED_WITHIN));
+        let asked = asked_for(stream, &mut begun, max);
+        stream.within(None);
+        sent = match asked {
+            Ok(asked) => asked,
+            Err(source) if is_timeout(&source) => true,
+            Err(source) => return Err(unread(&begun, endpoint, address, timeout, source)),
+        };
+        if sent {
+            send(stream, body, endpoint, address, timeout)?;
+        }
+    }
+    let answered = answer(stream, begun, kept, endpoint, address, timeout, max)?;
+    Ok((answered, sent))
+}
+
+/// Whether the server asks, `100 Continue`, for the body of a request whose head it has; when not,
+/// what it answers instead is begun in `begun`, or it ended the connection.
+fn asked_for(stream: &mut Box<dyn ReadWrite>, begun: &mut Vec<u8>, max: u64) -> io::Result<bool> {
+    let mut buffer = [0u8; 8 * 1024];
+    loop {
+        if drop_interim(begun) {
+            return Ok(true);
+        }
+        if begun.windows(4).any(|window| window == b"\r\n\r\n") || begun.len() as u64 > max {
+            return Ok(false);
+        }
+        let read = stream.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(false);
+        }
+        begun.extend_from_slice(&buffer[..read]);
+    }
+}
+
+/// Takes the interim answers, `1xx`, off the front of `message`: each says how the request goes
+/// and none is its answer. Whether `100 Continue` was one of them.
+fn drop_interim(message: &mut Vec<u8>) -> bool {
+    let mut asked = false;
+    while let Some(status @ 100..=199) = status_of(message)
+        && let Some(split) = message.windows(4).position(|window| window == b"\r\n\r\n")
+    {
+        asked |= status == 100;
+        message.drain(..split + 4);
+    }
+    asked
+}
+
+/// Why an answer could not be read, after `read` of it arrived: that is judged first, and the alert
+/// of a TLS listener reached in plain HTTP is the operator's to fix, never a network failure.
+fn unread(
+    read: &[u8],
+    endpoint: &Endpoint,
+    address: &str,
+    timeout: Duration,
+    source: io::Error,
+) -> Error {
+    if !endpoint.is_tls()
+        && let Err(alert) = tls_answered(endpoint, read)
+    {
+        return alert;
+    }
+    read_error(address, timeout, endpoint.is_tls(), source)
+}
+
 /// The answer's bytes: one whole message on a connection kept open for a retry, else everything
 /// to the end, bounded as every read is. What arrived before a read failed is judged first: a TLS
 /// listener reached in plain HTTP answers with its alert and may reset the connection before the
 /// alert is read to its end, and its refusal is the operator's to fix, never a network failure.
+/// `response` is what of it was read already.
 fn answer(
     stream: &mut Box<dyn ReadWrite>,
+    mut response: Vec<u8>,
     kept: bool,
     endpoint: &Endpoint,
     address: &str,
     timeout: Duration,
     max: u64,
 ) -> Result<Vec<u8>, Error> {
-    let mut response = Vec::new();
     let read = if kept {
         read_message(stream, &mut response, max)
     } else {
@@ -876,13 +998,11 @@ fn answer(
         stream.take(max + 1).read_to_end(&mut response).map(drop)
     };
     match read {
-        Ok(()) => Ok(response),
-        Err(source) => {
-            if !endpoint.is_tls() {
-                tls_answered(endpoint, &response)?;
-            }
-            Err(read_error(address, timeout, endpoint.is_tls(), source))
+        Ok(()) => {
+            drop_interim(&mut response);
+            Ok(response)
         }
+        Err(source) => Err(unread(&response, endpoint, address, timeout, source)),
     }
 }
 
@@ -938,6 +1058,7 @@ fn is_timeout(error: &io::Error) -> bool {
 
 /// Reads one whole answer from a connection kept open: its head, then the body its
 /// `Content-Length` or its chunks delimit, or, with neither, to the end; bounded as every read is.
+/// An interim answer before it is dropped.
 fn read_message(
     stream: &mut Box<dyn ReadWrite>,
     message: &mut Vec<u8>,
@@ -945,6 +1066,7 @@ fn read_message(
 ) -> io::Result<()> {
     let mut buffer = [0u8; 8 * 1024];
     loop {
+        drop_interim(message);
         if let Some(split) = message.windows(4).position(|window| window == b"\r\n\r\n") {
             let head = String::from_utf8_lossy(&message[..split]).to_ascii_lowercase();
             let body = &message[split + 4..];
@@ -1176,6 +1298,9 @@ mod tests {
                 self.0.read(&mut buffer[..1])
             }
         }
+        impl ReadWrite for Script {
+            fn within(&mut self, _: Option<Instant>) {}
+        }
         impl Write for Script {
             fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
                 Ok(bytes.len())
@@ -1209,6 +1334,10 @@ mod tests {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
             self.left.take().map_or(Ok(0), Err)
         }
+    }
+
+    impl ReadWrite for Closed {
+        fn within(&mut self, _: Option<Instant>) {}
     }
 
     impl Write for Closed {
@@ -1307,6 +1436,10 @@ mod tests {
         }
     }
 
+    impl ReadWrite for Reset {
+        fn within(&mut self, _: Option<Instant>) {}
+    }
+
     impl Write for Reset {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             Ok(bytes.len())
@@ -1329,6 +1462,7 @@ mod tests {
             });
             let error = answer(
                 &mut stream,
+                Vec::new(),
                 kept,
                 &endpoint,
                 "iam:5444",
@@ -1343,6 +1477,7 @@ mod tests {
         let mut stream: Box<dyn ReadWrite> = Box::new(Reset { answered: None });
         let error = answer(
             &mut stream,
+            Vec::new(),
             false,
             &endpoint,
             "iam:5444",
@@ -1365,6 +1500,9 @@ mod tests {
                 Ok(read)
             }
         }
+        impl ReadWrite for Refused {
+            fn within(&mut self, _: Option<Instant>) {}
+        }
         impl Write for Refused {
             fn write(&mut self, _: &[u8]) -> io::Result<usize> {
                 Err(io::Error::from(io::ErrorKind::ConnectionReset))
@@ -1386,6 +1524,166 @@ mod tests {
         assert!(matches!(error, Error::PlaintextToTls { .. }), "{error}");
     }
 
+    /// A server that answers a request's head before its body is written: with `first`, then, the
+    /// body asked for and read whole, with `then`. A body written before it is asked for resets
+    /// the connection, and what was answered is lost with it, as a server that closes on a body it
+    /// does not read does.
+    struct Judging {
+        first: Vec<u8>,
+        then: Vec<u8>,
+        /// How many bytes of body the client announced.
+        body: usize,
+        written: Arc<std::sync::Mutex<Vec<u8>>>,
+        /// Whether `first` is its refusal: the connection ends after it.
+        refuses: bool,
+        reset: bool,
+    }
+
+    impl Judging {
+        /// How many bytes of the body are written, none while the head is not.
+        fn written_of_body(&self) -> usize {
+            let written = self.written.lock().expect("lock");
+            written
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .map_or(0, |at| written.len() - at - 4)
+        }
+    }
+
+    impl Read for Judging {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.reset {
+                return Err(io::Error::from(io::ErrorKind::ConnectionReset));
+            }
+            let said = if !self.first.is_empty() {
+                &mut self.first
+            } else if self.refuses || self.written_of_body() == self.body {
+                &mut self.then
+            } else {
+                return Err(io::Error::from(io::ErrorKind::WouldBlock));
+            };
+            let read = said.len().min(buffer.len());
+            buffer[..read].copy_from_slice(&said[..read]);
+            said.drain(..read);
+            Ok(read)
+        }
+    }
+
+    impl ReadWrite for Judging {
+        fn within(&mut self, _: Option<Instant>) {}
+    }
+
+    impl Write for Judging {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.reset {
+                return Err(io::Error::from(io::ErrorKind::ConnectionReset));
+            }
+            let taken = bytes.len().min(64 * 1024);
+            self.written
+                .lock()
+                .expect("lock")
+                .extend_from_slice(&bytes[..taken]);
+            self.reset = self.refuses && self.written_of_body() > 0;
+            Ok(taken)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// What [`ask`] gives: the answer, and whether the body was sent.
+    type Exchanged = (Vec<u8>, bool);
+
+    /// The answer to a body of `body` bytes of a server that says `first` once it has the head and
+    /// `then` once it has the body; the head, and how much of the body, it was sent.
+    fn judged(
+        first: &[u8],
+        then: &[u8],
+        body: usize,
+        kept: bool,
+    ) -> (Result<Exchanged, Error>, String, usize) {
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut stream: Box<dyn ReadWrite> = Box::new(Judging {
+            first: first.to_vec(),
+            then: then.to_vec(),
+            body,
+            written: Arc::clone(&written),
+            refuses: !first.is_empty() && !first.starts_with(b"HTTP/1.1 100"),
+            reset: false,
+        });
+        let answered = ask(
+            &mut stream,
+            format!("POST / HTTP/1.1\r\nContent-Length: {body}\r\n\r\n"),
+            &vec![b'-'; body],
+            kept,
+            &Endpoint::parse("http://iam:5444").expect("an endpoint"),
+            "iam:5444",
+            Duration::from_secs(1),
+            crate::MAX_RESPONSE_BYTES,
+        );
+        let written = written.lock().expect("lock").clone();
+        let head = written
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("a head")
+            + 4;
+        (
+            answered,
+            String::from_utf8_lossy(&written[..head]).into_owned(),
+            written.len() - head,
+        )
+    }
+
+    /// D-050: a server that refuses a large body from its head alone closes without reading it. The
+    /// client sends the head first, so the refusal is read, `limits.body_bytes` named in it, and
+    /// no byte of the body is sent: not an outage.
+    #[test]
+    fn a_body_refused_from_its_head_is_answered_what_refused_it() {
+        let refusal = b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 27\r\n\r\n{\"code\":\"body_too_large\"}\r\n";
+        for kept in [false, true] {
+            let (answered, head, sent) = judged(refusal, b"", UNASKED_BODY + 1, kept);
+            let (answered, body_sent) = answered.expect("the refusal");
+            assert_eq!(answered, refusal, "kept: {kept}");
+            assert!(!body_sent);
+            assert!(head.contains("\r\nExpect: 100-continue\r\n"), "{head}");
+            assert_eq!(sent, 0);
+        }
+    }
+
+    /// The body goes as soon as the server asks for it, and, when it says nothing, after a moment:
+    /// what it says of the wait, before the body or after it, is never taken for its answer.
+    #[test]
+    fn a_large_body_is_sent_once_asked_for_or_after_a_moment() {
+        let asks = &b"HTTP/1.1 100 Continue\r\n\r\n"[..];
+        let answer = &b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"[..];
+        for kept in [false, true] {
+            for (first, then) in [
+                (asks.to_vec(), answer.to_vec()),
+                (Vec::new(), answer.to_vec()),
+                (Vec::new(), [asks, answer].concat()),
+            ] {
+                let (answered, _, sent) = judged(&first, &then, UNASKED_BODY + 1, kept);
+                assert_eq!(
+                    answered.expect("answered"),
+                    (answer.to_vec(), true),
+                    "kept: {kept}"
+                );
+                assert_eq!(sent, UNASKED_BODY + 1);
+            }
+        }
+    }
+
+    /// A smaller body goes with its head in one write, nothing asked: a server reads it before it
+    /// refuses it.
+    #[test]
+    fn a_body_a_server_reads_before_refusing_it_is_sent_with_its_head() {
+        let answer = &b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"[..];
+        let (answered, head, sent) = judged(b"", answer, UNASKED_BODY, false);
+        assert_eq!(answered.expect("answered"), (answer.to_vec(), true));
+        assert!(!head.contains("Expect"), "{head}");
+        assert_eq!(sent, UNASKED_BODY);
+    }
     /// A listener on the loopback that serves each connection it accepts with `serve`, on a
     /// thread of its own, after reading the request's head.
     fn serving(

@@ -373,6 +373,9 @@ is cut.
   A change of a tenant's Identity Sources or identities is one record of 16 MiB at most on a volume: three Identity Sources, each with every CRL it may hold, pass it when `apply --prune` retires them together.
   Before, it was answered `mutation_unrecorded`, as if it might have been made, after its records were written in the trail.
   It is now refused `invalid_argument`, its dry run alike, with what it weighs and the bound, before anything is written: make it in two.
+- **A request far past `limits.body_bytes` is answered so, not as an outage.**
+  Past 4 MiB the server closes the connection on a body it does not read, and a client of Permguard over HTTP reported `transport_failed`.
+  It now asks first, `Expect: 100-continue`, and reads the refusal, which names the setting, as over gRPC.
 - **`restore reconcile` says what holds the changes it could not make.**
   Before, it said that a backup held them also when the database did not answer.
 - **A list of Identity Sources is read over gRPC whatever their CRLs weigh.**
