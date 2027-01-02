@@ -264,6 +264,65 @@ pub fn recorded(source: &IdentitySource) -> Result<String, String> {
     serde_json::to_string(&value).map_err(|error| error.to_string())
 }
 
+/// What a CRL the fetcher reads adds to its source's record at most, its `url` apart: its digest
+/// and its two dates, as [`crl_digest`] writes them, and what JSON puts around them.
+const FETCHED_CRL_BYTES: usize = 192;
+
+/// Refuses `source` when its security record would pass what the audit trail takes of one,
+/// [`AUDIT_IDENTITY_SOURCE_BYTES`]: what weighs in it and the way out. It is judged in its longest
+/// state, so none is refused a disable, and with the CRLs its addresses will give; a deleted one
+/// keeps nothing that weighs.
+///
+/// [`AUDIT_IDENTITY_SOURCE_BYTES`]: permguard_host::audit::AUDIT_IDENTITY_SOURCE_BYTES
+pub(crate) fn fits_its_record(source: &IdentitySource) -> Result<(), String> {
+    const MOST: usize = permguard_host::audit::AUDIT_IDENTITY_SOURCE_BYTES;
+    if source.settings.is_empty() {
+        return Ok(());
+    }
+    let record = recorded(&IdentitySource {
+        state: SourceState::Disabled,
+        ..source.clone()
+    })?;
+    let to_read: usize = match source.kind.as_str() {
+        X509 => {
+            let held = settings::Material::of(source)?.crls;
+            settings::read::<settings::X509Settings>(&source.settings)?
+                .crl
+                .iter()
+                .filter_map(|crl| crl.url.as_ref())
+                .filter(|url| !held.contains_key(*url))
+                .map(|url| url.len() + FETCHED_CRL_BYTES)
+                .sum()
+        }
+        _ => 0,
+    };
+    let bytes = record.len() + to_read;
+    if bytes <= MOST {
+        return Ok(());
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(&record).map_err(|error| error.to_string())?;
+    let mut weights: Vec<(usize, &str)> = ["settings", "material"]
+        .iter()
+        .filter_map(|of| value.get(of)?.as_object())
+        .flatten()
+        .map(|(name, held)| (held.to_string().len(), name.as_str()))
+        .collect();
+    weights.sort_unstable_by(|one, other| other.cmp(one));
+    let weights: Vec<String> = weights
+        .iter()
+        .take(3)
+        .map(|(bytes, name)| format!("`{name}` {bytes}"))
+        .collect();
+    Err(format!(
+        "the Identity Source `{}` would take {bytes} bytes of its audit record, which holds it \
+         whole, past {MOST} bytes: {}; make what weighs shorter, or divide it between two \
+         sources: a CA certificate with an elliptic-curve key takes less than one with an RSA key",
+        source.name,
+        weights.join(", ")
+    ))
+}
+
 /// What marks a CRL [`recorded`] names by its digest: `crl-sha256:<hex>`, then its
 /// `;this_update=<seconds>` and, when it has one, `;next_update=<seconds>`.
 const CRL_DIGEST: &str = "crl-sha256:";

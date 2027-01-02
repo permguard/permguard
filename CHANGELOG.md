@@ -403,6 +403,9 @@ is cut.
   It now asks first, `Expect: 100-continue`, and reads the refusal, which names the setting, as over gRPC.
 - **`restore reconcile` says what holds the changes it could not make.**
   Before, it said that a backup held them also when the database did not answer.
+- **An Identity Source too large for its audit record is refused for what it is.**
+  The audit trail holds a source whole, up to 30720 bytes: one with fourteen anchors with RSA keys of 4096 bits and five CRLs, each with its `issuer`, was answered `unavailable`, which a client tries again, and its dry run was accepted.
+  It is `invalid_argument`, dry run included: the refusal says what weighs and the way out, two sources or CAs with elliptic-curve keys.
 - **A list of Identity Sources is read over gRPC whatever their CRLs weigh.**
   Before, the client read at most 4 MiB over gRPC, and one source with 16 full CRLs is larger: `permguard authority identity-sources list` failed on it, and over REST it did not.
   A page now ends before its sources pass 32 MiB, so it may hold fewer than `page_size`: read on until `next_page_token` is empty, as the command does.

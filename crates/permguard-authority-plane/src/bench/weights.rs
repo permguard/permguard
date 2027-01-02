@@ -112,6 +112,81 @@ fn a_prune_past_what_one_change_takes_is_refused_and_writes_nothing() {
     assert_eq!(states(&bench), [SourceState::Retired; HEAVY]);
 }
 
+/// D-053: a source is recorded whole, its certificates with it, so one the audit trail has no room
+/// for is refused for what it is, `invalid_argument` and never `unavailable`, with what weighs, the
+/// bound and the way out, its dry run alike; nothing is written, no record nor revision. Divided in
+/// two, as the refusal says, it is written.
+fn a_source_its_record_has_no_room_for_is_refused_and_writes_nothing() {
+    let bench = bench("heavy-record");
+    // As heavy as CAs with RSA keys of 4096 bits: the name is in a certificate twice.
+    let cas: Vec<Ca> = (0..14)
+        .map(|at| Ca::new(&format!("{at:0>1000}"), None))
+        .collect();
+    let holding = |name: &str, cas: &[Ca]| {
+        let pem: String = cas.iter().map(Ca::pem).collect();
+        source_body(
+            name,
+            "x509",
+            serde_json::json!({ "anchor": { "pem": pem } }),
+        )
+    };
+    let sources = bench.authority.identity_sources();
+    let (revision, records) = (sources.revision().expect("read"), recorded(&bench));
+    let applying = |dry_run: bool| {
+        let mut document = exported(&bench).expect("exported");
+        document.revision = None;
+        document.identity_sources.push(holding("heavy", &cas));
+        bench
+            .authority
+            .apply_identity_sources(
+                &operator(),
+                "platform",
+                ApplyIdentitySources {
+                    dry_run,
+                    ..apply(document, false)
+                },
+            )
+            .expect_err("past its record")
+    };
+    let created = bench
+        .authority
+        .create_identity_source(&operator(), "platform", write(holding("heavy", &cas)))
+        .expect_err("past its record");
+    for refused in [created, applying(true), applying(false)] {
+        assert_eq!(
+            refused.code(),
+            codes::common::INVALID_ARGUMENT,
+            "{refused:?}"
+        );
+        let said = refused.message();
+        for told in ["`heavy`", "30720 bytes", "`anchor`", "between two sources"] {
+            assert!(said.contains(told), "{told}: {said}");
+        }
+    }
+    assert_eq!(sources.revision().expect("read"), revision);
+    assert_eq!(recorded(&bench), records, "no record of a change not made");
+
+    for (name, cas) in [("heavy-1", &cas[..7]), ("heavy-2", &cas[7..])] {
+        bench
+            .authority
+            .create_identity_source(&operator(), "platform", write(holding(name, cas)))
+            .expect("within its record");
+    }
+}
+
+#[test]
+fn a_source_its_record_has_no_room_for_is_refused_and_writes_nothing_on_a_volume() {
+    a_source_its_record_has_no_room_for_is_refused_and_writes_nothing();
+}
+
+#[test]
+fn a_source_its_record_has_no_room_for_is_refused_and_writes_nothing_on_postgresql() {
+    on_postgresql(
+        "a_source_its_record_has_no_room_for_is_refused_and_writes_nothing_on_postgresql",
+        a_source_its_record_has_no_room_for_is_refused_and_writes_nothing,
+    );
+}
+
 /// On `postgresql-s3`, which bounds no change, the same prune is one change.
 #[test]
 fn a_heavy_prune_is_one_change_on_postgresql() {

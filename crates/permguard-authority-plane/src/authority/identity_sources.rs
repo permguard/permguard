@@ -1359,6 +1359,8 @@ impl Authority {
                     ),
                 ));
             }
+            crate::identity_sources::fits_its_record(source)
+                .map_err(|why| invalid_source(Invalid::Argument(why)))?;
             after.insert(source.reference().key(), source.clone());
         }
         self.fits_one_change(written)?;

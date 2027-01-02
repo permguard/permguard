@@ -240,6 +240,8 @@ pub const AUDIT_SHIP_CLOSED: &str = "host.audit.ship_closed";
 pub const AUTHZ_TOKEN: &str = "host.authz.token";
 /// An Identity Source of the Authority Plane, whole, as a change left it.
 pub const AUDIT_IDENTITY_SOURCE_RECORDED: &str = "authority.identity_sources.recorded";
+/// The most one Identity Source takes in its record, before the change and after it each.
+pub const AUDIT_IDENTITY_SOURCE_BYTES: usize = 30 * 1024;
 /// An identity of the Authority Plane, whole before and after a change, its credentials by access
 /// key and hash, never a secret, with the move it records.
 pub const AUDIT_IDENTITY_RECORDED: &str = "authority.identities.recorded";
@@ -361,8 +363,8 @@ pub const REGISTRY: &[ActionSchema] = &[
         facts: &[
             ("tenant", FactType::Text(64)),
             ("name", FactType::Text(64)),
-            ("before", FactType::Text(30 * 1024)),
-            ("after", FactType::Text(30 * 1024)),
+            ("before", FactType::Text(AUDIT_IDENTITY_SOURCE_BYTES)),
+            ("after", FactType::Text(AUDIT_IDENTITY_SOURCE_BYTES)),
             ("security_epoch", FactType::Uint),
             ("security_number", FactType::Uint),
             ("part", FactType::Uint),

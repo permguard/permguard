@@ -92,7 +92,7 @@ A change that makes the document smaller is never refused for it.
 
 Each source has its bounds, and a tenant holds up to 64 of them.
 What they weigh together has none of its own: a CRL that has grown is never refused for the sources beside it.
-Two limits still meet that weight, in one request and in one change.
+Two limits still meet that weight, in one request and in one change, and one meets each source by itself, in its record.
 
 **One request is read up to `limits.body_bytes`**, 1048576 bytes unless the Authority Plane's configuration says otherwise.
 A create, an update or an `apply` past it is refused `body_too_large`, `413` over HTTP and `INVALID_ARGUMENT` over gRPC, and the refusal names the setting.
@@ -102,6 +102,11 @@ A source with its 16 CRLs of 256 KiB each makes a request of some 5.8 MB, so it 
 **An `export` that its own `apply` would not take back is refused** `export_too_large`, and no file is written.
 The refusal says what the document weighs and the value of `limits.body_bytes` that takes it: set it, restart the Authority Plane and export again.
 `permguard authority … --file` reads 64 MiB, 67108864 bytes, and leaves the rest to the Authority Plane.
+
+**One source is recorded whole in the audit trail, up to 30720 bytes, 30 KiB**, its CA certificates with it and each CRL by its digest and its dates.
+A source past it is refused `invalid_argument`, `400`, before anything is written, dry run included: the refusal says how large the record would be and what weighs in it.
+A certificate takes some 2000 bytes of it with an RSA key of 4096 bits, and some 700 with an elliptic-curve key of 256: fourteen anchors of the first kind and five CRLs, each with the certificate of its `issuer`, pass it.
+Divide such a source in two, or give it CAs with elliptic-curve keys.
 
 **One change is written up to 16777216 bytes, 16 MiB, when the Authority Plane keeps its state on a volume.**
 No setting raises it, and PostgreSQL has no such limit.
