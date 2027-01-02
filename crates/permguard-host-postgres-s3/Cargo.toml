@@ -27,11 +27,8 @@ permguard-host-postgres.workspace = true
 permguard-objects.workspace = true
 permguard-postgres.workspace = true
 permguard-s3.workspace = true
-# A stream consumer's runs: its batches and ring statements in the bucket.
-permguard-stream.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
-serde_json.workspace = true
 sha2.workspace = true
 tracing.workspace = true
 zeroize.workspace = true
@@ -42,4 +39,3 @@ permguard-host = { workspace = true, features = ["test-support"] }
 permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-s3 = { workspace = true, features = ["test-support"] }
-permguard-stream = { workspace = true, features = ["test-support"] }

@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use permguard_core::ProductIdentity;
+use permguard_host_postgres_s3::OwnerOf;
 use permguard_server::plane::{PlaneModule, PlaneServer, addresses_for_plane, build_settings};
 
 #[path = "../../permguard-cli/tests/support/credential.rs"]
@@ -46,7 +47,7 @@ fn of_the_server(file: &Path) -> Result<Vec<&'static str>, String> {
         .planes_run(&config)
         .into_iter()
         .filter(|plane| {
-            let mut owners = permguard_cli::backend::PLANES.iter();
+            let mut owners = permguard_cli::backend::OWNERS.iter();
             owners.any(|owner| owner.schema.scope == *plane)
         })
         .collect();
@@ -58,9 +59,14 @@ fn of_the_server(file: &Path) -> Result<Vec<&'static str>, String> {
 fn of_an_offline_command(file: &Path) -> Vec<&'static str> {
     let config = permguard_server::offline::config("0.0.0-test", Some(file))
         .expect("the configuration as an offline command reads it");
-    let owners = permguard_host_postgres_s3::served(&config, permguard_cli::backend::PLANES)
+    let owners = permguard_host_postgres_s3::served(&config, permguard_cli::backend::OWNERS)
         .expect("the owners served");
-    let mut served: Vec<&str> = owners.iter().map(|owner| owner.schema.scope).collect();
+    // The capabilities they need come with them: no start selects one.
+    let mut served: Vec<&str> = owners
+        .iter()
+        .filter(|owner| matches!(owner.of, OwnerOf::Plane { .. }))
+        .map(|owner| owner.schema.scope)
+        .collect();
     served.sort_unstable();
     served
 }

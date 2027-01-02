@@ -680,9 +680,9 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgres
     let schema = permguard_host_postgres::testing::scratch_for(
         &server,
         2,
-        &permguard_cli::backend::PLANES
+        &permguard_cli::backend::OWNERS
             .iter()
-            .map(|plane| plane.schema)
+            .map(|owner| owner.schema)
             .collect::<Vec<_>>(),
     );
     let database =

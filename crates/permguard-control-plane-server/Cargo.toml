@@ -38,8 +38,10 @@ bin = [
     "permguard-server/otel",
     "permguard-server/kms",
     # The `postgresql-s3` backend of the binary's Host (iteration 03, WP-28.1), with the stores of the
-    # two Planes the binary serves.
+    # two Planes the binary serves, and of what the Control Plane needs: its memberships and streams.
     "dep:permguard-host-postgres-s3",
+    "dep:permguard-membership-postgres",
+    "dep:permguard-stream-postgres-s3",
     "dep:permguard-control-plane-postgres-s3",
     "dep:permguard-authority-plane-postgres-s3",
     # The Authority Plane, which the binary registers beside this one (`runtime.planes` selects it).
@@ -72,6 +74,8 @@ permguard-server.workspace = true
 # The reads of its streams, on its Host's Operations API.
 permguard-stream-server.workspace = true
 permguard-host-postgres-s3 = { workspace = true, optional = true }
+permguard-membership-postgres = { workspace = true, optional = true }
+permguard-stream-postgres-s3 = { workspace = true, optional = true }
 permguard-control-plane-postgres-s3 = { workspace = true, optional = true }
 permguard-authority-plane-postgres-s3 = { workspace = true, optional = true }
 permguard-stream.workspace = true

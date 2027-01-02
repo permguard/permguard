@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use permguard_authority_plane::tokens::files::FileTokens;
 use permguard_authority_plane::tokens::{TokenDraft, TokenStore as _};
-use permguard_cli::backend::PLANES;
+use permguard_cli::backend::OWNERS;
 use permguard_control_plane::catalog::Catalog as _;
 use permguard_control_plane::decisions::cursorkey::CursorRoots as _;
 use permguard_control_plane::decisions::cursorkey::files::FileCursorRoots;
@@ -364,7 +364,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
 
     let cases = Cases::with(
         server,
-        &PLANES.iter().map(|plane| plane.schema).collect::<Vec<_>>(),
+        &OWNERS.iter().map(|owner| owner.schema).collect::<Vec<_>>(),
     );
     let connected = Connected {
         database: cases.next(),
@@ -376,8 +376,9 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
             volume: &volume,
             connected: &connected,
             sealer: &permguard_host_postgres::testing::sealer(),
+            actions: &permguard_host::membership::registry(),
         },
-        PLANES,
+        OWNERS,
     )
     .expect("imported");
     assert_eq!(imported.deployment, volume.id());
@@ -412,7 +413,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
     }
 
     // A process on the backend reads what the volume held, under the volume's id.
-    let shared = permguard_host_postgres_s3::shared(&connected, PLANES).expect("composed");
+    let shared = permguard_host_postgres_s3::shared(&connected, OWNERS).expect("composed");
     assert_eq!(shared.home, volume.id());
     assert_eq!(
         shared.identity.init().expect("read"),
@@ -563,7 +564,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
         ),
         "the token is kept under its space and the tenant its sub names"
     );
-    let mut read_runs = export(&permguard_host_postgres_s3::streams::PostgresRuns::new(
+    let mut read_runs = export(&permguard_stream_postgres_s3::PostgresRuns::new(
         connected.database.clone(),
         connected.bucket.clone(),
         control_space,
@@ -654,7 +655,7 @@ fn an_import_that_did_not_complete_is_never_served_on_postgresql_and_s3() {
 
     let cases = Cases::with(
         server,
-        &PLANES.iter().map(|plane| plane.schema).collect::<Vec<_>>(),
+        &OWNERS.iter().map(|owner| owner.schema).collect::<Vec<_>>(),
     );
     let connected = Connected {
         database: cases.next(),
@@ -666,19 +667,20 @@ fn an_import_that_did_not_complete_is_never_served_on_postgresql_and_s3() {
         volume: &volume,
         connected: &connected,
         sealer: &sealer,
+        actions: &permguard_host::membership::registry(),
     };
-    let refused = import::volume(&import, PLANES).expect_err("a key in the clear");
+    let refused = import::volume(&import, OWNERS).expect_err("a key in the clear");
     assert!(
         format!("{refused:#}").contains("a key in the clear"),
         "{refused:#}"
     );
     let unserved =
-        permguard_host_postgres_s3::shared(&connected, PLANES).expect_err("an import under way");
+        permguard_host_postgres_s3::shared(&connected, OWNERS).expect_err("an import under way");
     assert!(
         format!("{unserved:#}").contains("did not complete"),
         "{unserved:#}"
     );
-    let again = import::volume(&import, PLANES).expect_err("a deployment kept");
+    let again = import::volume(&import, OWNERS).expect_err("a deployment kept");
     assert!(
         format!("{again:#}").contains("keeps a deployment already"),
         "{again:#}"
@@ -851,7 +853,11 @@ fn a_volume_is_imported_into_the_tables_a_migration_made_on_postgresql_and_s3() 
                 .collect())
         })
         .expect("read");
-    assert_eq!(held, ["control", "host"], "the tables of what is served");
+    assert_eq!(
+        held,
+        ["control", "host", "memberships", "streams"],
+        "the tables of what is served"
+    );
     let spaces = permguard_host_postgres::host_state::SharedSpaces::read(&schema.database)
         .expect("the registry");
     assert_eq!(spaces.iter().count(), 2, "the registry is the volume's");

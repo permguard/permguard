@@ -9,7 +9,7 @@
 //! | ----------- | ------------------------------------------------------------------------------------ |
 //! | at rest     | no mutation left open, no trail its index names lost: a start on files settles them  |
 //! | into nothing | the deployment written as importing, the volume's id, refused over one already kept |
-//! | stores      | each store read without writing and written in a transaction of its own: the Host's, then each Plane's by its own adapter ([`Owner::import`]) |
+//! | stores      | each store read without writing and written in a transaction of its own: the Host's, then each owner's by its own adapter ([`Owner::import`]) |
 //! | completed   | the deployment cleared last: a start refuses a database an import did not complete   |
 //!
 //! What is not carried is what the backend's own rules leave behind (decision X117): what a deleted
@@ -22,6 +22,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 
 use permguard_core::Config;
+use permguard_host::audit::ActionSchema;
 use permguard_host::secrets::sealed::Sealer;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_core::storage::Dir;
@@ -29,7 +30,6 @@ use permguard_host_core::storage::volume::Volume;
 use permguard_postgres as pg;
 
 use crate::stores::{CLOCK_MARK, trails as kept_trails};
-use crate::streams::PostgresRuns;
 use crate::{Connected, Owner, OwnerOf, claim_prefix};
 
 /// What one import carried: each store's name and how many records of it.
@@ -92,19 +92,22 @@ pub struct Import<'a> {
     pub connected: &'a Connected,
     /// Seals the secrets the backend keeps sealed, under the custody's key-encryption key.
     pub sealer: &'a Arc<Sealer>,
+    /// Every action the volume's mutations may have recorded, the Host's and its parts': an offline
+    /// command is given those of every part its build links.
+    pub actions: &'a Arc<[ActionSchema]>,
 }
 
-/// Carries what `import` names, every store of the Host and those each of `planes`, the ones the
+/// Carries what `import` names, every store of the Host and those each of `owners`, the ones the
 /// configuration serves, carries, as the volume kept it. A space of no kind of theirs is left and
 /// said: whether the volume may hold one is asked before.
-pub fn volume(import: &Import<'_>, planes: &[Owner]) -> Result<Imported> {
+pub fn volume(import: &Import<'_>, owners: &[Owner]) -> Result<Imported> {
     let Import {
         volume,
         connected,
-        sealer,
+        actions,
         ..
     } = *import;
-    at_rest(volume)?;
+    at_rest(volume, actions)?;
     let database = &connected.database;
     let id = volume.id();
     if !permguard_host_postgres::deployment::begin_import(database, &id)
@@ -122,15 +125,15 @@ pub fn volume(import: &Import<'_>, planes: &[Owner]) -> Result<Imported> {
         stores: Vec::new(),
         left: Vec::new(),
     };
-    host(volume, connected, sealer, &mut imported)?;
-    host_state(volume, database, &mut imported)?;
-    for plane in planes {
-        if let Some(carry) = plane.import {
-            carry(import, &mut imported)?;
+    host(volume, connected, &mut imported)?;
+    host_state(volume, database, actions, &mut imported)?;
+    for owner in owners {
+        if let Some(carry) = owner.import {
+            carry(import, &mut imported)
+                .with_context(|| format!("importing what `{}` keeps", owner.schema.scope))?;
         }
     }
-    left(volume, planes, &mut imported)?;
-    streams(volume, connected, &mut imported)?;
+    left(volume, owners, &mut imported)?;
     if !permguard_host_postgres::deployment::complete_import(database, &id)
         .context("completing the deployment")?
     {
@@ -193,7 +196,12 @@ fn left(volume: &Volume, planes: &[Owner], imported: &mut Imported) -> Result<()
 /// The Host's state a volume keeps under `host/`: the space registry, each space's last
 /// `security_seq`, the platform record and what the Audit Plane acknowledged, into the Host's
 /// shared state, then the registrations on both sides.
-fn host_state(volume: &Volume, database: &pg::Database, imported: &mut Imported) -> Result<()> {
+fn host_state(
+    volume: &Volume,
+    database: &pg::Database,
+    actions: &Arc<[ActionSchema]>,
+    imported: &mut Imported,
+) -> Result<()> {
     use permguard_host::audit::ship::ShippedStore as _;
     use permguard_host::platform::PlatformStore as _;
     use permguard_host::spaces::SpaceStore as _;
@@ -209,7 +217,7 @@ fn host_state(volume: &Volume, database: &pg::Database, imported: &mut Imported)
         .context("reading the platform record")?;
     let engine = permguard_host::operations::mutation::Mutations::open_offline(
         volume,
-        permguard_host::membership::registry(),
+        Arc::clone(actions),
         permguard_core::build::VERSION,
     )
     .map_err(anyhow::Error::msg)
@@ -300,10 +308,10 @@ fn registrations(
 
 /// Refuses a volume a start on files has something left to settle on: an operation the mutation
 /// engine began and did not end, or a trail its index names and the volume lacks.
-fn at_rest(volume: &Volume) -> Result<()> {
+fn at_rest(volume: &Volume, actions: &Arc<[ActionSchema]>) -> Result<()> {
     let mutations = permguard_host::operations::mutation::Mutations::open_offline(
         volume,
-        permguard_host::membership::registry(),
+        Arc::clone(actions),
         permguard_core::build::VERSION,
     )
     .map_err(said)
@@ -319,14 +327,9 @@ fn at_rest(volume: &Volume) -> Result<()> {
     Ok(())
 }
 
-/// The Host's stores: its identity and keys, its memberships and peers, its secrets and trust,
-/// its holds and plans, its clock and its trails.
-fn host(
-    volume: &Volume,
-    connected: &Connected,
-    sealer: &Arc<Sealer>,
-    imported: &mut Imported,
-) -> Result<()> {
+/// The Host's stores: its identity and keys, its witnesses and trust, its holds and plans, its
+/// clock and its trails.
+fn host(volume: &Volume, connected: &Connected, imported: &mut Imported) -> Result<()> {
     use permguard_host::keys::slots::copy_into as copy_slots;
     use permguard_host_core::rings::HOST_IDENTITY;
 
@@ -353,41 +356,6 @@ fn host(
     imported.carried("key rings", rings);
     imported.carried("key ring slots", ring_slots);
 
-    // Each space's side of its memberships, under its plane id there as under
-    // `spaces/<plane_id>/members/` here: a space that never kept one is laid out by nothing.
-    let members = {
-        use permguard_host::spaces::SpaceStore as _;
-        let mut carried = 0;
-        let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
-            .load()
-            .map_err(anyhow::Error::msg)
-            .context("reading the space registry")?
-            .unwrap_or_default();
-        for space in spaces.iter().filter(|space| {
-            permguard_host::membership::keeps_a_side(space.kind())
-                && permguard_host::membership::files::FileMembers::held(volume, space.plane_id())
-        }) {
-            carried +=
-                permguard_host::membership::files::FileMembers::open(volume, space.plane_id())
-                    .map_err(said)
-                    .with_context(|| {
-                        format!("opening the memberships of the space {}", space.plane_id())
-                    })?
-                    .copy_into(&permguard_host_postgres::members::PostgresMembers::new(
-                        database.clone(),
-                        space.plane_id(),
-                    ))
-                    .map_err(said)
-                    .with_context(|| {
-                        format!(
-                            "importing the memberships of the space {}",
-                            space.plane_id()
-                        )
-                    })?;
-        }
-        carried
-    };
-    imported.carried("memberships", members);
     let witnesses = permguard_host_postgres::witnesses::PostgresWitnesses::new(database.clone())
         .import(
             &permguard_host::secrets::files::FileWitnesses::open(volume)
@@ -398,48 +366,6 @@ fn host(
         .map_err(said)
         .context("importing the secrets' witnesses")?;
     imported.carried("secret witnesses", witnesses);
-    // Each space's secrets, by tenant, under its plane id there as under
-    // `spaces/<plane_id>/secrets/tenants/<tenant>/` here: the zone roots a Control Plane's space
-    // minted and the zone keys a member space was delivered, each sealed again for this Host.
-    let (roots, delivered) = {
-        use permguard_host::secrets::SpaceSecrets as _;
-        use permguard_host::spaces::SpaceStore as _;
-        let (mut roots, mut delivered) = (0, 0);
-        let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
-            .load()
-            .map_err(anyhow::Error::msg)
-            .context("reading the space registry")?
-            .unwrap_or_default();
-        for space in spaces.iter().filter(|space| {
-            permguard_host::secrets::files::FileSpaceSecrets::held(volume, space.plane_id())
-        }) {
-            let source =
-                permguard_host::secrets::files::FileSpaceSecrets::open(volume, space.plane_id())
-                    .map_err(said)?;
-            let target = permguard_host_postgres::space_secrets::PostgresSpaceSecrets::new(
-                database.clone(),
-                Arc::clone(sealer),
-                space.plane_id(),
-            );
-            for (tenant, version, root) in source.export_roots().map_err(said)? {
-                target
-                    .keep_root(tenant, version, &root)
-                    .map_err(said)
-                    .context("importing a zone root")?;
-                roots += 1;
-            }
-            for (tuple, key) in source.export_delivered().map_err(said)? {
-                target
-                    .keep(&tuple, &key)
-                    .map_err(said)
-                    .context("importing a delivered zone key")?;
-                delivered += 1;
-            }
-        }
-        (roots, delivered)
-    };
-    imported.carried("zone roots", roots);
-    imported.carried("delivered zone keys", delivered);
     let versions =
         permguard_host::identity::witness::files::FileVersionWitnesses::new(volume.root())
             .export()
@@ -618,89 +544,8 @@ fn trails(volume: &Volume, connected: &Connected) -> Result<usize> {
     Ok(carried)
 }
 
-/// Every stream consumer's runs, below `spaces/<plane_id>/streams/<type>/<version>/consumer` of
-/// each space the Host's registry holds, and below `spaces/<nil>/streams/<plane>/` for a Plane that
-/// runs in none, each under its space's plane id and the name the backend keeps its consumer's runs
-/// under. A producer is the Data Plane's, and stays on files (decision X103).
-fn streams(volume: &Volume, connected: &Connected, imported: &mut Imported) -> Result<()> {
-    use permguard_host::spaces::SpaceStore as _;
-    use permguard_stream::engine::{Place, STREAMS};
-
-    let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
-        .load()
-        .map_err(anyhow::Error::msg)
-        .context("reading the space registry")?
-        .unwrap_or_default();
-    let mut consumers = 0;
-    for space in spaces.iter() {
-        let directory = volume.root().join(space.directory());
-        if !directory.is_dir() {
-            continue;
-        }
-        if let Some(streams) = existing(&Dir::open(&directory)?, STREAMS)? {
-            consumers += consumers_of(volume, connected, &streams, Place::Space(space.plane_id()))?;
-        }
-    }
-    let of_no_space = volume
-        .root()
-        .join(permguard_host::spaces::DIRECTORY)
-        .join(PlaneId::HOST.to_string());
-    if of_no_space.is_dir()
-        && let Some(streams) = existing(&Dir::open(&of_no_space)?, STREAMS)?
-    {
-        for plane in streams.subdirs()? {
-            let kept = streams.subdir(&plane, false)?;
-            consumers += consumers_of(volume, connected, &kept, Place::Host(&plane))?;
-        }
-    }
-    imported.carried("stream consumers", consumers);
-    Ok(())
-}
-
-/// Imports the runs of every consumer below `streams`, `<type>/<version>/consumer`, whose streams
-/// live in `place`; answers how many there were.
-fn consumers_of(
-    volume: &Volume,
-    connected: &Connected,
-    streams: &Dir,
-    place: permguard_stream::engine::Place<'_>,
-) -> Result<usize> {
-    use permguard_stream::engine::consumer::export;
-    use permguard_stream::engine::consumer::store::FileRuns;
-
-    let mut consumers = 0;
-    for stream_type in streams.subdirs()? {
-        let type_dir = streams.subdir(&stream_type, false)?;
-        for version in type_dir.subdirs()? {
-            let Some(consumer) = existing(&type_dir.subdir(&version, false)?, CONSUMER)? else {
-                continue;
-            };
-            let files = FileRuns::new(
-                consumer,
-                volume.generation(),
-                permguard_host_core::storage::journal::DEFAULT_SEGMENT_BYTES,
-            );
-            let name = place.name_of(&stream_type, &version);
-            PostgresRuns::new(
-                connected.database.clone(),
-                connected.bucket.clone(),
-                place.plane_id(),
-                &name,
-            )
-            .import(&export(&files).map_err(said)?)
-            .map_err(said)
-            .with_context(|| format!("importing the runs of the consumer `{name}` of {place}"))?;
-            consumers += 1;
-        }
-    }
-    Ok(consumers)
-}
-
-/// The role directory of a stream's consumer, below its version.
-const CONSUMER: &str = "consumer";
-
 /// The subdirectory `name` of `dir`, when there is one: nothing is created on the volume.
-fn existing(dir: &Dir, name: &str) -> Result<Option<Dir>> {
+pub fn existing(dir: &Dir, name: &str) -> Result<Option<Dir>> {
     if !dir.child_path(name).is_dir() {
         return Ok(None);
     }
@@ -733,7 +578,7 @@ mod tests {
                 name: "",
                 migrations: &[],
             },
-            stores: |_, _| Vec::new(),
+            stores: |_, _| Ok(crate::Stores::default()),
             import,
             unpaused: Unpaused::NONE,
         }

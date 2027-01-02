@@ -30,12 +30,39 @@ pub struct Owner {
     /// Its tables, in the deployment's schema beside the Host's.
     pub schema: Schema,
     /// Its stores over the connection, reading the outage the Host's running check holds.
-    pub stores: fn(&Connected, &Outage) -> Vec<Handle>,
+    pub stores: fn(&Connected, &Outage) -> Result<Stores>,
     /// Carries its state from a volume; `None` for an owner an import carries nothing of, which it
     /// says for a volume that keeps a space of its Plane.
     pub import: Option<fn(&Import<'_>, &mut Imported) -> Result<()>>,
     /// Its tables a backup's barrier does not pause.
     pub unpaused: Unpaused,
+}
+
+/// The stores of an owner, by who finds them ([`permguard_host::backend::Shared`]).
+#[derive(Default)]
+pub struct Stores {
+    /// What the Planes make their own stores of: every one of them reaches it.
+    pub planes: Vec<Handle>,
+    /// What the Host, its parts and its offline commands use, and no Plane is given.
+    pub host: Vec<Handle>,
+}
+
+impl Stores {
+    /// Those of an owner that gives the Host nothing of its own.
+    pub fn of_the_planes(planes: Vec<Handle>) -> Self {
+        Self {
+            planes,
+            host: Vec::new(),
+        }
+    }
+
+    /// Those of an owner no Plane is given anything of.
+    pub fn of_the_host(host: Vec<Handle>) -> Self {
+        Self {
+            planes: Vec::new(),
+            host,
+        }
+    }
 }
 
 /// Whose an owner's tables are, which says when a configuration serves them ([`served`]).
@@ -48,7 +75,8 @@ pub enum OwnerOf {
         /// Whether the Plane, though selected, has nothing to serve under a configuration: what its
         /// module answers at the start, so the two never disagree.
         dormant: fn(&Config) -> bool,
-        /// The scopes of the capabilities it is served with.
+        /// The scopes of the capabilities it is served with, each an owner its binary links.
+        /// Without one its start is refused when it asks for what that capability keeps.
         needs: &'static [&'static str],
     },
     /// A capability's, which the Planes that need it share.
@@ -157,7 +185,7 @@ mod tests {
                 name: "",
                 migrations: &[],
             },
-            stores: |_, _| Vec::new(),
+            stores: |_, _| Ok(Stores::default()),
             import: None,
             unpaused: Unpaused::NONE,
         }
@@ -178,7 +206,7 @@ mod tests {
     /// address.
     fn linked() -> Vec<Owner> {
         vec![
-            owner("memberships", OwnerOf::Capability),
+            owner("sessions", OwnerOf::Capability),
             owner("streams", OwnerOf::Capability),
             owner(
                 "authority",
@@ -188,7 +216,7 @@ mod tests {
                     needs: &[],
                 },
             ),
-            plane("control", &["memberships", "streams"]),
+            plane("control", &["sessions", "streams"]),
             plane("audit", &["streams"]),
         ]
     }
@@ -223,12 +251,12 @@ mod tests {
         assert_eq!(scopes(&[planes("audit")]), ["streams", "audit"]);
         assert_eq!(
             scopes(&[planes("audit, control")]),
-            ["memberships", "streams", "control", "audit"]
+            ["sessions", "streams", "control", "audit"]
         );
         assert_eq!(scopes(&[planes("data")]), [] as [&str; 0]);
         assert_eq!(
             scopes(&[]),
-            ["memberships", "streams", "control", "audit"],
+            ["sessions", "streams", "control", "audit"],
             "every Plane of the binary that is not dormant"
         );
     }
@@ -249,8 +277,8 @@ mod tests {
     #[test]
     fn a_capability_a_plane_needs_is_linked_or_the_start_is_refused() {
         let linked = [
-            owner("memberships", OwnerOf::Capability),
-            plane("control", &["memberships", "streams"]),
+            owner("sessions", OwnerOf::Capability),
+            plane("control", &["sessions", "streams"]),
             plane("inventory", &[]),
         ];
         let refused = served(&config(&[(SETTING_RUNTIME_PLANES, "control")]), &linked)

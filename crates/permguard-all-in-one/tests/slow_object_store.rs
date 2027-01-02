@@ -333,9 +333,9 @@ fn p1_a_slow_bucket_holds_the_store_pool_and_sheds_past_it_on_postgresql_and_s3(
     let schema = permguard_host_postgres::testing::scratch_for(
         &server,
         2,
-        &permguard_cli::backend::PLANES
+        &permguard_cli::backend::OWNERS
             .iter()
-            .map(|plane| plane.schema)
+            .map(|owner| owner.schema)
             .collect::<Vec<_>>(),
     );
     let database =

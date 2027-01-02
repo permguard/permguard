@@ -115,30 +115,31 @@ impl Cases {
     }
 }
 
-/// The audit engine of a test over the trails of `database`: the Host's registry with the
-/// memberships' actions, and those the tests of this backend record that the product does not.
+/// The audit engine of a test over the trails of `database`: the Host's registry, and the actions
+/// the tests of this backend record that the product does not.
 pub fn audit(database: &Database) -> std::sync::Arc<permguard_host::audit::Engine> {
-    use permguard_host::audit::{ActionSchema, Class, Engine, HOST, Stamp};
+    audit_recording(database, &[])
+}
 
-    static ACTIONS: std::sync::OnceLock<&'static [ActionSchema]> = std::sync::OnceLock::new();
-    let registry = ACTIONS.get_or_init(|| {
-        let mut actions = permguard_host::membership::registry().to_vec();
-        for action in ["suite.operated", "host.grant.created"] {
-            actions.push(ActionSchema {
-                action,
-                class: Class::Security,
-                root: HOST,
-                facts: &[],
-                max_bytes: 8 * 1024,
-                phases: true,
-            });
-        }
-        Box::leak(actions.into_boxed_slice())
+/// [`audit`], which records `actions` too: those of a part of the Host the test drives.
+pub fn audit_recording(
+    database: &Database,
+    actions: &[permguard_host::audit::ActionSchema],
+) -> std::sync::Arc<permguard_host::audit::Engine> {
+    use permguard_host::audit::{ActionSchema, Class, Engine, HOST, Stamp, registry_with};
+
+    let of_the_tests = ["suite.operated", "host.grant.created"].map(|action| ActionSchema {
+        action,
+        class: Class::Security,
+        root: HOST,
+        facts: &[],
+        max_bytes: 8 * 1024,
+        phases: true,
     });
     let engine = Engine::over(
         std::sync::Arc::new(crate::audit::PostgresTrails::new(database.clone())),
         Vec::new(),
-        *registry,
+        registry_with(of_the_tests.into_iter().chain(actions.iter().copied())),
         Stamp {
             host_id: HostId::from_bytes([1; 16]),
             boot_id: [2; 16],
@@ -157,7 +158,15 @@ pub fn audit(database: &Database) -> std::sync::Arc<permguard_host::audit::Engin
 /// The mutation engine of a test on `database`, its audit records written to the trails of
 /// that database.
 pub fn engine(database: Database) -> crate::mutations::PostgresMutations {
-    let audit = audit(&database);
+    engine_recording(database, &[])
+}
+
+/// [`engine`], over an audit engine which records `actions` too ([`audit_recording`]).
+pub fn engine_recording(
+    database: Database,
+    actions: &[permguard_host::audit::ActionSchema],
+) -> crate::mutations::PostgresMutations {
+    let audit = audit_recording(&database, actions);
     crate::mutations::PostgresMutations::new(database, audit)
 }
 

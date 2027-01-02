@@ -231,7 +231,7 @@ fn backend_of(path: &std::path::Path) -> permguard_host::backend::Shared {
     let config = config_of(path);
     let secrets =
         permguard_offline::factories::secret_store_for(&config).expect("the secret store");
-    permguard_host_postgres_s3::open_with(permguard_cli::backend::PLANES)(
+    permguard_host_postgres_s3::open_with(permguard_cli::backend::OWNERS)(
         &config,
         secrets.as_deref(),
     )

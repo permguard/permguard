@@ -38,5 +38,7 @@ permguard-conformance.workspace = true
 permguard-control-plane = { workspace = true, features = ["test-support"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 permguard-host-postgres = { workspace = true, features = ["test-support"] }
+# The secrets of the spaces, where a deleted tenant's go.
+permguard-membership-postgres.workspace = true
 permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-s3 = { workspace = true, features = ["test-support"] }

@@ -21,8 +21,8 @@ use permguard_host::operations::mutation::MutationError;
 use permguard_host_core::ids::PlaneId;
 use permguard_host_postgres::holds::PostgresHolds;
 use permguard_host_postgres::testing::{engine, scratch_for, server};
-use permguard_host_postgres_s3::streams::PostgresRuns;
 use permguard_stream::engine::consumer::store::Runs as _;
+use permguard_stream_postgres_s3::PostgresRuns;
 
 const NOW: u64 = 1_800_000_000;
 const ZONE: &str = "01a00000-0000-7000-8000-00000000000a";
@@ -68,9 +68,9 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
     let scratch = scratch_for(
         &server,
         8,
-        &permguard_cli::backend::PLANES
+        &permguard_cli::backend::OWNERS
             .iter()
-            .map(|plane| plane.schema)
+            .map(|owner| owner.schema)
             .collect::<Vec<_>>(),
     );
     let database = (*scratch.database).clone();
@@ -288,9 +288,9 @@ fn arch_010_no_table_or_column_is_a_profile_on_postgresql() {
     let scratch = scratch_for(
         &server,
         8,
-        &permguard_cli::backend::PLANES
+        &permguard_cli::backend::OWNERS
             .iter()
-            .map(|plane| plane.schema)
+            .map(|owner| owner.schema)
             .collect::<Vec<_>>(),
     );
     let named: Vec<String> = scratch

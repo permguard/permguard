@@ -2510,6 +2510,7 @@ dependencies = [
  "permguard-inventory-plane-server",
  "permguard-languages",
  "permguard-membership",
+ "permguard-membership-postgres",
  "permguard-membership-server",
  "permguard-mirror",
  "permguard-notp",
@@ -2522,6 +2523,7 @@ dependencies = [
  "permguard-server",
  "permguard-std",
  "permguard-stream",
+ "permguard-stream-postgres-s3",
  "permguard-stream-server",
  "permguard-sync",
  "permguard-transport",
@@ -2564,6 +2566,7 @@ dependencies = [
 name = "permguard-audit-plane-postgres-s3"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "permguard-audit-plane",
  "permguard-core",
  "permguard-host",
@@ -2731,6 +2734,7 @@ dependencies = [
  "permguard-inventory-plane-postgres-s3",
  "permguard-languages",
  "permguard-membership",
+ "permguard-membership-postgres",
  "permguard-membership-server",
  "permguard-notp",
  "permguard-objects",
@@ -2743,6 +2747,7 @@ dependencies = [
  "permguard-server",
  "permguard-std",
  "permguard-stream",
+ "permguard-stream-postgres-s3",
  "permguard-stream-server",
  "permguard-transport",
  "rcgen",
@@ -2887,6 +2892,7 @@ dependencies = [
  "permguard-host-core",
  "permguard-host-postgres",
  "permguard-host-postgres-s3",
+ "permguard-membership-postgres",
  "permguard-notp",
  "permguard-objects",
  "permguard-postgres",
@@ -2918,6 +2924,7 @@ dependencies = [
  "permguard-host-core",
  "permguard-host-postgres-s3",
  "permguard-languages",
+ "permguard-membership-postgres",
  "permguard-membership-server",
  "permguard-notp",
  "permguard-objects",
@@ -2925,6 +2932,7 @@ dependencies = [
  "permguard-server",
  "permguard-std",
  "permguard-stream",
+ "permguard-stream-postgres-s3",
  "permguard-stream-server",
  "permguard-tls",
  "permguard-transport",
@@ -3226,10 +3234,8 @@ dependencies = [
  "permguard-objects",
  "permguard-postgres",
  "permguard-s3",
- "permguard-stream",
  "rustls",
  "rustls-native-certs",
- "serde_json",
  "sha2",
  "tracing",
  "zeroize",
@@ -3264,6 +3270,7 @@ dependencies = [
 name = "permguard-inventory-plane-postgres-s3"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "permguard-core",
  "permguard-host",
  "permguard-host-postgres-s3",
@@ -3389,6 +3396,25 @@ dependencies = [
  "tonic",
  "tower",
  "tracing",
+]
+
+[[package]]
+name = "permguard-membership-postgres"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "permguard-core",
+ "permguard-database",
+ "permguard-host",
+ "permguard-host-core",
+ "permguard-host-postgres",
+ "permguard-host-postgres-s3",
+ "permguard-objects",
+ "permguard-postgres",
+ "permguard-s3",
+ "serde_json",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -3756,6 +3782,24 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tracing",
+]
+
+[[package]]
+name = "permguard-stream-postgres-s3"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "permguard-core",
+ "permguard-database",
+ "permguard-host",
+ "permguard-host-core",
+ "permguard-host-postgres",
+ "permguard-host-postgres-s3",
+ "permguard-postgres",
+ "permguard-s3",
+ "permguard-stream",
+ "serde_json",
  "tracing",
 ]
 

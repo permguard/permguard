@@ -7,8 +7,8 @@
 //!
 //! The runtime links neither: a build hands it what opens the backend, as it hands it the KMS
 //! custody, and the runtime composes the Host from the [`Shared`] it answers. This package names no
-//! Plane: a Plane's own adapter package says what the Plane adds, an [`Owner`], and a binary links
-//! the adapters of the Planes it serves and no other.
+//! Plane and no capability the Planes share: the adapter package of each says what it adds, an
+//! [`Owner`], and a binary links those of the Planes it serves, with what they need, and no other.
 //!
 //! | A process                             | Registers                                      |
 //! | ------------------------------------- | ---------------------------------------------- |
@@ -26,19 +26,15 @@
 //! | [`backup`]  | the backups: the barrier, the manifest of the rows and the objects, its verification |
 //! | [`import`]  | a stopped volume carried into an empty backend, the Host's stores and each Plane's  |
 //! | [`restore`] | the offline restore: the fence, the marker, what a clone and a removed space leave  |
-//! | [`streams`] | a stream consumer's runs: its batches and ring statements in the bucket             |
 
-mod arrivals;
 pub mod backup;
 mod connection;
 mod days;
-mod hints;
 pub mod import;
 mod owner;
 mod prefix;
 pub mod restore;
 mod stores;
-pub mod streams;
 
 use anyhow::Result;
 
@@ -47,7 +43,7 @@ use permguard_core::secrets::SecretStore;
 use permguard_host::backend::Shared;
 
 pub use connection::{Connected, connect, database, mode};
-pub use owner::{Handle, Owner, OwnerOf, Unpaused, never_dormant, schemas, served};
+pub use owner::{Handle, Owner, OwnerOf, Stores, Unpaused, never_dormant, schemas, served};
 /// The checks of the tables' versions, which refuse a database an earlier release set up.
 pub use permguard_host_postgres::database as tables;
 /// The registry of spaces the backend keeps, read as it is.
@@ -73,8 +69,9 @@ pub fn open_with(
     }
 }
 
-/// 16 bytes of the system's random source, as text: a name no other process draws.
-fn drawn() -> Result<String> {
+/// 16 bytes of the system's random source, as text: a name no other process draws, for what an owner's
+/// stores must tell apart from another instance's.
+pub fn drawn() -> Result<String> {
     use permguard_objects::crypto::random::{SystemEntropy, bytes};
 
     let drawn: zeroize::Zeroizing<[u8; 16]> =

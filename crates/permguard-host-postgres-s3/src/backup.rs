@@ -64,10 +64,9 @@ pub const CRASH_POINTS: [&str; 3] = ["backup.barrier_raised", "backup.prepared",
 /// The Host's tables the barrier does not pause, beside those each owner names of its own
 /// ([`Owner::unpaused`]).
 ///
-/// Started: the mutation engine's own log, the prepare's and a cut-off's operations among them; the
-/// audit trails; the stream consumers' runs. Refreshed: the clock's high-water mark, an audit
-/// trail's head and its days and checkpoints archived, what the Audit Plane acknowledged of the
-/// trails, a stream run's next index (BUG-0206).
+/// Started: the mutation engine's own log, the prepare's and a cut-off's operations among them, and
+/// the audit trails. Refreshed: the clock's high-water mark, an audit trail's head and its days and
+/// checkpoints archived, and what the Audit Plane acknowledged of the trails (BUG-0206).
 const UNPAUSED: Unpaused = Unpaused {
     started: &[
         "permguard_mutations",
@@ -76,9 +75,6 @@ const UNPAUSED: Unpaused = Unpaused {
         "permguard_audit_records",
         "permguard_audit_checkpoints",
         "permguard_audit_doomed",
-        "permguard_stream_runs",
-        "permguard_stream_frames",
-        "permguard_stream_shelves",
     ],
     refreshed: &[
         "permguard_clock_marks",
@@ -86,7 +82,6 @@ const UNPAUSED: Unpaused = Unpaused {
         "permguard_audit_days",
         "permguard_audit_checkpoints",
         "permguard_shipped",
-        "permguard_stream_runs",
     ],
 };
 

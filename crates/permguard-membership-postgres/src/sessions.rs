@@ -243,7 +243,9 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use crate::testing::{Cases, server};
+    use permguard_host_postgres::testing::{Cases, config, scratch_for, server};
+
+    use crate::SCHEMA;
 
     /// The coordinating space the sessions of a test are of.
     const SPACE: PlaneId = PlaneId::from_bytes([0x51; 16]);
@@ -270,7 +272,7 @@ mod tests {
         let Some(server) = server("the_open_sessions_are_every_instances_on_postgresql") else {
             return;
         };
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[SCHEMA]);
         let database = cases.next();
         let (one, other) = (
             PostgresSessions::new(database.clone(), SPACE),
@@ -321,7 +323,7 @@ mod tests {
         else {
             return;
         };
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[SCHEMA]);
         let database = cases.next();
         let billing = PostgresSessions::new(database.clone(), SPACE);
         let payments = PostgresSessions::new(database.clone(), PlaneId::from_bytes([0x52; 16]));
@@ -351,14 +353,10 @@ mod tests {
         else {
             return;
         };
-        let scratch = crate::testing::scratch(&server);
+        let scratch = scratch_for(&server, 8, &[SCHEMA]);
         let instance = || {
-            Database::connect(crate::testing::config(
-                &server,
-                Some(scratch.schema.clone()),
-                2,
-            ))
-            .expect("an instance connects")
+            Database::connect(config(&server, Some(scratch.schema.clone()), 2))
+                .expect("an instance connects")
         };
         let on = |coordinator: u8, member: u8| Live {
             coordinator_boot_id: [coordinator; 16],

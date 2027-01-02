@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-host-postgres"
-description = "The Host's stores kept on PostgreSQL, and the Host's tables: its leases, its mutations and audit trails, its identity, rings and secrets, its backups and its shared state."
+description = "The Host's stores kept on PostgreSQL, and the Host's tables: its leases, its mutations and audit trails, its identity and rings, its backups and its shared state."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

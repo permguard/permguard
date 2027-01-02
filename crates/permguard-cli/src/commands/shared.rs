@@ -15,7 +15,7 @@ use permguard_core::identifier::{HostId, Uuid};
 use permguard_host_postgres_s3::Owner;
 
 #[cfg(feature = "shared-backend")]
-use crate::backend::PLANES;
+use crate::backend::OWNERS;
 use crate::failure::Failure;
 
 /// The shared backend `config` names, opened, its schema the build's, for an offline command that
@@ -86,7 +86,7 @@ fn served(config: &permguard_core::Config) -> Result<Vec<Owner>, Failure> {
             config.storage_backend().as_str()
         )));
     }
-    permguard_host_postgres_s3::served(config, PLANES)
+    permguard_host_postgres_s3::served(config, OWNERS)
         .map_err(|error| Failure::usage(format!("{error:#}")))
 }
 
@@ -335,6 +335,7 @@ fn imported(
         volume: &held,
         connected: &connected,
         sealer: &std::sync::Arc::new(sealer),
+        actions: &permguard_host::membership::registry(),
     };
     let imported = permguard_host_postgres_s3::import::volume(&import, &served)
         .map_err(|error| Failure::unavailable(format!("importing the volume: {error:#}")))?;
@@ -511,7 +512,7 @@ fn database_on(
 
     let served = served(config)?;
     let owners = permguard_host_postgres_s3::schemas(&served);
-    let not_served: Vec<&'static str> = PLANES
+    let not_served: Vec<&'static str> = OWNERS
         .iter()
         .map(|owner| owner.schema.scope)
         .filter(|scope| !served.iter().any(|owner| owner.schema.scope == *scope))
@@ -671,7 +672,7 @@ pub(crate) fn backup_verified(
     // Plane's, and each says which of its tables a backup does not pause.
     Ok(permguard_host_postgres_s3::backup::verify(
         &connected,
-        PLANES,
+        OWNERS,
         manifest,
         bundle_manifest,
         bundle_items,

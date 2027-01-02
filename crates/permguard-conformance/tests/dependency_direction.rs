@@ -192,6 +192,9 @@ const LAYERS: &[(&str, &[&str])] = &[
     // Plane adds its own stores from its own adapter.
     ("permguard-host-postgres-s3", SERVER_SIDE),
     ("permguard-host-postgres-s3", ABOVE_THE_HOST),
+    // Nor does it bring what some Planes need of it and others do not, to no Host that needs none.
+    ("permguard-host-postgres-s3", CAPABILITIES),
+    ("permguard-host-postgres", CAPABILITIES),
     // The policy languages validate and evaluate; they serve nothing and call nobody (RD-6): the
     // contracts link no engine, and each engine links no other and never the catalogue that
     // carries it.
@@ -292,6 +295,19 @@ const LAYERS: &[(&str, &[&str])] = &[
     ),
     // A client speaks the request model and compiles no policy language (RD-6).
     ("permguard-client", NO_LANGUAGE),
+];
+
+/// What a Host holds only when one of its Planes needs it, and where it is kept on the backend.
+const CAPABILITIES: &[&str] = &[
+    "permguard-decisions",
+    "permguard-events",
+    "permguard-membership",
+    "permguard-membership-postgres",
+    "permguard-mirror",
+    "permguard-notp",
+    "permguard-stream",
+    "permguard-stream-postgres-s3",
+    "permguard-sync",
 ];
 
 /// What the client of a store may not reach: the server stack, the Host and what is built on it,

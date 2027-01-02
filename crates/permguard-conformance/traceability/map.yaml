@@ -784,7 +784,7 @@ sections:
   "1-architecture/4-architecture-server-host-keys.md#stores":
     paths:
       - crates/permguard-host-postgres/src/slots.rs
-      - crates/permguard-host-postgres/src/space_secrets.rs
+      - crates/permguard-membership-postgres/src/space_secrets.rs
       - crates/permguard-host/src/secrets/sealed.rs
       - crates/permguard-control-plane/src/decisions/cursorkey/postgres.rs
       - crates/permguard-host-postgres/src/audit_cursors.rs
@@ -805,7 +805,7 @@ sections:
       - crates/permguard-host-postgres/tests/instances.rs::instances_read_again_the_ring_another_maintained_on_postgresql
       - crates/permguard-host-postgres/tests/host_stores.rs::the_key_slots_keep_their_contract_on_postgresql
       - crates/permguard-host-postgres/tests/instances.rs::instances_sign_with_one_sealed_key_on_postgresql
-      - crates/permguard-host-postgres/tests/host_stores.rs::sec_023_a_spaces_secrets_keep_their_contract_by_tenant_sealed_on_postgresql
+      - crates/permguard-membership-postgres/tests/stores.rs::sec_023_a_spaces_secrets_keep_their_contract_by_tenant_sealed_on_postgresql
       - crates/permguard-host/src/secrets/sealed.rs::a_secret_opens_only_as_what_it_was_sealed_for
       - crates/permguard-host/src/secrets/sealed.rs::a_secret_of_the_previous_kek_opens_and_is_wrapped_again
       - crates/permguard-control-plane/src/decisions/cursorkey/postgres.rs::the_cursor_roots_keep_their_contract_sealed_on_postgresql
@@ -1176,7 +1176,7 @@ sections:
     paths:
       - crates/permguard-stream/src/engine/consumer/store.rs
       - crates/permguard-stream/src/engine/consumer/suite.rs
-      - crates/permguard-host-postgres-s3/src/streams.rs
+      - crates/permguard-stream-postgres-s3/src/runs.rs
       - crates/permguard-host/src/composition.rs
       - crates/permguard-stream/src/engine/mod.rs
       - crates/permguard-stream/src/engine/consumer.rs
@@ -1184,7 +1184,7 @@ sections:
     tests:
       - crates/permguard-stream/src/engine/consumer/store.rs::the_file_backend_keeps_the_contract
       - crates/permguard-stream/src/engine/tests.rs::the_consumer_tests_pass_with_runs_opened_for_each_hold
-      - crates/permguard-host-postgres-s3/tests/streams.rs::a_consumers_runs_keep_their_contract_on_postgresql_and_s3
+      - crates/permguard-stream-postgres-s3/tests/runs.rs::a_consumers_runs_keep_their_contract_on_postgresql_and_s3
       - crates/permguard-conformance/tests/dal.rs::test_no_source_reaches_storage_outside_the_lists
       - crates/permguard-all-in-one/tests/planes_on_one_host.rs::the_control_plane_gets_what_it_declared_and_nothing_else
     gaps:
@@ -1458,7 +1458,7 @@ sections:
       - crates/permguard-host-postgres/src/replay.rs
       - crates/permguard-host-postgres/src/identity.rs
       - crates/permguard-host-postgres/src/ring.rs
-      - crates/permguard-host-postgres/src/members.rs
+      - crates/permguard-membership-postgres/src/members.rs
       - crates/permguard-control-plane/src/catalog/postgres.rs
       - scripts/test-postgres.sh
       - .github/workflows/ci.yml
@@ -1501,9 +1501,9 @@ sections:
       - crates/permguard-host-postgres/tests/mutations.rs::operations_that_all_change_one_row_are_all_applied
       - crates/permguard-host-postgres/tests/foundations.rs::a_unit_whose_statement_failed_is_not_committed
       - crates/permguard-host-postgres/tests/foundations.rs::work_inside_a_unit_of_work_is_part_of_it_and_its_refusal_keeps_nothing
-      - crates/permguard-host-postgres/tests/instances.rs::a_change_alone_sees_the_one_an_operation_made_on_postgresql
+      - crates/permguard-membership-postgres/tests/instances.rs::a_change_alone_sees_the_one_an_operation_made_on_postgresql
       - crates/permguard-host-postgres/tests/host_stores.rs::the_holds_keep_their_contract_on_postgresql
-      - crates/permguard-host-postgres/src/sessions.rs::the_open_sessions_are_every_instances_on_postgresql
+      - crates/permguard-membership-postgres/src/sessions.rs::the_open_sessions_are_every_instances_on_postgresql
       - crates/permguard-host-postgres/tests/host_stores.rs::the_bootstrap_commitment_keeps_its_contract_on_postgresql
       - crates/permguard-host-postgres/tests/host_stores.rs::the_witnesses_keep_their_contract_on_postgresql
       - crates/permguard-host-postgres/tests/host_stores.rs::the_version_witnesses_keep_their_contract_on_postgresql
@@ -1512,11 +1512,12 @@ sections:
       - crates/permguard-host-postgres/tests/host_stores.rs::the_identity_keeps_its_contract_on_postgresql
       - crates/permguard-host-postgres/tests/host_stores.rs::a_ring_keeps_its_contract_on_postgresql
       - crates/permguard-host-postgres/tests/host_stores.rs::the_rings_of_one_database_are_apart_on_postgresql
-      - crates/permguard-host-postgres/tests/host_stores.rs::the_memberships_keep_their_contract_on_postgresql
+      - crates/permguard-membership-postgres/tests/stores.rs::the_memberships_keep_their_contract_on_postgresql
       - crates/permguard-control-plane/tests/catalog_postgresql.rs::the_catalog_keeps_its_contract_on_postgresql
       - crates/permguard-host-postgres/tests/instances.rs::instances_that_add_one_entry_together_add_it_once_on_postgresql
+      - crates/permguard-membership-postgres/tests/instances.rs::instances_that_add_one_membership_entry_together_add_it_once_on_postgresql
       - crates/permguard-host-postgres/tests/instances.rs::instances_that_publish_together_keep_one_record_on_postgresql
-      - crates/permguard-host-postgres/tests/instances.rs::instances_that_change_one_document_together_lose_no_change_on_postgresql
+      - crates/permguard-membership-postgres/tests/instances.rs::instances_that_change_one_document_together_lose_no_change_on_postgresql
       - crates/permguard-control-plane/tests/catalog_postgresql.rs::instances_that_change_the_catalog_together_apply_once_on_postgresql
       - crates/permguard-host/src/operations/mutation/tests.rs::any_engine_hands_its_unit_of_work_to_the_domain
       - crates/permguard-conformance/tests/mutations.rs::only_a_named_engine_asks_for_a_token
@@ -1528,16 +1529,16 @@ sections:
       - crates/permguard-host/src/membership/replay.rs
       - crates/permguard-host/src/membership/task.rs
       - crates/permguard-host/src/tasks/watch.rs
-      - crates/permguard-host-postgres/src/members.rs
-      - crates/permguard-host-postgres/src/sessions.rs
+      - crates/permguard-membership-postgres/src/members.rs
+      - crates/permguard-membership-postgres/src/sessions.rs
       - crates/permguard-postgres/src/database.rs
-      - crates/permguard-host-postgres-s3/src/hints.rs
+      - crates/permguard-membership-postgres/src/hints.rs
     tests:
-      - crates/permguard-host-postgres/tests/mutations.rs::a_membership_changed_on_one_instance_is_read_on_another
-      - crates/permguard-host-postgres/src/sessions.rs::the_open_sessions_are_every_instances_on_postgresql
+      - crates/permguard-membership-postgres/tests/mutations.rs::a_membership_changed_on_one_instance_is_read_on_another
+      - crates/permguard-membership-postgres/src/sessions.rs::the_open_sessions_are_every_instances_on_postgresql
       - crates/permguard-host-postgres/tests/foundations.rs::a_notification_reaches_a_listener_when_its_unit_commits_on_postgresql
       - crates/permguard-host/src/tasks/watch.rs::a_published_hint_is_relayed_and_a_delivered_one_is_not
-      - crates/permguard-host-postgres-s3/src/hints.rs::a_hint_travels_whole_to_the_other_instances
+      - crates/permguard-membership-postgres/src/hints.rs::a_hint_travels_whole_to_the_other_instances
     gaps:
       - "open (code): the PostgreSQL tests are skipped without a server; `scripts/test-postgres.sh` and the `postgres` job of CI run them. Several instances behind one address in the lab are WP-29.1's"
   "1-architecture/8-architecture-storage-operations.md#single-jobs":
@@ -1589,7 +1590,7 @@ sections:
       - crates/permguard-control-plane/src/store.rs
       - crates/permguard-control-plane/src/decisions/cursorkey/postgres.rs
       - crates/permguard-control-plane-postgres-s3/src/ledgers.rs
-      - crates/permguard-host-postgres-s3/src/streams.rs
+      - crates/permguard-stream-postgres-s3/src/runs.rs
       - crates/permguard-host-postgres-s3/src/import.rs
       - crates/permguard-authority-plane-postgres-s3/src/import.rs
       - crates/permguard-control-plane-postgres-s3/src/import.rs
@@ -1599,7 +1600,8 @@ sections:
       - crates/permguard-cli/tests/import_volume.rs::an_import_that_did_not_complete_is_never_served_on_postgresql_and_s3
       - crates/permguard-host-postgres/tests/import.rs::an_audit_trail_is_imported_as_it_was_on_postgresql
       - crates/permguard-host-postgres/tests/import.rs::the_identity_and_a_ring_are_imported_as_they_were
-      - crates/permguard-host-postgres/tests/import.rs::the_memberships_are_imported_as_they_were
+      - crates/permguard-membership-postgres/tests/import.rs::the_memberships_are_imported_as_they_were
+      - crates/permguard-membership-postgres/tests/import.rs::the_secrets_of_a_space_are_imported_as_they_were_on_postgresql
       - crates/permguard-control-plane/tests/catalog_postgresql.rs::the_catalog_is_imported_as_it_was_on_postgresql
       - crates/permguard-host-postgres/tests/import.rs::the_host_secrets_and_trust_are_imported_as_they_were
       - crates/permguard-authority-plane/src/state/postgres.rs::a_table_of_a_volume_is_imported_as_it_was
@@ -1607,7 +1609,7 @@ sections:
       - crates/permguard-control-plane/src/decisions/cursorkey/postgres.rs::the_cursor_roots_of_a_volume_are_imported_as_they_were
       - crates/permguard-control-plane-postgres-s3/tests/import.rs::a_ledger_is_imported_as_it_was
       - crates/permguard-control-plane-postgres-s3/tests/import.rs::the_archives_of_a_zone_are_imported_as_they_were
-      - crates/permguard-host-postgres-s3/tests/streams.rs::a_consumers_runs_are_imported_as_they_were
+      - crates/permguard-stream-postgres-s3/tests/runs.rs::a_consumers_runs_are_imported_as_they_were
       - crates/permguard-cli/tests/restore.rs::an_import_is_refused_a_space_of_a_plane_not_served
       - crates/permguard-cli/tests/import_volume.rs::a_volume_is_imported_into_the_tables_a_migration_made_on_postgresql_and_s3
   "1-architecture/8-architecture-storage-operations.md#object-store":
@@ -1895,7 +1897,8 @@ sections:
       - crates/permguard-host-postgres-s3/src/owner.rs::what_is_served_is_the_planes_selected_and_what_they_need
       - crates/permguard-host-postgres-s3/src/owner.rs::a_dormant_plane_is_not_served
       - crates/permguard-host-postgres-s3/tests/open.rs::a_start_keeps_the_tables_of_what_it_serves_alone_on_postgresql_and_s3
-      - crates/permguard-host-postgres-s3/tests/open.rs::a_plane_asks_for_the_runs_of_a_stream_when_it_receives_it_on_postgresql_and_s3
+      - crates/permguard-stream-postgres-s3/tests/consumers.rs::a_plane_asks_for_the_runs_of_a_stream_when_it_receives_it_on_postgresql_and_s3
+      - crates/permguard-host-postgres-s3/tests/open.rs::an_owner_that_makes_no_stores_refuses_the_start_on_postgresql_and_s3
       - crates/permguard-cli/tests/database.rs::the_database_command_makes_the_tables_of_what_is_served_alone_on_postgresql
       - crates/permguard-cli/tests/database.rs::an_offline_command_serves_what_each_shipped_configuration_names
       - crates/permguard-cli/tests/database.rs::a_schema_nobody_created_is_told_as_one_on_postgresql
@@ -2451,7 +2454,7 @@ sections:
       - crates/permguard-control-plane-server/src/decisions/http.rs
       - crates/permguard-control-plane/src/arrivals.rs
       - crates/permguard-stream/src/engine/consumer.rs
-      - crates/permguard-host-postgres-s3/src/arrivals.rs
+      - crates/permguard-stream-postgres-s3/src/arrivals.rs
     tests:
       - crates/permguard-control-plane/src/arrivals.rs::a_waiting_read_answers_when_a_record_arrives
       - crates/permguard-control-plane/src/arrivals.rs::a_read_woken_for_another_scope_goes_on_waiting_until_its_deadline
@@ -5961,7 +5964,7 @@ gate:
       - crates/permguard-audit-plane/src/tests.rs::sec_003_an_audit_plane_past_max_staleness_without_the_revocations_accepts_no_write_on_postgresql
       - crates/permguard-authority-plane/src/bench/revocations.rs::sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_revoked
       - crates/permguard-authority-plane/src/bench/revocations.rs::sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_revoked_on_postgresql
-      - crates/permguard-host-postgres/tests/host_stores.rs::sec_003_a_revoked_host_stays_recorded_across_a_restart_on_postgresql
+      - crates/permguard-membership-postgres/tests/stores.rs::sec_003_a_revoked_host_stays_recorded_across_a_restart_on_postgresql
       - crates/permguard-host/src/membership/dormancy/tests.rs::sec_003_a_revoked_host_stays_revoked_across_a_restart_and_is_never_resumed
       - crates/permguard-host/src/membership/dormancy/tests.rs::sec_003_a_revoked_hosts_memberships_are_suspended_and_get_no_lease
       - crates/permguard-host/src/membership/dormancy/tests.rs::sec_003_revocations_older_than_max_staleness_admit_no_lease
@@ -6061,7 +6064,7 @@ gate:
       - crates/permguard-cli/src/commands/reconcile/settling_tests.rs::sec_010_what_was_given_up_is_not_asked_again
       - crates/permguard-cli/src/commands/reconcile/settling_tests.rs::sec_010_what_was_given_up_is_not_asked_again_on_postgresql_and_s3
       - crates/permguard-control-plane/src/security/tests.rs::sec_010_past_what_is_proved_a_fence_only_tightens
-      - crates/permguard-host-postgres/tests/reanchor.rs::sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_after_its_snapshot_on_postgresql
+      - crates/permguard-membership-postgres/tests/reanchor.rs::sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_after_its_snapshot_on_postgresql
       - crates/permguard-host/src/audit/tests.rs::sec_010_an_audit_plane_restored_from_before_what_was_judged_is_a_rollback
       - crates/permguard-host/src/audit/tests.rs::sec_010_an_audit_plane_restored_or_gone_leaves_the_restore_uncertain
       - crates/permguard-host/src/audit/tests.rs::sec_010_an_uncertain_space_says_what_is_proved_and_what_is_held_past_it
@@ -6123,10 +6126,10 @@ gate:
       - crates/permguard-all-in-one/tests/several_control_planes.rs::sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space
       - crates/permguard-all-in-one/tests/two_data_planes_end_to_end.rs::sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_end_to_end
       - crates/permguard-data-plane/src/spaced.rs::sec_018_each_data_plane_of_a_host_has_its_own_and_builds_it_once
-      - crates/permguard-host-postgres/src/sessions.rs::sec_018_each_space_keeps_its_own_task_sessions_on_postgresql
+      - crates/permguard-membership-postgres/src/sessions.rs::sec_018_each_space_keeps_its_own_task_sessions_on_postgresql
       - crates/permguard-host-postgres/tests/host_state.rs::sec_018_every_instance_of_a_shared_host_reads_one_space_registry
-      - crates/permguard-host-postgres/tests/host_stores.rs::sec_018_each_space_keeps_its_own_side_of_its_memberships_on_postgresql
-      - crates/permguard-host-postgres/tests/host_stores.rs::sec_018_each_space_keeps_its_own_zone_roots_on_postgresql
+      - crates/permguard-membership-postgres/tests/stores.rs::sec_018_each_space_keeps_its_own_side_of_its_memberships_on_postgresql
+      - crates/permguard-membership-postgres/tests/stores.rs::sec_018_each_space_keeps_its_own_zone_roots_on_postgresql
       - crates/permguard-host-postgres/tests/host_stores.rs::sec_018_each_space_keeps_the_key_slots_of_its_own_ring_on_postgresql
       - crates/permguard-host-postgres/tests/registrations.rs::sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrations_registered_on_postgresql
       - crates/permguard-host/src/api/keys/tests.rs::sec_018_a_token_for_one_space_reaches_no_other_spaces_key_set
@@ -6184,12 +6187,12 @@ gate:
       - crates/permguard-control-plane/src/decisions/read.rs::sec_023_a_tenant_read_takes_the_runs_of_its_zones_tenant_alone
       - crates/permguard-control-plane/src/events/read/host_reads.rs::sec_023_a_typed_read_keeps_its_index_in_its_own_tenants_directory
       - crates/permguard-control-plane/tests/catalog_postgresql.rs::sec_023_each_space_and_tenant_reads_only_its_own_catalog_rows_on_postgresql
-      - crates/permguard-host-postgres/tests/host_stores.rs::sec_023_a_spaces_secrets_keep_their_contract_by_tenant_sealed_on_postgresql
+      - crates/permguard-membership-postgres/tests/stores.rs::sec_023_a_spaces_secrets_keep_their_contract_by_tenant_sealed_on_postgresql
       - crates/permguard-host/src/audit/tests.rs::sec_023_each_space_keeps_its_own_trails_and_every_record_names_its_space
       - crates/permguard-host/src/secrets/tests.rs::sec_023_each_tenant_keys_its_zones_under_a_root_of_its_own_kept_in_its_own_secrets
       - crates/permguard-control-plane-postgres-s3/tests/control_plane.rs::sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_postgresql_and_s3
       - crates/permguard-control-plane-postgres-s3/tests/control_plane.rs::sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgresql
-      - crates/permguard-host-postgres-s3/tests/streams.rs::sec_023_each_space_and_tenant_keeps_its_runs_apart_on_postgresql_and_s3
+      - crates/permguard-stream-postgres-s3/tests/runs.rs::sec_023_each_space_and_tenant_keeps_its_runs_apart_on_postgresql_and_s3
       - crates/permguard-control-plane/tests/catalog_files.rs::sec_023_a_tenants_reads_open_only_its_own_directory
       - crates/permguard-stream/src/engine/tests.rs::sec_023_a_resources_runs_are_read_from_its_own_directory_alone
   "SEC-024":
@@ -6254,7 +6257,7 @@ gate:
       - crates/permguard-control-plane/src/security/tests.rs::sec_027_a_record_the_control_plane_never_writes_is_a_gap
       - crates/permguard-control-plane/src/security/tests.rs::sec_027_a_zone_deleted_after_the_snapshot_replays_as_a_deletion_its_ledgers_with_it
       - crates/permguard-host-postgres/tests/host_state.rs::sec_027_reconcile_continues_the_counter_from_its_watermark_on_postgresql
-      - crates/permguard-host-postgres/tests/reanchor.rs::sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_after_its_snapshot_on_postgresql
+      - crates/permguard-membership-postgres/tests/reanchor.rs::sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_after_its_snapshot_on_postgresql
       - crates/permguard-host/src/api/authority/tests.rs::sec_027_the_hosts_trust_key_and_identity_mutations_take_its_security_seq_in_order
       - crates/permguard-host/src/audit/order.rs::sec_027_a_batch_is_cut_before_a_security_record_whose_lower_numbers_are_not_acknowledged
       - crates/permguard-host/src/audit/order.rs::sec_027_a_record_of_a_new_epoch_waits_for_the_numbers_of_the_epoch_before_it
@@ -6391,7 +6394,7 @@ gate:
       - crates/permguard-host-postgres/tests/host_state.rs::sec_042_each_spaces_security_seq_is_a_row_raised_in_the_mutations_transaction
       - crates/permguard-host-postgres/tests/host_stores.rs::sec_042_the_audit_ship_acknowledgements_keep_their_contract_on_postgresql
       - crates/permguard-host-postgres/tests/registrations.rs::sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrations_registered_on_postgresql
-      - crates/permguard-host-postgres/tests/registrations.rs::sec_042_a_control_planes_registrations_hold_across_its_instances_on_postgresql
+      - crates/permguard-membership-postgres/tests/registrations.rs::sec_042_a_control_planes_registrations_hold_across_its_instances_on_postgresql
       - crates/permguard-host-postgres/tests/registrations.rs::sec_042_a_stale_registration_is_refused_by_every_instance_of_the_coordinator
       - crates/permguard-host-postgres/tests/registrations.rs::sec_042_sec_007_a_live_clone_is_refused_by_every_instance_of_the_coordinator
       - crates/permguard-host-postgres/tests/registrations.rs::sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease_and_a_clone_is_refused

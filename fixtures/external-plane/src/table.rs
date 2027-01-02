@@ -11,9 +11,11 @@
 
 use std::sync::Arc;
 
+use anyhow::Result;
+
 use permguard_database::{Migration, Schema};
 use permguard_host::backend::Outage;
-use permguard_host_postgres_s3::{Connected, Handle, Owner, OwnerOf, Unpaused, never_dormant};
+use permguard_host_postgres_s3::{Connected, Owner, OwnerOf, Stores, Unpaused, never_dormant};
 use permguard_postgres::Database;
 
 /// The Plane's tables. A step is never edited once released: a change is a new one.
@@ -34,7 +36,8 @@ pub const BACKEND: Owner = Owner {
     of: OwnerOf::Plane {
         kind: None,
         dormant: never_dormant,
-        needs: &[],
+        // Its own task is granted in memberships, whose part it brings its Host.
+        needs: &["memberships"],
     },
     schema: SCHEMA,
     stores,
@@ -46,8 +49,8 @@ pub const BACKEND: Owner = Owner {
 };
 
 /// The Plane's stores over the connection, which `PlaneModule::open` finds again by their type.
-fn stores(connected: &Connected, _: &Outage) -> Vec<Handle> {
-    vec![Arc::new(Issued(connected.database.clone()))]
+fn stores(connected: &Connected, _: &Outage) -> Result<Stores> {
+    Ok(Stores::of_the_planes(vec![Arc::new(Issued(connected.database.clone()))]))
 }
 
 /// The count of the receipts, one row that every instance of the server counts in.

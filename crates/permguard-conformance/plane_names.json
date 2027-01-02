@@ -1365,20 +1365,6 @@
       }
     },
     {
-      "source": "crates/permguard-host-postgres-s3/src/backup.rs",
-      "until": "WP-06",
-      "names": {
-        "permguard_stream": 4
-      }
-    },
-    {
-      "source": "crates/permguard-host-postgres-s3/src/streams.rs",
-      "until": "WP-06",
-      "names": {
-        "permguard_stream": 28
-      }
-    },
-    {
       "source": "crates/permguard-host-postgres/migrations/db/0001_host.sql",
       "until": "WP-06",
       "names": {
@@ -1388,35 +1374,6 @@
         "permguard_stream": 6,
         "permguard_task_sessions": 3,
         "permguard_zone_roots": 1
-      }
-    },
-    {
-      "source": "crates/permguard-host-postgres/src/host_state.rs",
-      "until": "WP-06",
-      "names": {
-        "permguard_task_sessions": 1
-      }
-    },
-    {
-      "source": "crates/permguard-host-postgres/src/members.rs",
-      "until": "WP-06",
-      "names": {
-        "permguard_member": 11
-      }
-    },
-    {
-      "source": "crates/permguard-host-postgres/src/sessions.rs",
-      "until": "WP-06",
-      "names": {
-        "permguard_task_sessions": 5
-      }
-    },
-    {
-      "source": "crates/permguard-host-postgres/src/space_secrets.rs",
-      "until": "WP-06",
-      "names": {
-        "permguard_delivered_keys": 5,
-        "permguard_zone_roots": 4
       }
     },
     {

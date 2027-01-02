@@ -22,7 +22,12 @@ publish = false
 [features]
 # The Plane's table on the `postgresql-s3` backend, and the edition that serves from it. Without it
 # neither the table nor the backend is linked.
-postgresql-s3 = ["dep:permguard-database", "dep:permguard-host-postgres-s3", "dep:permguard-postgres"]
+postgresql-s3 = [
+    "dep:permguard-database",
+    "dep:permguard-host-postgres-s3",
+    "dep:permguard-membership-postgres",
+    "dep:permguard-postgres",
+]
 # What `tests/table.rs` finds its two servers with. Tests only.
 test-postgresql-s3 = [
     "postgresql-s3",
@@ -53,6 +58,7 @@ permguard-stream-server = { path = "../../crates/permguard-stream-server" }
 # The shared backend a Plane adds its table to, the versions its table is kept at and the connection.
 permguard-database = { path = "../../crates/permguard-database", optional = true }
 permguard-host-postgres-s3 = { path = "../../crates/permguard-host-postgres-s3", optional = true }
+permguard-membership-postgres = { path = "../../crates/permguard-membership-postgres", optional = true }
 permguard-postgres = { path = "../../crates/permguard-postgres", optional = true }
 permguard-s3 = { path = "../../crates/permguard-s3", optional = true }
 anyhow = "1"

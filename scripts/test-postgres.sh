@@ -102,9 +102,9 @@ fi
 if [ "$#" -gt 0 ]; then
     FILTER=("$@")
 elif [ -n "${PERMGUARD_TEST_S3:-}" ]; then
-    FILTER=(-E 'package(permguard-postgres) | package(permguard-database) | package(permguard-host-postgres) | package(/-s3$/) | test(/postgresql/)')
+    FILTER=(-E 'package(permguard-postgres) | package(permguard-database) | package(permguard-host-postgres) | package(permguard-membership-postgres) | package(/-s3$/) | test(/postgresql/)')
 else
-    FILTER=(-E '(package(permguard-postgres) | package(permguard-database) | package(permguard-host-postgres) | test(/postgresql/)) & !package(/-s3$/) & !test(/_and_s3(_|$)/)')
+    FILTER=(-E '(package(permguard-postgres) | package(permguard-database) | package(permguard-host-postgres) | package(permguard-membership-postgres) | test(/postgresql/)) & !package(/-s3$/) & !test(/_and_s3(_|$)/)')
 fi
 
 cargo nextest run --workspace --all-features --locked "${FILTER[@]}"

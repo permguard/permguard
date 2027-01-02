@@ -134,8 +134,8 @@ fn forget_the_test_servers() {
     }
 }
 
-/// The start makes the Plane's table beside the Host's, under the Plane's own scope and with no
-/// other owner's; its receipts are counted there and the next start goes on from it. The bucket
+/// The start makes the Plane's table beside the Host's, under the Plane's own scope, with those of
+/// the memberships its task is granted in and no other owner's; its receipts are counted there and the next start goes on from it. The bucket
 /// and the rest of the database are the Host's, which learned nothing of the Plane.
 #[test]
 fn iso_007_a_plane_of_another_repository_keeps_its_own_table_on_postgresql_and_s3() {
@@ -193,7 +193,11 @@ fn iso_007_a_plane_of_another_repository_keeps_its_own_table_on_postgresql_and_s
         &scratch,
         "SELECT DISTINCT scope FROM schema_migrations ORDER BY 1",
     );
-    assert_eq!(scopes, ["fixture", "host"], "one owner beside the Host");
+    assert_eq!(
+        scopes,
+        ["fixture", "host", "memberships"],
+        "the Plane, and what it needs, beside the Host"
+    );
     let own = listed(
         &scratch,
         "SELECT table_name::text FROM information_schema.tables

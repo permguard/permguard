@@ -1150,6 +1150,8 @@ It then resolves every server, library and binary as it is built, and refuses a 
 | `permguard-database`                    | support     | The versions of each owner's tables: migrations, checksums, the check at start, `permguard database`.             |
 | `permguard-host-postgres`               | support     | The Host's stores on PostgreSQL and the Host's tables; each Plane keeps its own in its crate.                     |
 | `permguard-host-postgres-s3`            | support     | The Host on `postgresql-s3`: opened, claimed, backed up, imported and restored, with the Planes a binary names.   |
+| `permguard-membership-postgres`         | support     | The memberships on `postgresql-s3`, for the Planes that need them: entries, task sessions, secrets, hints.        |
+| `permguard-stream-postgres-s3`          | support     | The streams on `postgresql-s3`, for the Planes that need them: what each consumer received, relayed.              |
 | `permguard-s3`                          | support     | A bounded, signed S3 client over a connection of its own: no Host, no Plane.                                      |
 | `permguard-net`                         | support     | Every address of a host tried, each within its share of one bound. A leaf the three HTTP clients share.           |
 | `permguard-cli`                         | clients     | `permguard`, built under `cli-bin`, and the library Permguard Admin embeds with the languages it names.           |

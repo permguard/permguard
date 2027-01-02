@@ -18,6 +18,7 @@
 //! | An L4 crate links another L4 one only as a recorded composition, in [`COMPOSITIONS`]              |
 //! | A Plane's packages are linked by that Plane's own and by recorded compositions, by nobody else    |
 //! | A test names a Plane not its own only from what composes, in [`TEST_COMPOSITIONS`]                |
+//! | What keeps a capability on the backend is linked by what composes, in [`COMPOSED`]                |
 //! | [`APART`] names what a layer alone does not keep apart; an edge between them is refused  |
 //!
 //! What counts is a crate's declared dependencies, normal and build, the optional ones included:
@@ -79,11 +80,13 @@ const LAYERS: &[&[&str]] = &[
         "permguard-host-postgres",
         "permguard-host-postgres-s3",
         "permguard-membership",
+        "permguard-membership-postgres",
         "permguard-offline",
         "permguard-outbound",
         "permguard-runtime",
         "permguard-std",
         "permguard-stream",
+        "permguard-stream-postgres-s3",
         "permguard-sync",
     ],
     // L3: each Plane's domain and its storage adapter, and the facades over the layers beneath.
@@ -215,6 +218,14 @@ const TEST_COMPOSITIONS: &[(&str, &[&str])] = &[
             "permguard-authority-plane-server",
         ],
     ),
+];
+
+/// Where the backend keeps what some Planes need and others do not: the binary that serves such a
+/// Plane links it beside that Plane, which says it needs it, so no crate beneath brings it to a
+/// server that does not.
+const COMPOSED: &[&str] = &[
+    "permguard-membership-postgres",
+    "permguard-stream-postgres-s3",
 ];
 
 /// What must not link what, though the layers alone allow it.
@@ -454,6 +465,11 @@ fn refused(from: &str, edge: &Edge) -> Vec<String> {
         )),
         None => {}
     }
+    if COMPOSED.contains(&to) && layer(from) != Some(COMPOSING) {
+        why.push(format!(
+            "{from} links {to}, which the binary of a Plane that needs it links"
+        ));
+    }
     if let Some(apart) = APART
         .iter()
         .find(|apart| apart.from.contains(&from) && apart.to == to)
@@ -644,6 +660,21 @@ fn each_rule_refuses_what_crosses_it() {
         added("permguard-client", "permguard-host"),
         ["permguard-client links permguard-host: a program with no Host links it"]
     );
+
+    // What the Control Plane alone needs of the backend: no other Plane's adapter brings it, nor
+    // the backend itself.
+    for from in [
+        "permguard-control-plane-postgres-s3",
+        "permguard-host-postgres-s3",
+    ] {
+        assert_eq!(
+            added(from, "permguard-membership-postgres"),
+            [format!(
+                "{from} links permguard-membership-postgres, which the binary of a Plane that \
+                 needs it links"
+            )]
+        );
+    }
 
     // The tests: another Plane's package, or what composes several, whoever names it.
     let crossing = |from: &str, to: &str| {

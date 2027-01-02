@@ -5,16 +5,14 @@
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use permguard_host::backend::Shared;
+use permguard_host::standing::SharedEntries;
 use permguard_host_postgres::audit::PostgresTrails;
 use permguard_postgres::Database;
 
-use crate::arrivals::PostgresArrivals;
 use crate::days::SettledDays;
-use crate::hints::PostgresRelay;
-use crate::streams::PostgresRuns;
 use crate::{Connected, Handle, Owner, claim_home, drawn};
 
 /// The scope the Host's clock mark is kept under.
@@ -30,8 +28,20 @@ pub fn shared(connected: &Connected, owners: &[Owner]) -> Result<Shared> {
     // This instance, as the Host's lease names it while it writes the Host's shared state.
     let instance = drawn()?;
     let mut handles = handles(connected, &instance)?;
+    let mut host_handles = host_handles(connected, &instance);
     for owner in owners {
-        handles.extend((owner.stores)(connected, &outage));
+        let stores = (owner.stores)(connected, &outage)
+            .with_context(|| format!("opening the stores of `{}`", owner.schema.scope))?;
+        handles.extend(stores.planes);
+        host_handles.extend(stores.host);
+    }
+    // No owner here keeps what a space holds with another Host: a Plane whose spaces may hold any
+    // needs the owner that does, so the spaces of this Host hold none.
+    if !host_handles
+        .iter()
+        .any(|handle| handle.is::<SharedEntries>())
+    {
+        host_handles.push(Arc::new(SharedEntries(Box::new(|_| Ok(Vec::new())))));
     }
     Ok(Shared {
         backend: permguard_core::volume::Backend::PostgresqlS3.as_str(),
@@ -126,7 +136,7 @@ pub fn shared(connected: &Connected, owners: &[Owner]) -> Result<Shared> {
             })
         },
         handles,
-        host_handles: host_handles(connected, &instance)?,
+        host_handles,
     })
 }
 
@@ -146,7 +156,6 @@ fn handles(connected: &Connected, instance: &str) -> Result<Vec<Handle>> {
         Arc::new(permguard_host::jobs::Jobs(Arc::new(
             permguard_host_postgres::jobs::PostgresJobs::new(database.clone(), drawn()?),
         ))),
-        Arc::new(consumer_runs(connected)),
         // The registrations: a coordinating space's registry, a row of its plane id, and the
         // Host's own enrollments and registrations, written under the Host's lease.
         Arc::new(permguard_host::registration::store::SharedRegistrations {
@@ -174,84 +183,20 @@ fn handles(connected: &Connected, instance: &str) -> Result<Vec<Handle>> {
     ])
 }
 
-/// What the Host, its parts and its offline commands alone are given over `connected`, each found by
-/// its type: the connection itself and every space's memberships among them. `instance` names this
-/// process in the leases it holds.
-fn host_handles(connected: &Connected, instance: &str) -> Result<Vec<Handle>> {
-    let database = connected.database.clone();
-    let instance = instance.to_owned();
-    Ok(vec![
+/// What the Host and its offline commands alone are given over `connected`, each found by its type:
+/// the connection itself among them. `instance` names this process in the leases it holds.
+fn host_handles(connected: &Connected, instance: &str) -> Vec<Handle> {
+    vec![
         Arc::new(connected.clone()),
-        // Each space's side of its memberships, made for its plane id.
-        Arc::new(permguard_host::membership::store::SharedMembers {
-            space: {
-                let database = database.clone();
-                Box::new(move |plane_id| {
-                    Arc::new(permguard_host_postgres::members::PostgresMembers::new(
-                        database.clone(),
-                        plane_id,
-                    ))
-                })
-            },
-        }),
-        // The same entries, for a Host that composes nothing that reads its memberships.
-        Arc::new(permguard_host::standing::SharedEntries({
-            use permguard_host::membership::store::MemberStore as _;
-            let database = database.clone();
-            Box::new(move |plane_id| {
-                permguard_host_postgres::members::PostgresMembers::new(database.clone(), plane_id)
-                    .entries()
-                    .map_err(|error| error.to_string())
-            })
-        })),
-        // The task sessions every instance holds, for the clone alarm (WP-28.4).
-        Arc::new(permguard_host::membership::task::SharedSessions(Arc::new(
-            {
-                let database = database.clone();
-                move |plane_id| {
-                    Arc::new(permguard_host_postgres::sessions::PostgresSessions::new(
-                        database.clone(),
-                        plane_id,
-                    )) as _
-                }
-            },
-        ))),
-        // Each space's secrets, its tenants' zone roots and delivered keys, sealed for this Host.
-        Arc::new(permguard_host::secrets::SharedSecrets {
-            space: {
-                let database = database.clone();
-                Box::new(move |sealer, plane_id| {
-                    Arc::new(
-                        permguard_host_postgres::space_secrets::PostgresSpaceSecrets::new(
-                            database.clone(),
-                            sealer,
-                            plane_id,
-                        ),
-                    )
-                })
-            },
-        }),
         // What the Audit Plane acknowledged of the Host's trails, one row every instance
         // reads, written under the Host's lease (Audit Plane, Kept first).
         Arc::new(permguard_host::audit::ship::ShippedState(Arc::new(
             permguard_host_postgres::host_state::SharedShipped::new(
-                database.clone(),
-                instance.clone(),
+                connected.database.clone(),
+                instance.to_owned(),
             ),
         ))),
-        // The hints this instance publishes reach the watches the others hold (WP-28.4).
-        Arc::new(permguard_host::tasks::watch::Relayed(Arc::new(
-            PostgresRelay {
-                database: database.clone(),
-                origin: drawn()?,
-            },
-        ))),
-        // A consumer's acknowledged batches reach the tails waiting on the others (iteration 04,
-        // WP-33.2).
-        Arc::new(permguard_host::composition::ArrivalsRelayed(Arc::new(
-            PostgresArrivals::new(database.clone(), drawn()?),
-        ))),
-    ])
+    ]
 }
 
 /// What the offline verification of the trails reads (decision X101): the Host's trails, their
@@ -271,20 +216,6 @@ pub fn audit(
             permguard_host_core::rings::HOST_OPERATIONS,
         )),
     )
-}
-
-/// The runs of each stream consumer, kept under the plane id of the space it lives in, never under
-/// its kind, and the name its stream has there.
-fn consumer_runs(connected: &Connected) -> permguard_stream::engine::consumer::store::ConsumerRuns {
-    let connected = connected.clone();
-    permguard_stream::engine::consumer::store::ConsumerRuns(Box::new(move |place, descriptor| {
-        Arc::new(PostgresRuns::new(
-            connected.database.clone(),
-            connected.bucket.clone(),
-            place.plane_id(),
-            &place.name_of(&descriptor.stream_type, &descriptor.version.to_string()),
-        ))
-    }))
 }
 
 /// Where a Host's rings are kept in one database: a ring's records and the slots of its private

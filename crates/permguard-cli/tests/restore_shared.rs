@@ -208,7 +208,7 @@ impl Snapshot {
                 .expect("the config");
         let secrets =
             permguard_offline::factories::secret_store_for(&config).expect("the secret store");
-        let shared = permguard_host_postgres_s3::open_with(permguard_cli::backend::PLANES)(
+        let shared = permguard_host_postgres_s3::open_with(permguard_cli::backend::OWNERS)(
             &config,
             secrets.as_deref(),
         )
@@ -925,6 +925,8 @@ fn sec_027_a_dr_carries_what_the_settlement_before_it_judged_on_postgresql_and_s
 /// after it registers its Planes in new spaces under new plane ids.
 #[test]
 fn sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3() {
+    use permguard_host::membership::task::{Live, SessionStore as _};
+
     let test = "sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3";
     let Some(snapshot) = Snapshot::new(test) else {
         return;
@@ -937,6 +939,27 @@ fn sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3() {
         .bucket
         .put_new(&copied, b"a copied object")
         .expect("written");
+    // A task session the copied Host had open, as its coordinating space keeps it.
+    permguard_membership_postgres::sessions::PostgresSessions::new(
+        snapshot.schema.database.as_ref().clone(),
+        control,
+    )
+    .open(
+        &[5; 16],
+        &Live {
+            task_id: "policy".to_owned(),
+            epoch: 1,
+            member_plane_id: [7; 16],
+            member_boot_id: [8; 16],
+            coordinator_boot_id: [9; 16],
+            opened_at: 1,
+            expires_at: u64::from(u32::MAX),
+        },
+        1,
+        1,
+    )
+    .expect("opened");
+    assert_eq!(snapshot.rows_of_spaces("permguard_task_sessions"), 1);
     let host_object = "audit/trails/security/kept";
     snapshot
         .bucket
@@ -981,7 +1004,11 @@ fn sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3() {
         "the backend holds the new identity"
     );
     assert!(snapshot.registry().is_empty(), "the registry is emptied");
-    for table in ["permguard_spaces", "permguard_security_seq"] {
+    for table in [
+        "permguard_spaces",
+        "permguard_security_seq",
+        "permguard_task_sessions",
+    ] {
         assert_eq!(snapshot.rows_of_spaces(table), 0, "{table}");
     }
     let keys: Vec<String> = snapshot

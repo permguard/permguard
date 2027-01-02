@@ -75,13 +75,13 @@
     "source": "crates/permguard-host-postgres-s3/src/import.rs",
     "within": "at_rest",
     "call": "Mutations::open_offline",
-    "registry": "permguard_host::membership::registry()"
+    "registry": "Arc::clone(actions)"
   },
   {
     "source": "crates/permguard-host-postgres-s3/src/import.rs",
     "within": "host_state",
     "call": "Mutations::open_offline",
-    "registry": "permguard_host::membership::registry()"
+    "registry": "Arc::clone(actions)"
   },
   {
     "source": "crates/permguard-host/src/backend.rs",

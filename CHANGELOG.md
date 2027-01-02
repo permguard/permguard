@@ -221,6 +221,12 @@ is cut.
   Its `dormant` says when the Plane, though selected, has nothing to serve, `never_dormant` for one that always has, and its `needs` names the capabilities it keeps state with; `served` answers the owners a configuration serves, which `open_with` opens.
   An import that carries nothing of it says what it leaves below the Host's space, `spaces/<nil>/data/<plane>/`.
   `PlaneStreams::open` no longer needs the store of received streams, `ConsumerRuns`, of a Plane that receives none: `consumer` asks the backend for it, and is refused without it.
+- **For Rust callers, the memberships and the streams are no longer the Host's on `postgresql-s3`.**
+  What keeps them there is in two packages of their own, `permguard-membership-postgres` and `permguard-stream-postgres-s3`, and a binary hands each one's `OWNER` to `open_with` beside the Planes that name it in `needs`.
+  A backend opened without them gives no memberships, task sessions, secrets of the spaces, hints nor received streams, and a Plane that asks for one does not start.
+  `Owner::stores` answers `Stores`, what the Planes are given apart from what the Host keeps to itself, and may fail.
+  `import::Import` has the field `actions`, the registry the volume's journal is opened with, `permguard_cli::backend::PLANES` is `OWNERS`, and `PostgresRuns` is in `permguard-stream-postgres-s3`.
+  `permguard migrate import` prints what it carried owner by owner, in the order of their tables.
 - **A server on `postgresql-s3` makes, checks and migrates the tables of the Planes it runs alone.**
   Before, it did those of every Plane its binary carries: an all-in-one server that runs the Control Plane made the tables of the Authority, Audit and Inventory Planes too.
   A Plane that `runtime.planes` leaves out, or that has no listener and is dormant, has no tables made; tables an earlier start made for it stay as they are, and are not read.

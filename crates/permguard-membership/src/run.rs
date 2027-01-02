@@ -220,7 +220,10 @@ fn open(host: &HostState<'_>) -> Result<Memberships> {
                     Backend::Shared(shared) => permguard_host::membership::Store::open_in(
                         (shared
                             .host_handle::<permguard_host::membership::store::SharedMembers>()
-                            .context("the shared backend keeps no memberships")?
+                            .context(
+                                "the shared backend keeps no memberships: the Plane that holds \
+                                 them must be served with what keeps them",
+                            )?
                             .space)(plane_id),
                         Arc::clone(host.contracts),
                         restored.clone(),
@@ -297,9 +300,10 @@ fn open(host: &HostState<'_>) -> Result<Memberships> {
                         .map_err(anyhow::Error::msg)
                         .context("sealing the spaces' secrets")?,
                 );
-                let kept = shared
-                    .host_handle::<SharedSecrets>()
-                    .context("the shared backend keeps no secrets of its spaces")?;
+                let kept = shared.host_handle::<SharedSecrets>().context(
+                    "the shared backend keeps no secrets of its spaces: the Plane that holds \
+                     memberships must be served with what keeps them",
+                )?;
                 Box::new(move |plane_id| Ok((kept.space)(Arc::clone(&sealer), plane_id)))
             }
         };

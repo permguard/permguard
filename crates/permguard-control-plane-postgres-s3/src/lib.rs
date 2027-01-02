@@ -25,7 +25,7 @@ use permguard_control_plane::plane::{SharedEvidence, SharedZoneStores, ZoneStore
 use permguard_core::identifier::{Kind, Tenant, ZoneId};
 use permguard_host::backend::Outage;
 use permguard_host_core::ids::PlaneId;
-use permguard_host_postgres_s3::{Connected, Handle, Owner, OwnerOf, Unpaused, never_dormant};
+use permguard_host_postgres_s3::{Connected, Owner, OwnerOf, Stores, Unpaused, never_dormant};
 
 pub use archives::PostgresArchives;
 pub use fences::PostgresFences;
@@ -36,7 +36,8 @@ pub const PLANE: Owner = Owner {
     of: OwnerOf::Plane {
         kind: Some(Kind::ControlPlane),
         dormant: never_dormant,
-        needs: &[],
+        // It coordinates members, and receives the streams they ship.
+        needs: &["memberships", "streams"],
     },
     schema: permguard_control_plane::database::SCHEMA,
     stores,
@@ -46,12 +47,12 @@ pub const PLANE: Owner = Owner {
 
 /// The Control Plane's stores, each made for the space it is of by its plane id: its catalog, its
 /// zone stores and its evidence's cursor roots.
-fn stores(connected: &Connected, _outage: &Outage) -> Vec<Handle> {
-    vec![
+fn stores(connected: &Connected, _outage: &Outage) -> Result<Stores> {
+    Ok(Stores::of_the_planes(vec![
         Arc::new(catalogs(connected)),
         Arc::new(zone_stores(connected)),
         Arc::new(evidence(connected)),
-    ]
+    ]))
 }
 
 /// The catalog of each space, every write held to its tenant's fence in its own transaction

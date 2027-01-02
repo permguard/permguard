@@ -72,6 +72,7 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
 5. Open what the Plane keeps of its own in `PlaneModule::open`: it is called when the Host holds its storage, once for each space the Plane runs in, and before anything is served.
    `Opening::data` says where on the volume, a directory a backup takes; on `postgresql-s3`, `Opening::backend` carries the handles the backend's adapters made.
    There its tables are its own too, as `src/table.rs` shows: a `Schema` under the Plane's id, handed to the backend with `permguard_host_postgres_s3::open_with`, whose `Plane::kind` is `None` for a Plane that runs in no space.
+   A Plane whose Host holds memberships, as this one does for its task, names `memberships` among its `needs`, and its binary links what keeps them, `permguard-membership-postgres`; one that receives streams does the same with `streams` and `permguard-stream-postgres-s3`.
    The Host records their version under that id, checks it at every start and takes the tables in its backups; it names no Plane and reads none of them.
    A development server that generates its material there selects its Planes with `runtime.planes`: left out, a credential is made for every Plane of Permguard, and their names are asked for.
    Its routes and tasks read it back by its type, with `PlaneContext::state`; no other Plane reaches it, and an error stops the start, naming the Plane.

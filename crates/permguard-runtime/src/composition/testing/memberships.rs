@@ -323,16 +323,27 @@ async fn no_plane_reaches_what_the_host_keeps_on_a_shared_backend() {
 /// would count this process alone. The Host refuses to start, and says what the backend lacks.
 #[tokio::test]
 async fn a_shared_backend_that_keeps_no_task_sessions_is_refused() {
-    let host = TestHost::new("no-sessions-shared");
+    refused_without::<SharedSessions>("no-sessions-shared", "keeps no task sessions").await;
+}
+
+/// So is one that keeps no memberships, or no secrets of the spaces: a Plane that holds memberships
+/// brings their part to its Host, and the backend is opened with what keeps them only for a Plane
+/// that says it needs them.
+#[tokio::test]
+async fn a_shared_backend_that_keeps_no_memberships_is_refused() {
+    refused_without::<SharedMembers>("no-members-shared", "keeps no memberships: the Plane").await;
+    refused_without::<SharedSecrets>("no-secrets-shared", "keeps no secrets of its spaces").await;
+}
+
+/// A Host on a backend that gives no `T` does not start, and its refusal holds `why`.
+async fn refused_without<T: 'static>(name: &str, why: &str) {
+    let host = TestHost::new(name);
     host.administered();
-    let composition = host.on_a_shared_backend_without::<SharedSessions>(host.composition());
+    let composition = host.on_a_shared_backend_without::<T>(host.composition());
     let refused = started(&host, composition, |_| ())
         .await
-        .expect_err("no Host starts without them");
-    assert!(
-        format!("{refused:#}").contains("keeps no task sessions"),
-        "{refused:#}"
-    );
+        .expect_err("no Host starts without it");
+    assert!(format!("{refused:#}").contains(why), "{refused:#}");
 }
 
 /// A Host whose Data Planes are a list imports their history on a pass of its own when an entry

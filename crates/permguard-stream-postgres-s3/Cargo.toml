@@ -1,0 +1,38 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "permguard-stream-postgres-s3"
+description = "The streams a Host consumes kept on PostgreSQL and S3: the runs of each consumer, the arrivals its instances relay, and the import of a volume's."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Not a library: this workspace is one product, released as binaries and images from one tag. A crate
+# here is a compilation unit of that product, not something to depend on from outside it — and a name
+# taken on crates.io is taken permanently.
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+permguard-core.workspace = true
+permguard-database.workspace = true
+permguard-host.workspace = true
+permguard-host-core.workspace = true
+# The backend these stores are composed into.
+permguard-host-postgres-s3.workspace = true
+permguard-postgres.workspace = true
+permguard-s3.workspace = true
+permguard-stream.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+permguard-database = { workspace = true, features = ["test-support"] }
+permguard-host = { workspace = true, features = ["test-support"] }
+permguard-host-postgres = { workspace = true, features = ["test-support"] }
+permguard-postgres = { workspace = true, features = ["test-support"] }
+permguard-s3 = { workspace = true, features = ["test-support"] }
+permguard-stream = { workspace = true, features = ["test-support"] }

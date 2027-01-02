@@ -16,6 +16,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+anyhow.workspace = true
 permguard-core.workspace = true
 permguard-host.workspace = true
 # The backend this Plane is composed into.

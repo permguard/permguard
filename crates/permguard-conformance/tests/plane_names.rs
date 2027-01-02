@@ -453,6 +453,89 @@ fn the_memberships_are_named_by_a_capability_and_by_no_shared_crate() {
     );
 }
 
+/// The Host's storage names no membership and no stream, its tests and its manifest included: where
+/// they are kept is in a crate of each, which the binary of a Plane that needs it links.
+///
+/// Its tests too, which [`find`] does not read: a test that writes a membership is of who keeps it.
+/// The migrations of a release, kept to show they are refused, are as they were.
+#[test]
+fn the_hosts_storage_names_no_membership_nor_its_tests() {
+    let mut named = Vec::new();
+    let mut read = 0;
+    for package in ["permguard-host-postgres", "permguard-host-postgres-s3"] {
+        let mut folders = vec![root().join("crates").join(package)];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).expect("the folder") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path
+                    .extension()
+                    .is_some_and(|it| it == "rs" || it == "toml")
+                {
+                    read += 1;
+                    let text = std::fs::read_to_string(&path).expect("the source");
+                    named.extend(
+                        of_the_memberships_or_the_streams(&text)
+                            .into_iter()
+                            .map(|(line, name)| format!("{}:{line}: {name}", path.display())),
+                    );
+                }
+            }
+        }
+    }
+    assert!(read > 30, "only {read} files read");
+    assert!(
+        named.is_empty(),
+        "the Host's storage names what its Planes' capabilities keep:\n  {}",
+        named.join("\n  ")
+    );
+}
+
+/// Each line of `text` that names a membership or a table of the memberships or of the streams, and
+/// what it names.
+fn of_the_memberships_or_the_streams(text: &str) -> Vec<(usize, &'static str)> {
+    const NAMES: &[&str] = &[
+        "membership",
+        "permguard_member_",
+        "permguard_task_sessions",
+        "permguard_zone_roots",
+        "permguard_delivered_keys",
+        "permguard_stream",
+        "permguard-stream",
+    ];
+    text.lines()
+        .enumerate()
+        .flat_map(|(line, text)| {
+            let text = text.to_ascii_lowercase();
+            NAMES
+                .iter()
+                .filter(move |name| text.contains(**name))
+                .map(move |name| (line + 1, *name))
+        })
+        .collect()
+}
+
+/// What the check above looks for is found however it is written.
+#[test]
+fn a_membership_is_found_in_any_form() {
+    assert_eq!(
+        of_the_memberships_or_the_streams(
+            "use permguard_host::membership::store;\n// A Membership's side.\nlet member = 1;\n\
+             query(\"SELECT 1 FROM permguard_member_views\")\npermguard-stream.workspace = true\n\
+             permguard_stream::engine::STREAMS\n\"permguard_zone_roots\""
+        ),
+        [
+            (1, "membership"),
+            (2, "membership"),
+            (4, "permguard_member_"),
+            (5, "permguard-stream"),
+            (6, "permguard_stream"),
+            (7, "permguard_zone_roots"),
+        ]
+    );
+}
+
 /// A build script and a feature ship what they name as a source does.
 #[test]
 fn a_build_script_and_a_feature_of_a_shared_crate_are_read() {

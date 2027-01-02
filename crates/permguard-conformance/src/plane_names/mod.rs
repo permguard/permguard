@@ -127,10 +127,12 @@ const SCOPES: &[(&str, Scope)] = &[
     ("permguard-language-rego", Scope::Capability),
     ("permguard-languages", Scope::Capability),
     ("permguard-membership", Scope::Capability),
+    ("permguard-membership-postgres", Scope::Capability),
     ("permguard-membership-server", Scope::Capability),
     ("permguard-mirror", Scope::Capability),
     ("permguard-notp", Scope::Capability),
     ("permguard-stream", Scope::Capability),
+    ("permguard-stream-postgres-s3", Scope::Capability),
     ("permguard-stream-server", Scope::Capability),
     ("permguard-sync", Scope::Capability),
     (

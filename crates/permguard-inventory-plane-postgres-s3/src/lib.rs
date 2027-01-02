@@ -7,9 +7,11 @@
 
 use std::sync::Arc;
 
+use anyhow::Result;
+
 use permguard_core::identifier::Kind;
 use permguard_host::backend::Outage;
-use permguard_host_postgres_s3::{Connected, Handle, Owner, OwnerOf, Unpaused};
+use permguard_host_postgres_s3::{Connected, Owner, OwnerOf, Stores, Unpaused};
 use permguard_inventory_plane::hosts::HostStore;
 use permguard_inventory_plane::hosts::postgres::PostgresHosts;
 use permguard_inventory_plane::plane::InventoryStores;
@@ -29,11 +31,11 @@ pub const PLANE: Owner = Owner {
 };
 
 /// The Inventory Plane's Hosts, a row each of its space by its plane id.
-fn stores(connected: &Connected, _outage: &Outage) -> Vec<Handle> {
+fn stores(connected: &Connected, _outage: &Outage) -> Result<Stores> {
     let database = connected.database.clone();
-    vec![Arc::new(InventoryStores {
+    Ok(Stores::of_the_planes(vec![Arc::new(InventoryStores {
         space: Box::new(move |plane| {
             Ok(Arc::new(PostgresHosts::new(database.clone(), plane)) as Arc<dyn HostStore>)
         }),
-    })]
+    })]))
 }

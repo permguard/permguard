@@ -36,11 +36,13 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT}/target/external-fixture}"
 NEVER="clap opentelemetry opentelemetry_otlp opentelemetry_sdk tracing_opentelemetry permguard_cli
 permguard_all_in_one permguard_control_plane permguard_control_plane_server
 permguard_authority_plane_server permguard_embedded permguard_postgres permguard_s3
-permguard_host_postgres_s3"
+permguard_host_postgres_s3 permguard_membership_postgres permguard_stream_postgres_s3"
 
-# What the adapter of another Plane is named, which the feature `postgresql-s3` never brings.
+# What the adapter of another Plane is named, and that of a capability this one does not need, which
+# the feature `postgresql-s3` never brings.
 ADAPTERS="permguard_authority_plane_postgres_s3 permguard_control_plane_postgres_s3
-permguard_audit_plane_postgres_s3 permguard_inventory_plane_postgres_s3"
+permguard_audit_plane_postgres_s3 permguard_inventory_plane_postgres_s3
+permguard_stream_postgres_s3"
 
 # What the composition is made of.
 ALWAYS="permguard_server permguard_runtime permguard_transport permguard_host

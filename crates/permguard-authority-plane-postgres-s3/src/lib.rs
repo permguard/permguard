@@ -10,9 +10,11 @@ mod import;
 
 use std::sync::Arc;
 
+use anyhow::Result;
+
 use permguard_core::identifier::Kind;
 use permguard_host::backend::Outage;
-use permguard_host_postgres_s3::{Connected, Handle, Owner, OwnerOf, Unpaused};
+use permguard_host_postgres_s3::{Connected, Owner, OwnerOf, Stores, Unpaused};
 use permguard_s3::Put;
 
 /// The Authority Plane, as the backend of a Host composes it.
@@ -42,16 +44,16 @@ pub const PLANE: Owner = Owner {
 };
 
 /// The Authority Plane's state, each store opened for its space by its plane id.
-fn stores(connected: &Connected, outage: &Outage) -> Vec<Handle> {
+fn stores(connected: &Connected, outage: &Outage) -> Result<Stores> {
     let database = connected.database.clone();
     let connected = connected.clone();
-    vec![Arc::new(
+    Ok(Stores::of_the_planes(vec![Arc::new(
         permguard_authority_plane::plane::AuthorityStores {
             space: Box::new(move |plane| open_space(&connected, plane)),
             database,
             outage: outage.clone(),
         },
-    )]
+    )]))
 }
 
 /// The stores of the Authority Plane's space `plane` in `connected`, each keyed by its plane id,

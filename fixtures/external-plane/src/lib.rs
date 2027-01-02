@@ -206,7 +206,10 @@ pub fn shared_edition(working: Arc<AtomicBool>) -> App {
             Box::new(FixturePlane { working }),
             settings::KEYS.addresses(),
         )
-        .with_shared_backend(permguard_host_postgres_s3::open_with(&[table::BACKEND]))
+        .with_shared_backend(permguard_host_postgres_s3::open_with(&[
+            permguard_membership_postgres::OWNER,
+            table::BACKEND,
+        ]))
         .compose()
         .with_config_section::<FixtureSettings>()
         .with_authority_client()

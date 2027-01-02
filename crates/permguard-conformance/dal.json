@@ -17,6 +17,7 @@
     "permguard-inventory-plane",
     "permguard-inventory-plane-postgres-s3",
     "permguard-membership",
+    "permguard-membership-postgres",
     "permguard-membership-server",
     "permguard-offline",
     "permguard-postgres",
@@ -25,6 +26,7 @@
     "permguard-server",
     "permguard-std",
     "permguard-stream",
+    "permguard-stream-postgres-s3",
     "permguard-stream-server"
   ],
   "backends": [
@@ -286,10 +288,14 @@
     },
     {
       "path": "crates/permguard-host-postgres-s3/src/import.rs",
-      "reason": "the import of a volume into the `postgresql-s3` backend: reads the volume's layout, where its rings, streams and Planes' directories are, and the Host's stores through their file implementations; what a Plane keeps, its own adapter imports"
+      "reason": "the import of a volume into the `postgresql-s3` backend: reads the volume's layout, where its rings and Planes' directories are, and the Host's stores through their file implementations; what a Plane or a capability keeps, its own adapter imports"
     },
     {
-      "path": "crates/permguard-host-postgres-s3/src/streams.rs",
+      "path": "crates/permguard-stream-postgres-s3/src/import.rs",
+      "reason": "the import of a volume's stream consumers into the `postgresql-s3` backend: finds the streams' directories of each space and reads their runs through the file implementation"
+    },
+    {
+      "path": "crates/permguard-stream-postgres-s3/src/runs.rs",
       "reason": "a stream consumer's runs on PostgreSQL and S3: the other implementation of `consumer::store::Runs`, whose errors are the storage library's; it names the error type and reaches no file"
     },
     {

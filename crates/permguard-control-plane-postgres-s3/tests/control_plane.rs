@@ -880,13 +880,19 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
     use permguard_core::identifier::Tenant;
     use permguard_host::gc::GcJob as _;
     use permguard_host::secrets::{Coordinator, KeyVersion, ZoneKeys, ZonePurpose};
-    use permguard_host_postgres::space_secrets::PostgresSpaceSecrets;
+    use permguard_membership_postgres::space_secrets::PostgresSpaceSecrets;
 
     let test = "sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgresql";
     let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
         return;
     };
-    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
+    let cases = Cases::with(
+        server,
+        &[
+            permguard_membership_postgres::SCHEMA,
+            permguard_control_plane::database::SCHEMA,
+        ],
+    );
     let database = cases.next();
     let control = deletion_space(
         [0x5c; 16],

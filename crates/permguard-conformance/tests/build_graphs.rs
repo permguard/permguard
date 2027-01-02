@@ -102,9 +102,6 @@ const MEMBERSHIP_ROUTES: &[Held] = &[
 /// The reads of a Host's streams, which the two Planes that write or keep one bring.
 const STREAM_READS: &[Held] = &[("contracts", "stream stream-server"), ("stream-server", "")];
 
-/// The stream engine, whose consumers the shared backend's adapter keeps.
-const STREAM_UNTIL_06: &[Held] = &[("stream", "")];
-
 /// What a binary adds to the kit: its command line, its signals, its custodies and its exporter.
 const BINARY: &[Held] = &[
     ("net", ""),
@@ -117,6 +114,9 @@ const BINARY: &[Held] = &[
 const TABLES: &[Held] = &[("database", ""), ("postgres", "")];
 /// The `postgresql-s3` backend of the Host.
 const SHARED_BACKEND: &[Held] = &[("host-postgres", ""), ("host-postgres-s3", ""), ("s3", "")];
+/// What the Control Plane needs of that backend, and no other Plane: where the memberships and the
+/// streams of its spaces are kept.
+const SHARED_CAPABILITIES: &[Held] = &[("membership-postgres", ""), ("stream-postgres-s3", "")];
 
 const AUDIT: &[Held] = &[
     ("audit-plane", ""),
@@ -289,7 +289,7 @@ const BUILDS: &[Build] = &[
                 ("audit-plane-server", "bin default"),
             ],
         ],
-        until: &[("WP-06", STREAM_UNTIL_06)],
+        until: &[],
     },
     Build {
         package: "permguard-authority-plane-server",
@@ -305,7 +305,7 @@ const BUILDS: &[Build] = &[
                 ("authority-plane-server", "bin default"),
             ],
         ],
-        until: &[("WP-06", STREAM_UNTIL_06)],
+        until: &[],
     },
     Build {
         package: "permguard-control-plane-server",
@@ -315,6 +315,7 @@ const BUILDS: &[Build] = &[
             BINARY,
             TABLES,
             SHARED_BACKEND,
+            SHARED_CAPABILITIES,
             CONTROL,
             MEMBERSHIPS,
             MEMBERSHIP_ROUTES,
@@ -358,7 +359,7 @@ const BUILDS: &[Build] = &[
                 ("inventory-plane-server", "bin default"),
             ],
         ],
-        until: &[("WP-06", STREAM_UNTIL_06)],
+        until: &[],
     },
     Build {
         package: "permguard-platform-plane-server",
@@ -380,6 +381,7 @@ const BUILDS: &[Build] = &[
             BINARY,
             TABLES,
             SHARED_BACKEND,
+            SHARED_CAPABILITIES,
             AUDIT,
             AUTHORITY,
             CONTROL,
@@ -417,6 +419,7 @@ const BUILDS: &[Build] = &[
             LANGUAGES,
             TABLES,
             SHARED_BACKEND,
+            SHARED_CAPABILITIES,
             &[
                 (
                     "cli",

@@ -38,6 +38,8 @@ permguard-host.workspace = true
 permguard-host-core.workspace = true
 # The `postgresql-s3` backend's adapter, for the offline commands on it (`shared-backend`).
 permguard-host-postgres-s3 = { workspace = true, optional = true }
+permguard-membership-postgres = { workspace = true, optional = true }
+permguard-stream-postgres-s3 = { workspace = true, optional = true }
 permguard-authority-plane-postgres-s3 = { workspace = true, optional = true }
 permguard-control-plane-postgres-s3 = { workspace = true, optional = true }
 permguard-audit-plane-postgres-s3 = { workspace = true, optional = true }
@@ -100,10 +102,12 @@ cedar = ["permguard-languages/cedar"]
 dogwood = ["permguard-languages/dogwood"]
 rego = ["permguard-languages/rego"]
 # The offline commands on the `postgresql-s3` backend (iteration 03, WP-28.1): the Host's stores there,
-# and those of every Plane that keeps its state there (`backend::PLANES`).
+# those of every Plane that keeps its state there, and what those Planes need (`backend::OWNERS`).
 shared-backend = [
     "dep:permguard-database",
     "dep:permguard-host-postgres-s3",
+    "dep:permguard-membership-postgres",
+    "dep:permguard-stream-postgres-s3",
     "dep:permguard-authority-plane-postgres-s3",
     "dep:permguard-control-plane-postgres-s3",
     "dep:permguard-audit-plane-postgres-s3",

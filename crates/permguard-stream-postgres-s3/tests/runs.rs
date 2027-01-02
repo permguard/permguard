@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use permguard_core::identifier::HostId;
 use permguard_host_postgres::testing::{Cases, server};
-use permguard_host_postgres_s3::streams::PostgresRuns;
 use permguard_stream::engine::Place;
+use permguard_stream_postgres_s3::{PostgresRuns, SCHEMA};
 
 #[test]
 fn a_consumers_runs_keep_their_contract_on_postgresql_and_s3() {
@@ -44,7 +44,7 @@ fn contract(test: &str, place: Place<'_>, stream_type: &str) {
     let Some(server) = server(test) else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[SCHEMA]);
     permguard_stream::engine::consumer::suite::run(
         &|| {
             let bucket = permguard_s3::testing::scratch(test).expect("the run names a bucket");
@@ -86,7 +86,7 @@ fn sec_023_each_space_and_tenant_keeps_its_runs_apart_on_postgresql_and_s3() {
     let (Some(server), Some(bucket)) = (server(test), permguard_s3::testing::scratch(test)) else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[SCHEMA]);
     let database = cases.next();
     let elsewhere = permguard_host_core::ids::PlaneId::from_bytes([0x6d; 16]);
     let ours = PostgresRuns::new(database.clone(), bucket.clone(), SPACE, "decisions/1");
@@ -208,7 +208,7 @@ fn a_consumers_runs_are_imported_as_they_were() {
     assert_eq!(exported.runs.len(), 2);
     assert!(exported.runs.iter().all(|run| run.first_index > 0));
 
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[SCHEMA]);
     let target = PostgresRuns::new(cases.next(), bucket, SPACE, "decisions/1");
     target.import(&exported).expect("imported");
     let mut read = export(&target).expect("read back");

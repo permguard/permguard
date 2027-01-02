@@ -102,8 +102,7 @@ impl Fence {
 
     /// What a `clone` restore does to the snapshot's spaces (`req1-iam-community.md` Restore and
     /// clone: `clone` starts no copied space): every row keyed by a space but the Host's own, the
-    /// registry's with them, and every task session of the copied Host, in one transaction under
-    /// this holding; then every object of a space in the bucket, `<plane_id>/…` below the
+    /// registry's with them, whoever keeps it, in one transaction under this holding; then every object of a space in the bucket, `<plane_id>/…` below the
     /// deployment's prefix, which no row names any longer. A run a crash interrupted after the
     /// rows finds the objects left and removes them. Answers how many objects were removed.
     pub fn retire_copied_spaces(&self, connected: &Connected) -> Result<usize> {

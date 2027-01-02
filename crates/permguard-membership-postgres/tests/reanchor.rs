@@ -29,8 +29,9 @@ use permguard_host::restore::{Marker, Mode, RestoreStore as _};
 use permguard_host_core::manifest::{Limits, REANCHOR_EPOCHS, Role, SpaceRef, Status, Task};
 use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
-use permguard_host_postgres::members::PostgresMembers;
-use permguard_host_postgres::testing::{scratch, server};
+use permguard_host_postgres::testing::{engine_recording, scratch_for, server};
+use permguard_membership_postgres::SCHEMA;
+use permguard_membership_postgres::members::PostgresMembers;
 use permguard_postgres::Database;
 
 /// The member's Data Plane, and its space.
@@ -335,9 +336,12 @@ fn a_dr_re_anchors_each_coordinated_membership_at_its_first_revision_on_postgres
     else {
         return;
     };
-    let scratch = scratch(&server);
+    let scratch = scratch_for(&server, 8, &[SCHEMA]);
     let database = Database::clone(&scratch.database);
-    let engine = permguard_host_postgres::testing::engine(database.clone());
+    let engine = engine_recording(
+        database.clone(),
+        permguard_host::membership::actions::ACTIONS,
+    );
     let (c, m) = (Host::new("coordinator"), Host::new("member"));
     let now = permguard_core::time::unix_now();
 
@@ -423,11 +427,12 @@ fn sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_a
     ) else {
         return;
     };
-    let scratch = scratch(&server);
+    let scratch = scratch_for(&server, 8, &[SCHEMA]);
     let database = Database::clone(&scratch.database);
-    let engine = membership::security::testing::Recording::new(Arc::new(
-        permguard_host_postgres::testing::engine(database.clone()),
-    ));
+    let engine = membership::security::testing::Recording::new(Arc::new(engine_recording(
+        database.clone(),
+        permguard_host::membership::actions::ACTIONS,
+    )));
     let numbered: Arc<dyn Engine> = engine.clone();
     let (c, m) = (Host::new("replay-coordinator"), Host::new("replay-member"));
     let now = permguard_core::time::unix_now();

@@ -537,14 +537,12 @@ pub fn layout_findings(database: &Database) -> Result<Vec<String>, String> {
 /// What a `clone` restore does to the snapshot's spaces in the shared state (`req1-iam-community.md`
 /// Restore and clone: `clone` starts no copied space), as a volume's removes every directory of
 /// `spaces/`: in one transaction under the restore's holding `held`, every row of every table keyed
-/// by a space but the Host's own, the registry's with them, and every task session of the copied
-/// Host. The rows that reference others go first. The bucket's objects of those spaces, which no
-/// row names any longer, are the caller's to remove.
+/// by a space but the Host's own, whoever keeps it, the registry's with them. The rows that
+/// reference others go first. The bucket's objects of those spaces, which no row names any longer,
+/// are the caller's to remove.
 pub fn retire_spaces(database: &Database, held: &Lease) -> Result<(), String> {
     under(database, held, |unit| {
-        delete_keyed(unit, "plane_id <> $1", PlaneId::HOST)?;
-        unit.execute("DELETE FROM permguard_task_sessions", &[])?;
-        Ok(())
+        delete_keyed(unit, "plane_id <> $1", PlaneId::HOST)
     })
 }
 

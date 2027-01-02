@@ -23,8 +23,10 @@ const SERVING_ALL: &str = "runtime:\n  planes: [authority, control, audit, inven
 
 /// The owners of the schema of a deployment that serves them all, in the order the command reads
 /// them, and the version this build knows of each.
-const OWNERS: [(&str, u64); 5] = [
+const OWNERS: [(&str, u64); 7] = [
     ("host", 2),
+    ("memberships", 0),
+    ("streams", 0),
     ("authority", 1),
     ("control", 2),
     ("audit", 1),
@@ -246,7 +248,13 @@ fn the_database_command_makes_the_tables_of_what_is_served_alone_on_postgresql()
     ) else {
         return;
     };
-    let left = serde_json::json!(["authority", "control", "inventory"]);
+    let left = serde_json::json!([
+        "memberships",
+        "streams",
+        "authority",
+        "control",
+        "inventory"
+    ]);
     let (code, status) = deployment.database(&["status"]);
     assert_eq!(code, Some(2), "{status}");
     assert!(status.get("planes_not_known").is_none(), "{status}");
@@ -339,15 +347,24 @@ fn an_offline_command_serves_what_each_shipped_configuration_names() {
                 .unwrap_or_else(|| panic!("{} names its Planes", path.display()));
             let named: Vec<&str> = named.split(',').map(str::trim).collect();
             let served: Vec<&str> =
-                permguard_host_postgres_s3::served(&config, permguard_cli::backend::PLANES)
+                permguard_host_postgres_s3::served(&config, permguard_cli::backend::OWNERS)
                     .expect("every capability is linked")
                     .iter()
                     .map(|owner| owner.schema.scope)
                     .collect();
-            let expected: Vec<&str> = ["authority", "control", "audit", "inventory"]
-                .into_iter()
-                .filter(|scope| named.contains(scope))
-                .collect();
+            // What the Control Plane needs comes with it, and with no other Plane.
+            let expected: Vec<&str> = [
+                ("memberships", "control"),
+                ("streams", "control"),
+                ("authority", "authority"),
+                ("control", "control"),
+                ("audit", "audit"),
+                ("inventory", "inventory"),
+            ]
+            .into_iter()
+            .filter(|(_, plane)| named.contains(plane))
+            .map(|(scope, _)| scope)
+            .collect();
             assert_eq!(served, expected, "{}", path.display());
             read += 1;
         }

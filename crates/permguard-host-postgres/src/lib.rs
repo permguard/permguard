@@ -16,12 +16,11 @@
 //! | [`backups`]         | the backups' barrier every instance's mutation holds with, and the rows a manifest binds |
 //! | [`identity`]        | the Host's identity and its bootstrap commitment                                     |
 //! | [`ring`], [`slots`] | the key rings and their slots                                                        |
-//! | [`space_secrets`]   | the sealed secrets of each space                                                     |
 //!
 //! The rest keep what their names say: the deployment, the gates of the subsystems, the holds and
-//! what a host holds, the jobs, the memberships, the replay window, the task sessions and the
-//! witnesses. Every store is built on `permguard-postgres`'s unit of work; the tables of the Planes
-//! are their crates'.
+//! what a host holds, the jobs, the replay window and the witnesses. Every store is built on
+//! `permguard-postgres`'s unit of work; the tables of the Planes, and those of the capabilities they
+//! share, are their own crates'.
 
 pub mod audit;
 pub mod audit_cursors;
@@ -35,14 +34,11 @@ pub mod holds;
 pub mod host_state;
 pub mod identity;
 pub mod jobs;
-pub mod members;
 pub mod mutations;
 pub mod registrations;
 pub mod replay;
 pub mod ring;
-pub mod sessions;
 pub mod slots;
-pub mod space_secrets;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod time;

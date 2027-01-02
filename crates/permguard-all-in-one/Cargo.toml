@@ -29,8 +29,10 @@ permguard-core.workspace = true
 # the Authority Plane's client, the OTLP exporter and the remote custodies.
 permguard-server = { workspace = true, features = ["cli", "signals", "authority-refresh", "otel", "kms"] }
 # The postgresql-s3 backend (iteration 03, WP-28.1), served when the Data Plane is not: the Host's
-# stores, and those of each Plane that keeps its state there.
+# stores, those of each Plane that keeps its state there, and what those Planes need.
 permguard-host-postgres-s3.workspace = true
+permguard-membership-postgres.workspace = true
+permguard-stream-postgres-s3.workspace = true
 permguard-authority-plane-postgres-s3.workspace = true
 permguard-control-plane-postgres-s3.workspace = true
 permguard-audit-plane-postgres-s3.workspace = true
