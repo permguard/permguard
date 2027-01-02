@@ -246,6 +246,85 @@ fn every_target_that_ships_is_rebuilt_and_has_a_part_in_the_verdict() {
     assert!(joined.contains(&format!("\ntargets=({})\n", staged.join(" "))));
 }
 
+/// Each target is built by one job for each group of `scripts/release-groups.sh`, on both operating
+/// systems. Each job checks what it staged and sends it under a name no other job has, and the job
+/// that publishes refuses a target of either with a group missing.
+#[test]
+fn every_target_is_built_by_one_job_for_each_group_and_published_whole() {
+    let table = std::fs::read_to_string(repository().join("scripts/release-groups.sh"))
+        .expect("the groups");
+    let (_, rows) = table.split_once("<<'GROUPS'\n").expect("the table");
+    let (rows, _) = rows.split_once("\nGROUPS\n").expect("its end");
+    let mut groups: Vec<&str> = rows
+        .lines()
+        .filter_map(|row| row.split_whitespace().next())
+        .collect();
+    groups.dedup();
+
+    let build = workflow("release-build.yml");
+    let mut targets = Vec::new();
+    for (name, command) in [
+        (
+            "macos-binaries",
+            "./scripts/release-groups.sh check \"${GROUP}\" \"prebuilt/${STAGED}\"",
+        ),
+        (
+            "cross-binaries",
+            "./scripts/build-cross.sh prebuilt \"${TARGET}\" \"${GROUP}\"",
+        ),
+    ] {
+        let job = job(&build, name);
+        let matrix = &job["strategy"]["matrix"];
+        let axis = |key: &str| -> Vec<&str> {
+            let values = matrix[key]
+                .as_sequence()
+                .expect("a dimension of the matrix");
+            values.iter().filter_map(Value::as_str).collect()
+        };
+        assert_eq!(axis("group"), groups, "{name}");
+        assert_eq!(job["strategy"]["fail-fast"].as_bool(), Some(false));
+        // What is included adds the triple to a target of the matrix, and no job of its own.
+        let included: Vec<&str> = matrix["include"]
+            .as_sequence()
+            .expect("the triples")
+            .iter()
+            .map(|leg| {
+                assert_eq!(leg.as_mapping().expect("a leg").len(), 2, "{leg:?}");
+                assert!(leg["target"].is_string(), "{leg:?}");
+                leg["staged"].as_str().expect("a target of the matrix")
+            })
+            .collect();
+        assert_eq!(included, axis("staged"), "{name}");
+        targets.extend(included);
+
+        let step = steps(job)
+            .iter()
+            .find(|step| step["name"].as_str() == Some("Build"))
+            .expect("the step that builds");
+        assert_eq!(step["env"]["GROUP"].as_str(), Some("${{ matrix.group }}"));
+        assert_eq!(step["env"]["TARGET"].as_str(), Some("${{ matrix.target }}"));
+        assert!(scripts(job).contains(command), "{command}");
+        let of_its_own = format!("{name}-${{{{ matrix.staged }}}}-${{{{ matrix.group }}}}");
+        assert_eq!(
+            using(job, "actions/upload-artifact")[0]["with"]["name"].as_str(),
+            Some(of_its_own.as_str())
+        );
+    }
+
+    let publish = job(&build, "publish");
+    assert_eq!(needs(publish), ["macos-binaries", "cross-binaries"]);
+    let download = &using(publish, "actions/download-artifact")[0]["with"];
+    assert_eq!(download["pattern"].as_str(), Some("*-binaries-*"));
+    assert_eq!(download["merge-multiple"].as_bool(), Some(true));
+    let gathered = scripts(publish);
+    assert!(
+        gathered.contains(&format!("\ntargets=({})\n", targets.join(" ")))
+            && gathered
+                .contains("./scripts/release-groups.sh check all \"${targets[@]/#/prebuilt/}\""),
+        "{gathered}"
+    );
+}
+
 #[test]
 fn the_last_job_pins_attests_and_verifies_the_evidence_of_the_release() {
     let release = release();
@@ -347,6 +426,8 @@ fn the_evidence_scripts_are_executable() {
         "scripts/verify-evidence.sh",
         "scripts/fuzz.sh",
         "scripts/join-rebuild-verdicts.sh",
+        "scripts/release-groups.sh",
+        "scripts/build-cross.sh",
     ] {
         let path = repository().join(script);
         let metadata = std::fs::metadata(&path).unwrap_or_else(|_| panic!("no {script}"));

@@ -10,6 +10,8 @@
 //! | `scripts/extract-shipped.sh` | the 32 published Linux and Windows archives, or the eight of one target, become the layout the build stages; a stray file, another target's archive and one missing fail |
 //! | `scripts/compare-rebuild.sh` | identical builds read `reproducible: yes`; one altered byte, or nothing to compare, reads `reproducible: no` and exits 3 |
 //! | `scripts/join-rebuild-verdicts.sh` | the four targets' verdicts make one yes; one missing, empty, of another target or that says no makes a no that names it |
+//! | `scripts/release-groups.sh` | a target is whole with every group's binaries and no other file; a group that did not arrive, and a binary missing, empty or not executable, are refused by name |
+//! | `scripts/build-cross.sh`, the macOS build | a group builds, stages and counts its own binaries; with no group all eight are built; a build that fails fails the job |
 //! | `scripts/evidence-manifest.sh`, `scripts/verify-evidence.sh` | a complete release pins every file and verifies, its build attestation first; a changed, missing or unnamed file and an incomplete gate are refused |
 //!
 //! Each script runs under `bash`, whichever the machine has: the release runners carry bash 5, a
@@ -162,6 +164,298 @@ fn digests(dist: &Path, images: &[&str]) {
         })
         .collect();
     std::fs::write(dist.join("digests.txt"), listing).expect("digests.txt is written");
+}
+
+/// The groups of `scripts/release-groups.sh`, each with the binaries of it.
+const GROUPS: [(&str, &[&str]); 3] = [
+    ("command-line", &["permguard"]),
+    (
+        "policy-servers",
+        &[
+            "permguard-all-in-one",
+            "permguard-control-plane",
+            "permguard-data-plane",
+        ],
+    ),
+    (
+        "other-servers",
+        &[
+            "permguard-authority-plane",
+            "permguard-platform-plane",
+            "permguard-audit-plane",
+            "permguard-inventory-plane",
+        ],
+    ),
+];
+
+/// A target goes out with every binary of every group, and a group that did not arrive is named.
+#[test]
+fn a_target_with_a_group_missing_is_refused_by_name() {
+    let root = scratch("groups");
+    let targets = ["darwin_arm64", "linux_amd64"].map(|target| root.join(target));
+    for target in &targets {
+        std::fs::create_dir_all(target).expect("the target's directory");
+        for binary in BINARIES {
+            write_executable(&target.join(binary), "a program");
+        }
+    }
+    let check = |group: &str| {
+        let directories = targets.each_ref().map(|path| path.to_str().expect("UTF-8"));
+        let output = run(
+            "release-groups.sh",
+            &["check", group, directories[0], directories[1]],
+            None,
+        );
+        (output.status.code(), text(&output))
+    };
+    assert_eq!(
+        check("all"),
+        (
+            Some(0),
+            "ok: 16 binaries for 2 targets, group all\n".to_owned()
+        )
+    );
+
+    // A whole group of one target, each in turn.
+    for (group, binaries) in GROUPS {
+        for binary in binaries {
+            std::fs::remove_file(targets[1].join(binary)).expect("removed");
+        }
+        assert_eq!(
+            check("all"),
+            (
+                Some(1),
+                format!(
+                    "linux_amd64: the group {group} is missing: {}\n",
+                    binaries.join(" ")
+                )
+            )
+        );
+        for binary in binaries {
+            write_executable(&targets[1].join(binary), "a program");
+        }
+    }
+    // A target of which nothing arrived.
+    std::fs::rename(&targets[1], root.join("aside")).expect("moved");
+    let (status, said) = check("all");
+    assert_eq!(status, Some(1));
+    assert_eq!(said.matches("linux_amd64: the group ").count(), 3, "{said}");
+    std::fs::rename(root.join("aside"), &targets[1]).expect("moved back");
+
+    // One binary of a group, each way it can be no program.
+    let data = targets[0].join("permguard-data-plane");
+    let wrongs: [(&str, &dyn Fn()); 3] = [
+        ("absent", &|| std::fs::remove_file(&data).expect("removed")),
+        ("empty", &|| write_executable(&data, "")),
+        ("not executable", &|| {
+            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o644)).expect("set");
+        }),
+    ];
+    for (wrong, make) in wrongs {
+        make();
+        assert_eq!(
+            check("all"),
+            (
+                Some(1),
+                "darwin_arm64: missing, empty or not executable, of the group policy-servers: \
+                 permguard-data-plane\n"
+                    .to_owned()
+            ),
+            "{wrong}"
+        );
+        write_executable(&data, "a program");
+    }
+
+    // A group's own count holds no binary of another, and a group or a directory not said is refused.
+    let (status, said) = check("command-line");
+    assert_eq!(status, Some(1));
+    assert!(
+        said.contains("linux_amd64: not of the group command-line: permguard-all-in-one"),
+        "{said}"
+    );
+    let (status, said) = check("policy");
+    assert_eq!(status, Some(2));
+    assert_eq!(
+        said,
+        "no group `policy`: all, command-line, policy-servers, other-servers\n"
+    );
+    let none = run("release-groups.sh", &["check", "all"], None);
+    assert!(
+        !none.status.success() && text(&none).contains("usage:"),
+        "{}",
+        text(&none)
+    );
+}
+
+/// Both builds of a release, each as its job runs it and with a stand-in `cargo` that makes the
+/// program of the package asked for: a group builds, stages and counts its own binaries alone.
+#[test]
+fn a_build_of_one_group_makes_the_binaries_of_that_group() {
+    let root = scratch("build-groups");
+    let tree = root.join("tree");
+    std::fs::create_dir_all(tree.join("scripts")).expect("the tree");
+    let status = Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&tree)
+        .status()
+        .expect("git runs");
+    assert!(status.success());
+    for script in ["build-cross.sh", "release-groups.sh", "pe-epoch.py"] {
+        std::fs::copy(
+            repository().join("scripts").join(script),
+            tree.join("scripts").join(script),
+        )
+        .expect("copied");
+    }
+    // The stand-in builds `--package` for `--target`, and fails for the package it is told to. Its
+    // `python3` takes the place of the one that reads a Windows binary.
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).expect("the stand-ins");
+    write_executable(
+        &bin.join("cargo"),
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --target) target="$2"; shift ;;
+        --package) package="$2"; shift ;;
+    esac
+    shift
+done
+echo "${package}" >> built
+[ "${package}" != "${FAILING:-}" ] || exit 101
+binary="${package%-server}"
+[ "${package}" != permguard-cli ] || binary=permguard
+extension=""
+case "${target}" in *windows*) extension=.exe ;; esac
+mkdir -p "target/${target}/release"
+echo "${binary} for ${target}" > "target/${target}/release/${binary}${extension}"
+"#,
+    );
+    write_executable(&bin.join("python3"), "#!/bin/sh\nexit 0\n");
+
+    let workflow: serde_norway::Value = serde_norway::from_str(
+        &std::fs::read_to_string(repository().join(".github/workflows/release-build.yml"))
+            .expect("the workflow"),
+    )
+    .expect("YAML");
+    let macos = workflow["jobs"]["macos-binaries"]["steps"]
+        .as_sequence()
+        .expect("steps")
+        .iter()
+        .find(|step| step["name"].as_str() == Some("Build"))
+        .and_then(|step| step["run"].as_str())
+        .expect("the macOS build")
+        .to_owned();
+    let run = |command: &mut Command, failing: &str| {
+        for made in ["prebuilt", "target", "built"] {
+            let made = tree.join(made);
+            let _ = std::fs::remove_dir_all(&made);
+            let _ = std::fs::remove_file(&made);
+        }
+        let path = std::env::var("PATH").unwrap_or_default();
+        let output = command
+            .current_dir(&tree)
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("GITHUB_REF_NAME", "v1.2.3")
+            .env("GITHUB_SHA", "0123abcd")
+            .env("FAILING", failing)
+            .output()
+            .expect("bash runs");
+        let built = std::fs::read_to_string(tree.join("built")).unwrap_or_default();
+        (output.status.code(), text(&output), built.lines().count())
+    };
+    let cross = |arguments: &[&str]| {
+        let mut command = Command::new("bash");
+        command.arg("scripts/build-cross.sh").args(arguments);
+        command
+    };
+    let apple = |staged: &str, group: &str| {
+        let mut command = Command::new("bash");
+        command
+            .args(["-c", &macos])
+            .env("TARGET", "aarch64-apple-darwin")
+            .env("STAGED", staged)
+            .env("GROUP", group);
+        command
+    };
+    let staged = |target: &str| {
+        let mut names: Vec<String> = std::fs::read_dir(tree.join("prebuilt").join(target))
+            .expect("what is staged")
+            .map(|entry| {
+                let name = entry.expect("an entry").file_name();
+                name.into_string().expect("UTF-8")
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    let sorted = |names: &[&str]| {
+        let mut names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+        names.sort();
+        names
+    };
+
+    for (group, binaries) in GROUPS {
+        let counted = format!(
+            "ok: {} binaries for 1 target, group {group}\n",
+            binaries.len()
+        );
+        for (target, mut command) in [
+            ("darwin_arm64", apple("darwin_arm64", group)),
+            (
+                "linux_amd64",
+                cross(&["prebuilt", "x86_64-unknown-linux-musl", group]),
+            ),
+            (
+                "windows_arm64",
+                cross(&["prebuilt", "aarch64-pc-windows-gnullvm", group]),
+            ),
+        ] {
+            let (status, said, built) = run(&mut command, "");
+            assert_eq!(status, Some(0), "{target}, {group}: {said}");
+            assert!(said.ends_with(&counted), "{target}, {group}: {said}");
+            assert_eq!(staged(target), sorted(binaries), "{target}, {group}");
+            assert_eq!(built, binaries.len(), "{target}, {group}");
+        }
+    }
+
+    // With no group, the eight: of one target, as the lab asks, and of the four, as a person may.
+    let (status, said, built) = run(&mut cross(&["prebuilt", "x86_64-unknown-linux-musl"]), "");
+    assert_eq!((status, built), (Some(0), 8), "{said}");
+    assert_eq!(staged("linux_amd64"), sorted(&BINARIES));
+    let (status, said, built) = run(&mut cross(&["prebuilt"]), "");
+    assert_eq!((status, built), (Some(0), 32), "{said}");
+
+    // A build that fails is not passed over, in the middle of a group too.
+    for command in [
+        &mut apple("darwin_arm64", "policy-servers"),
+        &mut cross(&["prebuilt", "x86_64-unknown-linux-musl", "policy-servers"]),
+    ] {
+        let (status, said, built) = run(command, "permguard-control-plane-server");
+        assert_eq!((status, built), (Some(101), 2), "{said}");
+    }
+    // Nor is a word that is no target, or no group: a second target is not taken for none.
+    for (arguments, refused) in [
+        (&["prebuilt", "linux_amd64"][..], "no target `linux_amd64`"),
+        (
+            &[
+                "prebuilt",
+                "x86_64-unknown-linux-musl",
+                "aarch64-unknown-linux-musl",
+            ],
+            "no group `aarch64-unknown-linux-musl`",
+        ),
+        (
+            &["prebuilt", "x86_64-unknown-linux-musl", "all", "more"],
+            "usage:",
+        ),
+    ] {
+        let (status, said, built) = run(&mut cross(arguments), "");
+        assert_ne!(status, Some(0), "{said}");
+        assert!(said.contains(refused), "{said}");
+        assert_eq!(built, 0, "{said}");
+    }
 }
 
 #[test]

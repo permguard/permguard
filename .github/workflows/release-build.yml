@@ -58,17 +58,21 @@ jobs:
   # are not redistributable, and `rustls-native-certs` needs them to read the macOS keychain. Giving
   # that up would take the corporate root out of the trust path on exactly the machines that have
   # one — so this runs where the SDK already is, and GoReleaser imports the result.
-  # One job per target, on both operating systems: the binaries of a release are independent of
-  # one another, and a release waits for the slowest target rather than for their sum. The Rust
-  # cache here serves only a re-run of the same tag: a tag never sees a cache another ref saved, and
-  # `main` builds none of these targets.
+  # One job for each group of binaries of a target, on both operating systems: the binaries of a
+  # release are independent of one another, and a release waits for the slowest job rather than for
+  # their sum. `scripts/release-groups.sh` says which binary is in which group. The Rust cache here
+  # serves only a re-run of the same tag: a tag never sees a cache another ref saved, and `main`
+  # builds none of these targets.
   macos-binaries:
-    name: Build the macOS binaries (${{ matrix.staged }})
+    name: Build the macOS binaries (${{ matrix.staged }}, ${{ matrix.group }})
     # macos-14 is retired on 2026-11-02; its brownouts cancel a job before it starts.
     runs-on: macos-15
     strategy:
       fail-fast: false
       matrix:
+        staged: [darwin_amd64, darwin_arm64]
+        group: [command-line, policy-servers, other-servers]
+        # The triple of each target: no job of its own.
         include:
           - target: x86_64-apple-darwin
             staged: darwin_amd64
@@ -85,7 +89,7 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: release-${{ matrix.staged }}
+          shared-key: release-${{ matrix.staged }}-${{ matrix.group }}
       - uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -95,27 +99,31 @@ jobs:
           PERMGUARD_BUILD_COMMIT: ${{ github.sha }}
           TARGET: ${{ matrix.target }}
           STAGED: ${{ matrix.staged }}
+          GROUP: ${{ matrix.group }}
         run: |
           set -euo pipefail
           export PERMGUARD_BUILD_VERSION="${GITHUB_REF_NAME#v}"
+          packages="$(./scripts/release-groups.sh packages "${GROUP}")"
+          builds() { grep -qxF -e "$1" <<<"${packages}"; }
           # One command for each binary, as `scripts/build-cross.sh` does and says why.
-          cargo build --release --locked --target "${TARGET}" --package permguard-cli
-          cargo build --release --locked --target "${TARGET}" --package permguard-all-in-one
-          cargo build --release --locked --target "${TARGET}" --package permguard-control-plane-server
-          cargo build --release --locked --target "${TARGET}" --package permguard-data-plane-server
-          cargo build --release --locked --target "${TARGET}" --package permguard-authority-plane-server
-          cargo build --release --locked --target "${TARGET}" --package permguard-platform-plane-server
-          cargo build --release --locked --target "${TARGET}" --package permguard-audit-plane-server
-          cargo build --release --locked --target "${TARGET}" --package permguard-inventory-plane-server
+          builds permguard-cli && cargo build --release --locked --target "${TARGET}" --package permguard-cli
+          builds permguard-all-in-one && cargo build --release --locked --target "${TARGET}" --package permguard-all-in-one
+          builds permguard-control-plane-server && cargo build --release --locked --target "${TARGET}" --package permguard-control-plane-server
+          builds permguard-data-plane-server && cargo build --release --locked --target "${TARGET}" --package permguard-data-plane-server
+          builds permguard-authority-plane-server && cargo build --release --locked --target "${TARGET}" --package permguard-authority-plane-server
+          builds permguard-platform-plane-server && cargo build --release --locked --target "${TARGET}" --package permguard-platform-plane-server
+          builds permguard-audit-plane-server && cargo build --release --locked --target "${TARGET}" --package permguard-audit-plane-server
+          builds permguard-inventory-plane-server && cargo build --release --locked --target "${TARGET}" --package permguard-inventory-plane-server
           mkdir -p "prebuilt/${STAGED}"
-          for binary in permguard permguard-all-in-one permguard-control-plane permguard-data-plane permguard-authority-plane permguard-platform-plane permguard-audit-plane permguard-inventory-plane; do
+          for binary in $(./scripts/release-groups.sh binaries "${GROUP}"); do
             cp "target/${TARGET}/release/${binary}" "prebuilt/${STAGED}/${binary}"
           done
           chmod +x "prebuilt/${STAGED}"/*
+          ./scripts/release-groups.sh check "${GROUP}" "prebuilt/${STAGED}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-binaries-${{ matrix.staged }}
+          name: macos-binaries-${{ matrix.staged }}-${{ matrix.group }}
           path: prebuilt/
           retention-days: 1
           if-no-files-found: error
@@ -123,11 +131,14 @@ jobs:
   # Laid out the way `builds[].prebuilt.path` expects — `prebuilt/{os}_{arch}/<binary>` — so the
   # two halves of the release meet on a path and nothing has to translate names twice.
   cross-binaries:
-    name: Build the Linux and Windows binaries (${{ matrix.staged }})
+    name: Build the Linux and Windows binaries (${{ matrix.staged }}, ${{ matrix.group }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
+        staged: [linux_amd64, linux_arm64, windows_amd64, windows_arm64]
+        group: [command-line, policy-servers, other-servers]
+        # The triple of each target: no job of its own.
         include:
           - target: x86_64-unknown-linux-musl
             staged: linux_amd64
@@ -148,7 +159,7 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: release-${{ matrix.staged }}
+          shared-key: release-${{ matrix.staged }}-${{ matrix.group }}
       - uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -166,11 +177,12 @@ jobs:
       - name: Build
         env:
           TARGET: ${{ matrix.target }}
-        run: ./scripts/build-cross.sh prebuilt "${TARGET}"
+          GROUP: ${{ matrix.group }}
+        run: ./scripts/build-cross.sh prebuilt "${TARGET}" "${GROUP}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cross-binaries-${{ matrix.staged }}
+          name: cross-binaries-${{ matrix.staged }}-${{ matrix.group }}
           path: prebuilt/
           retention-days: 1
           if-no-files-found: error
@@ -198,8 +210,8 @@ jobs:
       # No Rust toolchain and no build cache: nothing is compiled here, and a toolchain this job does
       # not need is surface beside the credentials it holds.
 
-      # Built by the six jobs above, one artifact each, merged back into the one `prebuilt/` that
-      # `builds[].builder: prebuilt` imports.
+      # Built by the jobs above, one artifact for each group of a target, merged back into the one
+      # `prebuilt/` that `builds[].builder: prebuilt` imports.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "*-binaries-*"
@@ -214,22 +226,14 @@ jobs:
           # here rather than assumed — a binary archived without it is a release that fails at the
           # first run, on the user's machine, long after anyone could have noticed.
           chmod +x prebuilt/*/*
-          incomplete=0
-          for platform in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64 windows_amd64 windows_arm64; do
-            for binary in permguard permguard-all-in-one permguard-control-plane permguard-data-plane permguard-authority-plane permguard-platform-plane permguard-audit-plane permguard-inventory-plane; do
-              path="prebuilt/${platform}/${binary}"
-              if [ ! -s "${path}" ] || [ ! -x "${path}" ]; then
-                echo "missing, empty or not executable: ${path}" >&2
-                incomplete=1
-              fi
-            done
-          done
-          if [ "${incomplete}" -ne 0 ]; then
+          # A target with a group missing is refused by name: no release holds fewer binaries than it
+          # says.
+          targets=(darwin_amd64 darwin_arm64 linux_amd64 linux_arm64 windows_amd64 windows_arm64)
+          if ! ./scripts/release-groups.sh check all "${targets[@]/#/prebuilt/}"; then
             echo "what actually arrived:" >&2
             find prebuilt -type f -printf '%M %10s %p\n' | sort >&2
             exit 1
           fi
-          echo "ok: 48 binaries for six platforms"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4

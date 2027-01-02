@@ -1372,6 +1372,7 @@ sections:
       - scripts/verify-provenance.sh
       - scripts/compare-rebuild.sh
       - scripts/join-rebuild-verdicts.sh
+      - scripts/release-groups.sh
       - crates/permguard-language-core/src/descriptor.rs
       - crates/permguard-languages/src/descriptor.rs
     tests:
@@ -1380,6 +1381,10 @@ sections:
       - crates/permguard-conformance/tests/release_scripts.rs::test_both_provenance_phases_pass_on_a_complete_release_and_name_the_builder
       - crates/permguard-conformance/tests/release_scripts.rs::test_published_archives_round_trip_into_a_reproducibility_verdict
       - crates/permguard-conformance/tests/release_scripts.rs::a_rebuild_by_target_is_reproducible_only_when_every_target_says_so
+      - crates/permguard-conformance/tests/build_graphs.rs::the_groups_of_a_release_are_its_binaries_each_once
+      - crates/permguard-conformance/tests/exit_gate_evidence.rs::every_target_is_built_by_one_job_for_each_group_and_published_whole
+      - crates/permguard-conformance/tests/release_scripts.rs::a_target_with_a_group_missing_is_refused_by_name
+      - crates/permguard-conformance/tests/release_scripts.rs::a_build_of_one_group_makes_the_binaries_of_that_group
       - crates/permguard-conformance/tests/chart.rs::image_verification_runs_first_in_every_permguard_pod_on_the_digest_it_runs
     gaps:
       - "proven outside a Rust test: the release pipeline generates the SBOM for the crates and the image layers and attests it; no test proves that no signing key or token enters the build"

@@ -13,6 +13,7 @@
 //! | What a list or a record names and the build no longer holds is refused: both only say what is so    |
 //! | A released binary is resolved with the flags of the command that releases it, read from there       |
 //! | Each released binary has a command of its own: one that names two ships in each what the other asks |
+//! | Each released binary is in one group of `scripts/release-groups.sh`, which says the job that builds it |
 //! | Every package with a program is in some build, and every Plane's server as a library too            |
 //! | Every feature of each library with a list, of the server kit and of the command line too            |
 //!
@@ -1554,6 +1555,138 @@ fn the_release_builds_what_is_listed_each_by_its_own_command() {
         problems.is_empty(),
         "the release commands and the lists of builds disagree:\n  {}",
         problems.join("\n  ")
+    );
+}
+
+/// The groups of `scripts/release-groups.sh`: each row's group, package and binary.
+fn grouped(script: &str) -> Vec<[String; 3]> {
+    let (_, rest) = script.split_once("<<'GROUPS'\n").expect("the table");
+    let (table, _) = rest.split_once("\nGROUPS\n").expect("its end");
+    table
+        .lines()
+        .map(|row| {
+            let words: Vec<String> = row.split_whitespace().map(str::to_owned).collect();
+            words
+                .try_into()
+                .unwrap_or_else(|_| panic!("not read: `{row}`"))
+        })
+        .collect()
+}
+
+/// What is wrong with the groups of `script`, when the release builds `packages` and
+/// `configuration`, of `GoReleaser`, packages what it imports.
+fn misgrouped(
+    script: &str,
+    packages: &BTreeSet<&str>,
+    metadata: &serde_json::Value,
+    configuration: &str,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let rows = grouped(script);
+    let mut groups = BTreeMap::<&str, Vec<&str>>::new();
+    for [group, package, binary] in &rows {
+        groups.entry(package).or_default().push(group);
+        if !packages.contains(package.as_str()) {
+            problems.push(format!("{package} is in {group} and is not released"));
+        }
+        let programs: Vec<&str> = metadata["packages"]
+            .as_array()
+            .expect("packages")
+            .iter()
+            .filter(|candidate| candidate["name"] == package.as_str())
+            .flat_map(|package| package["targets"].as_array().expect("targets"))
+            .filter(|target| target["kind"][0] == "bin")
+            .filter_map(|target| target["name"].as_str())
+            .collect();
+        if programs != [binary] {
+            problems.push(format!("{package} makes {programs:?}, and not {binary}"));
+        }
+    }
+    for package in packages {
+        match groups.get(package).map_or(&[][..], Vec::as_slice) {
+            [] => problems.push(format!("{package} is released and is in no group")),
+            [_] => {}
+            twice => problems.push(format!("{package} is in {}", twice.join(" and in "))),
+        }
+    }
+    let binaries: BTreeSet<&str> = rows.iter().map(|[_, _, binary]| binary.as_str()).collect();
+    let shipped: BTreeSet<&str> = configuration
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("path: prebuilt/{{ .Os }}_{{ .Arch }}/")
+        })
+        .collect();
+    for binary in shipped.symmetric_difference(&binaries) {
+        problems.push(format!(
+            "{binary} is not in the groups and in the archives alike"
+        ));
+    }
+    problems
+}
+
+/// A release builds each target by one job for each group: together the groups are the released
+/// binaries, none twice and none missing, and a server added is refused until one holds it.
+#[test]
+fn the_groups_of_a_release_are_its_binaries_each_once() {
+    let read = |file: &str| std::fs::read_to_string(repository().join(file)).expect(file);
+    let (script, archives) = (read("scripts/release-groups.sh"), read(".goreleaser.yaml"));
+    let (packages, _) = released(&release_files());
+    let packages: BTreeSet<&str> = packages.keys().map(String::as_str).collect();
+    let metadata = metadata();
+    assert_eq!(
+        misgrouped(&script, &packages, &metadata, &archives),
+        [""; 0]
+    );
+
+    let row = grouped(&script)
+        .into_iter()
+        .find(|[_, package, _]| package == "permguard-audit-plane-server")
+        .expect("the Audit Plane's row");
+    let line = script
+        .lines()
+        .find(|line| line.split_whitespace().eq(row.iter()))
+        .expect("its line");
+    let changed = |to: &str| {
+        let script = script.replace(line, to);
+        misgrouped(&script, &packages, &metadata, &archives)
+    };
+    // Twice, in no group, and with the name of another's binary.
+    assert_eq!(
+        changed(&format!(
+            "{line}\ncommand-line {} permguard-audit-plane",
+            row[1]
+        )),
+        ["permguard-audit-plane-server is in other-servers and in command-line"]
+    );
+    assert_eq!(
+        changed("command-line permguard-cli permguard"),
+        [
+            "permguard-audit-plane-server is released and is in no group",
+            "permguard-cli is in command-line and in command-line",
+            "permguard-audit-plane is not in the groups and in the archives alike",
+        ]
+    );
+    assert_eq!(
+        changed(&format!("{} {} permguard-auditor", row[0], row[1])),
+        [
+            "permguard-audit-plane-server makes [\"permguard-audit-plane\"], and not permguard-auditor",
+            "permguard-audit-plane is not in the groups and in the archives alike",
+            "permguard-auditor is not in the groups and in the archives alike",
+        ]
+    );
+    // A server released and not grouped, and one grouped and not released.
+    let mut more = packages.clone();
+    more.insert("permguard-treaty-plane-server");
+    assert_eq!(
+        misgrouped(&script, &more, &metadata, &archives),
+        ["permguard-treaty-plane-server is released and is in no group"]
+    );
+    let mut fewer = packages.clone();
+    fewer.remove("permguard-audit-plane-server");
+    assert_eq!(
+        misgrouped(&script, &fewer, &metadata, &archives),
+        ["permguard-audit-plane-server is in other-servers and is not released"]
     );
 }
 
