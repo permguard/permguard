@@ -18,6 +18,7 @@
 #   no token decides nothing on a member
 #   a revoked token is refused once the member holds the list that says so
 #   the evaluation latency on a member, token verification on, within the TS-5 objective
+#   every Host of the release, each Plane's own, registers at the Audit Plane and ships there
 #   the Authority Plane's workload turned off and on, and rolled back both ways, finds its volume and
 #     its Host again, and the release uninstalled and installed again finds every one (ISO-018)
 #
@@ -143,7 +144,7 @@ for group in eu us; do
 done
 pki_anchor "${namespace}" platform-anchor "${work}"
 # The public listeners' certificates, by the DNS names the callers reach them by.
-pki_issue "${work}" public "DNS:${release}-permguard-control-plane,DNS:${release}-permguard-control-plane-host,DNS:${release}-permguard-audit-plane,DNS:${release}-permguard-inventory-plane,DNS:${release}-permguard-data-plane-eu,DNS:${release}-permguard-data-plane-us,DNS:localhost,IP:127.0.0.1" serverAuth
+pki_issue "${work}" public "DNS:${release}-permguard-control-plane-host,DNS:${release}-permguard-inventory-plane,DNS:${release}-permguard-data-plane-eu,DNS:${release}-permguard-data-plane-us,DNS:localhost,IP:127.0.0.1" serverAuth
 pki_secret "${namespace}" public "${work}" public
 # The groups' Operations API, which a member needs to join and follow its tasks, by each replica's
 # name under its group's headless Service.
@@ -216,7 +217,8 @@ auditPlane:
   enabled: true
   repository: permguard/audit-plane
   assurance: { profile: development }
-  tls: { secretName: public }
+  # Its credential too: an auditor proves the Audit Plane by it.
+  tls: { secretName: audit-plane }
   credentials: $(shared audit-plane audit)
 inventoryPlane:
   enabled: true
@@ -250,7 +252,13 @@ dataPlane:
       keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }
       secrets: { provider: directory }
       audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }
-    dataPlane: { mirrors: { enabled: "true", interval: "15s" } }
+    dataPlane:
+      mirrors: { enabled: "true", interval: "15s" }
+      # The run's workload has a certificate and no DPoP key: the listener asks for the certificate
+      # its token is bound to.
+      public:
+        http: { tls: { client_auth: credential } }
+        grpc: { tls: { client_auth: credential } }
   groups:
     - name: eu
       identifier: ${partition}/data-plane/eu
@@ -397,7 +405,9 @@ pg authority identities permissions attach administrator --resource "${control_p
     --permission "ledger-pusher@plane/control/tenant/platform/profile/native/*" >/dev/null
 pg authority identities permissions attach administrator --resource "${partition}/host/" \
     --permission "operator@host" >/dev/null
-log "the administrator manages zones, ledgers and memberships, and reads the Hosts"
+pg authority identities permissions attach administrator --resource "${partition}/audit-plane/default" \
+    --permission "auditor@plane/audit/*" >/dev/null
+log "the administrator manages zones, ledgers and memberships, reads the Hosts, and audits them"
 
 step "the catalog holds a ledger in each group's zone, its policies applied"
 control() { pg --control-plane "${control_plane}" --control-endpoint "https://${cp}:6443" "$@"; }
@@ -566,11 +576,7 @@ until grep -q unauthenticated <<<"$(decide 27443 "${work}/eu.jwt")"; do
 done
 log "eu-0 refuses ${jti} $((SECONDS - started)) s after its revocation"
 
-step "the Authority Plane's workload turned off and on finds its volume and its Host again"
-claims() { # every claim of the release, by its name and its uid: one made again has another
-    k get pvc --selector "app.kubernetes.io/instance=${release}" -o json |
-        jq -cS '[.items[] | {(.metadata.name): .metadata.uid}] | add'
-}
+step "every Host, each Plane's own, registers at the Audit Plane and ships its trail there"
 hosts() { # every Host of the release, by what runs it
     local component group host_id
     for component in platform-plane authority-plane control-plane audit-plane inventory-plane; do
@@ -581,6 +587,28 @@ hosts() { # every Host of the release, by what runs it
         host_id="$(host_id_of "pod/${release}-permguard-data-plane-${group}-0")"
         printf '%s %s\n' "data-plane-${group}-0" "${host_id}"
     done
+}
+hosts >"${work}/hosts"
+# A Host's contact is a batch or a heartbeat, each taken under its registration alone: one without
+# `operations.keys` registers nowhere, and is not listed.
+silent() {
+    local live
+    live="$(pg audit hosts 2>/dev/null | jq -r '.hosts[] | select(.state == "live") | .host_id')" || live=""
+    while read -r runs host_id; do
+        grep -qxF "${host_id}" <<<"${live}" || printf '%s ' "${runs}"
+    done <"${work}/hosts"
+}
+deadline=$((SECONDS + 300))
+until [ -z "$(silent)" ]; do
+    [ "${SECONDS}" -lt "${deadline}" ] || fail "the Audit Plane hears nothing of: $(silent)($(pg audit hosts 2>&1 | tr -d '\n' | cut -c1-300))"
+    sleep 5
+done
+log "the Audit Plane holds the $(wc -l <"${work}/hosts" | tr -d ' ') Hosts of the release, each live"
+
+step "the Authority Plane's workload turned off and on finds its volume and its Host again"
+claims() { # every claim of the release, by its name and its uid: one made again has another
+    k get pvc --selector "app.kubernetes.io/instance=${release}" -o json |
+        jq -cS '[.items[] | {(.metadata.name): .metadata.uid}] | add'
 }
 same() { # what happened
     local now
@@ -598,7 +626,6 @@ without_authority() { # what happened
     [ "$(claims)" = "${claimed}" ] || fail "$1 took a claim of the release: $(claims), not ${claimed}"
     log "after $1: no Authority Plane, and its claim is there"
 }
-hosts >"${work}/hosts"
 claimed="$(claims)"
 jq -e --arg claim "${ap}" 'has($claim) and length == 7' <<<"${claimed}" >/dev/null ||
     fail "the release's claims are not one of each Host: ${claimed}"
