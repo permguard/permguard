@@ -296,4 +296,57 @@ mod tests {
         std::fs::remove_file(&journal).expect("removed");
         opened(&composition, &storage).expect("the next start");
     }
+
+    /// D-039: a removal of a space a crash stopped is resolved by the next start: the space it
+    /// names no more loses what was left of it, its keys with it, and the Host takes the next
+    /// mutation.
+    #[test]
+    fn a_removal_of_a_space_left_open_is_finished_by_the_next_start() {
+        use permguard_host::operations::mutation::{MutationError, Mutations};
+        use permguard_host::spaces::{
+            self, Space, SpaceState, SpaceStore as _, Spaces, VolumeSpaces,
+        };
+
+        /// The state of a space that does not go, as after a crash before it.
+        struct Kept;
+        impl SpaceState for Kept {
+            fn unlay(&self, _: &Space, _: &Spaces) -> Result<(), String> {
+                Ok(())
+            }
+            fn remove(&self, _: permguard_host_core::ids::PlaneId) -> Result<bool, String> {
+                Err("the disk went".to_owned())
+            }
+        }
+
+        let host = TestHost::new("identity-removal");
+        let gone = "permguard://cluster.local/global/local-region/platform/authority-plane";
+        let (space, data) = spaces::testing::registered(&host.volume(), gone).expect("registered");
+        {
+            let volume = permguard_host_core::storage::volume::Volume::claim(
+                &host.volume(),
+                permguard_core::assurance::AssuranceProfile::Development,
+            )
+            .expect("claimed");
+            let engine =
+                Mutations::open_offline(&volume, permguard_host::membership::registry(), "test")
+                    .expect("the journal");
+            let store = VolumeSpaces::new(&volume);
+            let stopped = spaces::remove(&engine, &store, space.plane_id(), "test", &Kept);
+            assert!(
+                matches!(&stopped, Err(MutationError::Indeterminate(why)) if why == "the disk went"),
+                "{stopped:?}"
+            );
+            assert!(store.load().expect("read").unwrap_or_default().is_empty());
+        }
+        assert!(
+            data.exists(),
+            "its keys are on the volume, which names it no more"
+        );
+
+        let composition = host.composition();
+        let identified = opened(&composition, &storage(&host, &composition)).expect("starts");
+        assert!(!data.exists() && !data.parent().expect("its directory").exists());
+        let journal = identified.file_mutations.as_ref().expect("on files");
+        assert!(journal.open_intents().is_empty());
+    }
 }

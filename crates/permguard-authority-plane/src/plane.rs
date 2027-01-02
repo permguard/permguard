@@ -819,6 +819,7 @@ pub const STORAGE: StorageRules = StorageRules {
     signed_again: &["data/lists/signed.json"],
     meanwhile: &[],
     awaits_reconcile: true,
+    layouts: &[(crate::layout::SUBSYSTEM, crate::layout::VERSION)],
 };
 
 /// What the Authority Plane declares to the Host: the three artifacts it signs, the two key sets
@@ -845,7 +846,6 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
         .provides_gc_job(permguard_host::gc::TENANT)
         .feeds_token_trust()
         .storage(STORAGE)
-        .lays_out(crate::layout::SUBSYSTEM, crate::layout::VERSION)
 }
 
 /// Whether the Authority Plane, though selected, has nothing to serve under `config`.

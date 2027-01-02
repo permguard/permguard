@@ -82,6 +82,8 @@ pub const POINTS: &[&str] = &[
     "ring.entry_added",
     "ring.entries_forgotten",
     "members.entry_added",
+    "spaces.unlaid",
+    "spaces.unnamed",
 ];
 
 /// The crash point `name`: aborts here when this process was told to, at the pass it was told.

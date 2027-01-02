@@ -1,8 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! What a Plane declares of its space for the backup and the restore, which the Host does as a
-//! whole and which know no Plane.
+//! What a Plane declares of its space for the backup, the restore and the removal of a space, which
+//! the Host does as a whole and which know no Plane.
 //!
 //! | Rule                                     | Read by                                          |
 //! | ---------------------------------------- | ------------------------------------------------ |
@@ -10,6 +10,7 @@
 //! | what it signs again                      | the backup's verification                        |
 //! | what it writes while a backup is taken   | the backup's verification                        |
 //! | whether it awaits `restore reconcile`    | the restore for disaster recovery                |
+//! | the layouts it lays out                  | the start, and the removal of the space          |
 //!
 //! A rule holds in the spaces of its Plane alone: one Plane's never excuses a difference in
 //! another's. A space whose Plane declares nothing, or whose Plane this process does not know, is
@@ -37,6 +38,10 @@ pub struct StorageRules {
     pub meanwhile: &'static [Meanwhile],
     /// Whether a restore for disaster recovery leaves its space awaiting `restore reconcile`.
     pub awaits_reconcile: bool,
+    /// The layouts its spaces are laid out under on a volume, `host/layout/<subsystem>/MANIFEST`,
+    /// each at the one version this build reads: one for every space of the Plane, so it goes with
+    /// the last of them.
+    pub layouts: &'static [(&'static str, u16)],
 }
 
 /// Files of a space a writer outside the mutation transaction goes on writing while a backup's
@@ -94,6 +99,31 @@ impl PlaneRules {
         Ok(self.of_spaces(&super::registry_at(root)?.unwrap_or_default()))
     }
 
+    /// Every layout the Planes known here lay out, by subsystem.
+    pub fn layouts(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.0
+            .values()
+            .flat_map(|rules| rules.layouts.iter().map(|(subsystem, _)| *subsystem))
+    }
+
+    /// The layouts `space` is laid out under that no space of `left` is.
+    pub(super) fn layouts_left_by(&self, space: &Space, left: &Spaces) -> Vec<&'static str> {
+        let used = |subsystem: &str| {
+            left.iter().any(|other| {
+                self.of(other)
+                    .layouts
+                    .iter()
+                    .any(|(known, _)| *known == subsystem)
+            })
+        };
+        self.of(space)
+            .layouts
+            .iter()
+            .map(|(subsystem, _)| *subsystem)
+            .filter(|subsystem| !used(subsystem))
+            .collect()
+    }
+
     fn of_spaces(&self, spaces: &Spaces) -> SpaceRules {
         SpaceRules(
             spaces
@@ -125,7 +155,7 @@ pub mod testing {
     use super::{Kind, PlaneRules, StorageRules};
 
     /// A Plane of `kind` that keeps `tokens/` in its tenants outside the barrier, signs
-    /// `data/lists/signed.json` again and awaits a reconcile.
+    /// `data/lists/signed.json` again, awaits a reconcile and is laid out under `notes`.
     pub fn issuing(kind: Kind) -> PlaneRules {
         PlaneRules::default().with(
             kind,
@@ -134,6 +164,7 @@ pub mod testing {
                 signed_again: &["data/lists/signed.json"],
                 meanwhile: &[],
                 awaits_reconcile: true,
+                layouts: &[("notes", 1)],
             },
         )
     }

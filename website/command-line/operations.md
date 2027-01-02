@@ -526,6 +526,15 @@ permguard host spaces remove --server-config /etc/permguard/config.yml --space 0
 Offline, every instance of the Host stopped: on `postgresql-s3` it is refused while an instance holds the Host's lease.
 The space is confirmed by its identifier, typed at the terminal or given with `--confirm`; without either it is refused.
 The removal is a security mutation recorded in the Host's trail, which `restore reconcile` replays.
+On a volume the last space of a Plane takes its layout with it, `host/layout/<subsystem>/`, so a server that runs the other Planes alone starts on the volume.
+
+A removal stopped half way, by a crash or a disk that failed, is finished by the same command or by the next start.
+When the space had left the registry, the command removes what was left of it, its keys first, and answers its `plane_id` with no `identifier`.
+
+v0.4.4 removed a space's files before it took the space out of the registry, and finished no removal it was stopped in: from then on the Host refused every change.
+When the registry still names such a space, a start of this version refuses the volume and names the command that finishes the removal; that command removes the space, and no other space is removed before it.
+When the registry names it no more, the next start, or the command, finishes the removal by itself.
+
 A space keeps its identifier for life: to change its kind or identifier, remove it, then name the new one in the configuration, and the next start adds it.
 A start whose configuration still names the space removed adds it again, as a new, empty space.
 

@@ -31,7 +31,9 @@ mod removal;
 pub mod rules;
 pub mod tenants;
 
-pub use removal::{AUDIT_REMOVED, DOMAIN, REMOVE, remove, remove_directory, remove_on_volume};
+pub use removal::{
+    AUDIT_REMOVED, DOMAIN, REMOVE, SpaceState, VolumeState, recover, remove, remove_on_volume,
+};
 
 use permguard_core::codes::iam::SPACES_MISMATCH;
 use permguard_core::identifier::{Kind, PermguardId, Tenant};

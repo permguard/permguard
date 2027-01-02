@@ -288,7 +288,7 @@ fn spaces_remove(
     confirm: Option<String>,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    use permguard_host::spaces::{SpaceStore as _, VolumeSpaces};
+    use permguard_host::spaces::{SpaceStore as _, VolumeSpaces, VolumeState};
     use permguard_host_core::ids::PlaneId;
 
     let named = space.ok_or_else(|| {
@@ -310,32 +310,51 @@ fn spaces_remove(
         && (globals.volume.is_none() || super::shared::keeps_no_volume(server_config)?);
     let removed = if shared {
         super::shared::remove_space(server_config, plane_id, confirm.as_deref(), trace)?
+            .map(|space| Some(space.identifier().to_string()))
     } else {
         let volume = volume_of(globals)?;
         let held = claim(&volume, trace)?;
         let store = VolumeSpaces::new(&held);
+        let planes = super::offline_ops::plane_rules();
+        known_layouts(&held, &planes)?;
+        let state = VolumeState {
+            root: held.root(),
+            planes: &planes,
+        };
         let registry = store
             .load()
             .map_err(Failure::unavailable)?
             .unwrap_or_default();
-        let space = registry.get(plane_id).ok_or_else(|| {
-            Failure::usage(format!("the Host's registry holds no space {plane_id}"))
-        })?;
-        confirmed_space(space, confirm.as_deref())?;
+        let named = registry.get(plane_id);
+        if let Some(space) = named {
+            confirmed_space(space, confirm.as_deref())?;
+        }
         let mutations = offline_engine(&held, server_config, trace)?;
-        let root = held.root().to_path_buf();
-        permguard_host::spaces::remove(&mutations, &store, plane_id, INITIATOR, &|space| {
-            permguard_host::spaces::remove_directory(&root, space)
-                .map(drop)
-                .map_err(|error| error.to_string())
-        })
-        .map(|space| super::shared::answered(space, None))
-        .map_err(refused)?
+        // A removal a crash stopped comes first, this space's or another's: the engine takes no
+        // mutation while one is open, and no start may be there to resolve it.
+        let finished = permguard_host::spaces::recover(&mutations, &store, &state, Some(plane_id))
+            .map_err(Failure::unavailable)?;
+        let identifier = named.map(|space| space.identifier().to_string());
+        let removed = match named {
+            // Confirmed when it was asked first, or above, and finished just now.
+            _ if finished.contains(&plane_id) => identifier,
+            Some(_) => {
+                permguard_host::spaces::remove(&mutations, &store, plane_id, INITIATOR, &state)
+                    .map_err(refused)?;
+                identifier
+            }
+            None => {
+                return Err(Failure::usage(format!(
+                    "the Host's registry holds no space {plane_id}"
+                )));
+            }
+        };
+        super::shared::answered(removed, None)
     };
     render(
-        &removed.map(|space| SpaceRemoved {
-            plane_id: space.plane_id().to_string(),
-            identifier: space.identifier().to_string(),
+        &removed.map(|identifier| SpaceRemoved {
+            plane_id: plane_id.to_string(),
+            identifier,
         }),
         globals.output,
         trace,
@@ -343,18 +362,51 @@ fn spaces_remove(
     Ok(ExitCode::from(EXIT_READY))
 }
 
+/// Refuses a volume with a layout this build does not know, as the start does: whose it is, and so
+/// whether it goes with the space removed, is for the build that laid it out to say.
+fn known_layouts(
+    held: &Volume,
+    planes: &permguard_host::spaces::rules::PlaneRules,
+) -> Result<(), Failure> {
+    let manifests = permguard_host_core::storage::layout::manifests(held)
+        .map_err(|error| Failure::unavailable(format!("reading the layouts: {error}")))?;
+    let unknown = manifests.iter().find(|manifest| {
+        !permguard_host::keys::home::layouts()
+            .iter()
+            .map(|(subsystem, _)| *subsystem)
+            .chain(planes.layouts())
+            .any(|known| known == manifest.subsystem)
+    });
+    match unknown {
+        Some(manifest) => Err(Failure::usage(format!(
+            "the volume lays out {}, which this build does not know: remove the space with the \
+             build that serves the volume",
+            manifest.subsystem
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// What `host spaces remove` prints: the space removed.
 #[derive(Debug, Serialize)]
 struct SpaceRemoved {
     plane_id: String,
-    identifier: String,
+    /// Not there when the registry named the space no more, and this run removed what was left of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identifier: Option<String>,
 }
 
 impl Report for SpaceRemoved {
     fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
         writeln!(out, "space removed")?;
         writeln!(out, "  plane id:   {}", self.plane_id)?;
-        writeln!(out, "  identifier: {}", self.identifier)
+        match &self.identifier {
+            Some(identifier) => writeln!(out, "  identifier: {identifier}"),
+            None => writeln!(
+                out,
+                "  an earlier removal of it, stopped half way, is finished"
+            ),
+        }
     }
 }
 

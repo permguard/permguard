@@ -89,6 +89,7 @@ pub const STORAGE: StorageRules = StorageRules {
         permguard_stream::engine::consumer::meanwhile::RECEIVED,
     ],
     awaits_reconcile: true,
+    layouts: &[],
 };
 
 /// The task that feeds the mirrors of the Data Planes that follow this Plane.

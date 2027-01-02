@@ -619,6 +619,7 @@ fn every_named_crash_point_belongs_to_a_tested_protocol() {
         "slots.",
         "ring.",
         "members.",
+        "spaces.",
     ]
     .iter()
     .flat_map(|prefix| points(prefix))
@@ -2221,6 +2222,91 @@ mod membering {
                 if added { (1, 0) } else { (0, 1) },
                 "{point}: committed when its entry is durable"
             );
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The removal of a space (D-039 of iteration 6): killed around the registry's write.
+
+mod removing {
+    use super::*;
+    use permguard_host::operations::mutation::Mutations;
+    use permguard_host::spaces::rules::PlaneRules;
+    use permguard_host::spaces::{self, SpaceStore as _, VolumeSpaces, VolumeState};
+    use permguard_host_core::storage::layout::Layout;
+
+    const AUTHORITY: &str =
+        "permguard://cluster.local/global/local-region/platform/authority-plane";
+
+    fn planes() -> PlaneRules {
+        spaces::rules::testing::issuing(permguard_core::identifier::Kind::AuthorityPlane)
+    }
+
+    fn engine(volume: &volume::Volume) -> Mutations {
+        Mutations::open_offline(volume, permguard_host::membership::registry(), "test")
+            .expect("the journal opens")
+    }
+
+    #[test]
+    #[ignore = "started by its parent, with a crash point"]
+    fn child_remove() {
+        let root = PathBuf::from(std::env::var(DIRECTORY).expect("the parent names the volume"));
+        let volume = claim_volume(&root);
+        let store = VolumeSpaces::new(&volume);
+        let space = store.load().expect("read").expect("a registry");
+        let plane_id = space.iter().next().expect("a space").plane_id();
+        spaces::remove(
+            &engine(&volume),
+            &store,
+            plane_id,
+            "test",
+            &VolumeState {
+                root: volume.root(),
+                planes: &planes(),
+            },
+        )
+        .expect("removed");
+    }
+
+    /// The registry says what became of a removal cut: the space it names was not removed, though
+    /// its layout is gone, and the removal failed; one it names no more is removed by the recovery,
+    /// its directory with it, and the removal is committed. What a start runs, which knows no rule
+    /// of any Plane.
+    #[test]
+    fn a_removal_killed_around_the_registry_is_undone_or_finished() {
+        for (point, finished) in [("spaces.unlaid", false), ("spaces.unnamed", true)] {
+            let path = scratch(point);
+            let (space, data) = spaces::testing::registered(&path, AUTHORITY).expect("registered");
+            Layout::open(&claim_volume(&path), "notes")
+                .and_then(|layout| layout.declare(1, 7))
+                .expect("declared");
+            assert!(
+                crash("removing::child_remove", point, &path),
+                "{point}: the child died of the abort there"
+            );
+            assert!(!path.join("host/layout/notes").exists(), "{point}");
+            assert!(data.exists(), "{point}");
+
+            let volume = claim_volume(&path);
+            let (store, mutations) = (VolumeSpaces::new(&volume), engine(&volume));
+            let recovered = spaces::recover(
+                &mutations,
+                &store,
+                &VolumeState {
+                    root: volume.root(),
+                    planes: &PlaneRules::default(),
+                },
+                None,
+            )
+            .expect("recovered");
+            assert!(mutations.open_intents().is_empty(), "{point}");
+            let named = store.load().expect("read").unwrap_or_default();
+            assert_eq!(named.get(space.plane_id()).is_none(), finished, "{point}");
+            assert_eq!(!data.exists(), finished, "{point}");
+            let expected: &[_] = if finished { &[space.plane_id()] } else { &[] };
+            assert_eq!(recovered, expected, "{point}");
             let _ = std::fs::remove_dir_all(path);
         }
     }

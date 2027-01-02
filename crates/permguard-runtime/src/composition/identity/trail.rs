@@ -175,6 +175,19 @@ pub(super) fn opened_journal(
             ))
             .map_err(anyhow::Error::msg)
             .context("recovering the restore a crash left open")?;
+        // And a removal of a space a crash stopped, which no Plane is there to ask about. Its
+        // layouts went before the registry named it no more, so what is left is its directory.
+        permguard_host::spaces::recover(
+            journal.mutations.as_ref(),
+            &permguard_host::spaces::VolumeSpaces::new(volume),
+            &permguard_host::spaces::VolumeState {
+                root: volume.root(),
+                planes: &permguard_host::spaces::rules::PlaneRules::default(),
+            },
+            None,
+        )
+        .map_err(anyhow::Error::msg)
+        .context("recovering the removal of a space a crash left open")?;
     }
     Ok(journal)
 }

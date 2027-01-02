@@ -500,17 +500,22 @@ pub fn offline_entry() {
 /// ends with its process. It runs in the server's environment, its working directory the volume,
 /// as an operator runs it beside the stopped server.
 pub fn offline(test: &str, dir: &Path, line: &serde_json::Value) {
-    let output = Command::new(std::env::current_exe().expect("this test binary"))
-        .args([test, "--exact", "--nocapture"])
-        .env(OFFLINE_LINE, line.to_string())
-        .env("PERMGUARD_WORKING_DIR", dir)
-        .output()
-        .expect("the offline command runs");
+    let output = offline_output(test, dir, line);
     assert!(
         output.status.success(),
         "{line}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// [`offline`], whatever it answers.
+pub fn offline_output(test: &str, dir: &Path, line: &serde_json::Value) -> std::process::Output {
+    Command::new(std::env::current_exe().expect("this test binary"))
+        .args([test, "--exact", "--nocapture"])
+        .env(OFFLINE_LINE, line.to_string())
+        .env("PERMGUARD_WORKING_DIR", dir)
+        .output()
+        .expect("the offline command runs")
 }
 
 /// What the offline command line `args` prints under `-o json`, run as [`offline`] runs one, whatever

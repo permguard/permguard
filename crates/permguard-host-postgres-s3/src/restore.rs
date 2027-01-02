@@ -150,12 +150,35 @@ pub fn remove_space(
 > {
     let store =
         permguard_host_postgres::host_state::SharedSpaces::new(connected.database.clone(), holder);
-    permguard_host::spaces::remove(engine, &store, plane_id, initiator, &|space| {
-        store.retire(space.plane_id())?;
-        retire_space_objects(connected, space.plane_id())
-            .map(drop)
+    let state = SharedState {
+        store: &store,
+        connected,
+    };
+    permguard_host::spaces::remove(engine, &store, plane_id, initiator, &state)
+}
+
+/// The state of a space on this backend: its rows, and its objects in the bucket. The layout is one
+/// for the whole database, so none goes with a space.
+struct SharedState<'a> {
+    store: &'a permguard_host_postgres::host_state::SharedSpaces,
+    connected: &'a Connected,
+}
+
+impl permguard_host::spaces::SpaceState for SharedState<'_> {
+    fn unlay(
+        &self,
+        _space: &permguard_host::spaces::Space,
+        _left: &permguard_host::spaces::Spaces,
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    fn remove(&self, plane_id: PlaneId) -> std::result::Result<bool, String> {
+        self.store.retire(plane_id)?;
+        retire_space_objects(self.connected, plane_id)
+            .map(|_| true)
             .map_err(|error| format!("{error:#}"))
-    })
+    }
 }
 
 /// Removes every object of the space `plane_id` from the bucket, `<plane_id>/…` below the

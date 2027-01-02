@@ -882,6 +882,7 @@ async fn sec_042_what_a_plane_writes_meanwhile_is_told_by_its_own_rule() {
             },
         ],
         awaits_reconcile: false,
+        layouts: &[],
     };
     let planes = PlaneRules::default().with(Kind::ControlPlane, AT_WORK);
 

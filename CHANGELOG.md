@@ -375,6 +375,17 @@ is cut.
   The fence of a tenant stays a difference: a Control Plane writes it when a Data Plane mirrors a tenant for the first time or acknowledges a fence that changed, and a backup taken across that is taken again.
 - **A verification a member satisfies while a backup is taken is consumed at its next session.**
   Its document was removed under the barrier, so the snapshot did not hold what the manifest binds.
+- **`permguard host spaces remove` leaves a volume the Host's other Planes start on.**
+  Before, the layout of the Authority Plane stayed after its space, and a server without that Plane refused the volume: `the volume lays out authority, which this build does not know`.
+  The layout goes with the last space that uses it, and a volume with a layout this build does not know is refused before anything is removed.
+- **A removal of a space stopped half way is finished.**
+  Before, neither a start nor the command finished it, and the Host refused every later change, `an earlier mutation may have been applied and is unresolved until the next start`.
+  The next start or the same command finishes it; the space leaves the registry before its files go, so what is left of it, its private keys first, is removed by its plane id.
+  The command then answers the `plane_id` with no `identifier`.
+  The target of the audit record `host.spaces.removed` is now the plane id; the record `host.spaces.removal.recorded` beside it still names the identifier.
+- **A removal of a space that v0.4.4 left half way is finished too.**
+  That version removed the space's files before it wrote the registry, and neither its start nor its command finished a removal stopped half way: the Host refused every change from then on.
+  While the registry names the space, a start of this version refuses the volume and names the command, `permguard host spaces remove`, that finishes the removal; once it names it no more, the start finishes it.
 - **Every key of a revoked Host is denied, however many it registered.**
   A Host registers a new key at each renewal of a credential, and its keys were reported to the Authority Plane in one request.
   Past 1024 of them, or past the `limits.body_bytes` of the Authority Plane, the request was refused at every pass and none of the keys was denied: `the keys of a revoked Host are not reported yet`.

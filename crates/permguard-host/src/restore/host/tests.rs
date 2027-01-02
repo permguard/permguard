@@ -324,7 +324,13 @@ fn sec_027_a_space_removed_after_the_snapshot_is_removed_again_by_the_replay() {
         rings: Vec::new(),
         remove_space: Arc::new({
             let root = root.clone();
-            move |plane_id| crate::spaces::remove_on_volume(&root, plane_id)
+            move |plane_id| {
+                crate::spaces::remove_on_volume(
+                    &root,
+                    &crate::spaces::rules::PlaneRules::default(),
+                    plane_id,
+                )
+            }
         }),
     };
     let engine =

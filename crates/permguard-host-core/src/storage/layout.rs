@@ -127,6 +127,20 @@ pub fn manifests(volume: &Volume) -> Result<Vec<LayoutManifest>> {
     Ok(all)
 }
 
+/// Takes the layout of `subsystem` off the volume at `root`, which this process claimed: what
+/// removing the last space that used it does, so the next start finds no layout of a Plane the Host
+/// runs no more. Answers whether there was one.
+pub fn retire(root: &std::path::Path, subsystem: &str) -> Result<bool> {
+    let host = Dir::open(root)?.subdir(super::volume::HOST, false)?;
+    match host.subdir(LAYOUT, false) {
+        Ok(layout) => layout.remove_tree(subsystem),
+        Err(StorageError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Refuses a volume a server may not serve: a subsystem laid out at a version this build does not
 /// read, or a subsystem this build does not know. `declared` names every subsystem the build lays
 /// out and the one version it reads of each.

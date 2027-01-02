@@ -3,7 +3,8 @@
 
 //! `permguard host spaces remove` on a volume (`req1-iam-community.md` Configuration and runtime
 //! state; D-884): offline, under the volume's lock, confirmed by the space's identifier, its
-//! directory and its registry entry removed, a security mutation recorded in the Host's trail.
+//! directory, its registry entry and the layouts no space left uses removed, a security mutation
+//! recorded in the Host's trail; cut half way, finished by the same command.
 //! The same on `postgresql-s3` is `restore_shared.rs`'s.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -213,4 +214,244 @@ fn d_884_the_hosts_own_space_and_an_operations_flag_are_refused() {
         "{}",
         stderr(&with_host)
     );
+}
+
+const AUTHORITY: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
+/// The Authority Plane of another partition: a partition has one.
+const ANOTHER: &str = "permguard://cluster.local/0192a000-0000-7000-8000-000000000001/local-region/platform/authority-plane";
+
+/// The volume at `root`, held.
+fn claimed(root: &Path) -> permguard_host_core::storage::volume::Volume {
+    permguard_host_core::storage::volume::Volume::claim(
+        root,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("claimed")
+}
+
+/// The identifiers of the spaces the registry of `volume` names.
+fn named(volume: &Path) -> Vec<String> {
+    let held = claimed(volume);
+    permguard_host::spaces::VolumeSpaces::new(&held)
+        .load()
+        .expect("read")
+        .unwrap_or_default()
+        .iter()
+        .map(|space| space.identifier().to_string())
+        .collect()
+}
+
+/// `host spaces remove` of the space `plane_id`, confirmed by `confirm`, under `env`.
+fn remove(
+    dir: &Path,
+    volume: &Path,
+    plane_id: &str,
+    confirm: &str,
+    env: &[(&str, &str)],
+) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_permguard"))
+        .arg("-w")
+        .arg(dir)
+        .args(["-o", "json", "host", "spaces", "remove", "--volume"])
+        .arg(volume)
+        .args(["--space", plane_id, "--confirm", confirm])
+        .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+        .env("NO_COLOR", "1")
+        .envs(env.iter().copied())
+        .output()
+        .expect("the binary runs")
+}
+
+/// D-038: a layout goes with the last space laid out under it, so the next start finds none of a
+/// Plane the Host runs no more; while another space of the kind is there, it stays.
+#[test]
+fn a_layout_goes_with_the_last_space_that_uses_it() {
+    let root = scratch("layout");
+    let volume = root.join("volume");
+    permguard_host::spaces::testing::registered(&volume, CONTROL).expect("registered");
+    let (first, _) =
+        permguard_host::spaces::testing::registered(&volume, AUTHORITY).expect("registered");
+    let (second, _) =
+        permguard_host::spaces::testing::registered(&volume, ANOTHER).expect("registered");
+    permguard_host_core::storage::layout::Layout::open(&claimed(&volume), "authority")
+        .and_then(|layout| layout.declare(3, 7))
+        .expect("declared");
+    let served = || {
+        permguard_host_core::storage::layout::check_servable(
+            &claimed(&volume),
+            &permguard_host::keys::home::layouts(),
+        )
+        .map_err(|error| error.to_string())
+    };
+    for (space, left) in [(first, true), (second, false)] {
+        let removed = remove(
+            &root,
+            &volume,
+            &space.plane_id().to_string(),
+            &space.identifier().to_string(),
+            &[],
+        );
+        assert!(removed.status.success(), "{}", stderr(&removed));
+        assert_eq!(
+            volume.join("host/layout/authority/MANIFEST").exists(),
+            left,
+            "{}",
+            space.identifier()
+        );
+    }
+    assert_eq!(served(), Ok(()), "a Control Plane alone starts on it");
+    assert_eq!(named(&volume), [CONTROL]);
+}
+
+/// A layout this build does not know stops the removal before anything of it, as it stops a start:
+/// whose it is is not known.
+#[test]
+fn a_layout_no_plane_of_this_build_lays_out_stops_the_removal() {
+    let root = scratch("unknown-layout");
+    let volume = root.join("volume");
+    let (data, data_dir) =
+        permguard_host::spaces::testing::registered(&volume, DATA).expect("registered");
+    permguard_host_core::storage::layout::Layout::open(&claimed(&volume), "notes")
+        .and_then(|layout| layout.declare(1, 7))
+        .expect("declared");
+    let refused = remove(&root, &volume, &data.plane_id().to_string(), DATA, &[]);
+    assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("the volume lays out notes, which this build does not know"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(named(&volume), [DATA]);
+    assert!(data_dir.exists());
+}
+
+/// D-039: a removal cut at any of its steps is finished by the same command, and the Host takes the
+/// next mutation: a space the registry named still is removed whole, one it named no more loses
+/// what was left of it, its keys with it.
+#[cfg(all(unix, feature = "crash-points"))]
+#[test]
+fn a_removal_cut_half_way_is_finished_by_the_same_command() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    for (point, names) in [
+        ("mutation.numbered", true),
+        ("spaces.unlaid", true),
+        ("spaces.unnamed", false),
+        ("mutation.applied", false),
+    ] {
+        let root = scratch(&format!("cut-{}", point.replace('.', "-")));
+        let volume = root.join("volume");
+        let (control, _) =
+            permguard_host::spaces::testing::registered(&volume, CONTROL).expect("registered");
+        let (authority, authority_dir) =
+            permguard_host::spaces::testing::registered(&volume, AUTHORITY).expect("registered");
+        permguard_host_core::storage::layout::Layout::open(&claimed(&volume), "authority")
+            .and_then(|layout| layout.declare(3, 7))
+            .expect("declared");
+        let plane_id = authority.plane_id().to_string();
+        let space = authority_dir.parent().expect("the space's directory");
+        let cut = remove(
+            &root,
+            &volume,
+            &plane_id,
+            AUTHORITY,
+            &[(permguard_host_core::storage::crash::CRASH_AT, point)],
+        );
+        assert_eq!(cut.status.signal(), Some(6), "{point}: {}", stderr(&cut));
+        assert_eq!(
+            named(&volume).contains(&AUTHORITY.to_owned()),
+            names,
+            "{point}"
+        );
+        assert_eq!(space.exists(), point != "mutation.applied", "{point}");
+
+        let again = remove(&root, &volume, &plane_id, AUTHORITY, &[]);
+        assert!(again.status.success(), "{point}: {}", stderr(&again));
+        let answer: serde_json::Value = serde_json::from_slice(&again.stdout).expect("JSON");
+        let identifier = if names {
+            serde_json::json!(AUTHORITY)
+        } else {
+            serde_json::Value::Null
+        };
+        assert_eq!(answer["plane_id"], plane_id.as_str(), "{point}: {answer}");
+        assert_eq!(answer["identifier"], identifier, "{point}: {answer}");
+        assert_eq!(named(&volume), [CONTROL], "{point}");
+        assert!(!space.exists(), "{point}: nothing is left of the space");
+        assert!(!volume.join("host/layout/authority").exists(), "{point}");
+
+        let next = remove(
+            &root,
+            &volume,
+            &control.plane_id().to_string(),
+            CONTROL,
+            &[],
+        );
+        assert!(next.status.success(), "{point}: {}", stderr(&next));
+    }
+}
+
+#[cfg(all(unix, feature = "crash-points"))]
+fn copied(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("a directory");
+    for entry in std::fs::read_dir(from).expect("read") {
+        let entry = entry.expect("an entry");
+        let to = to.join(entry.file_name());
+        if entry.file_type().expect("its type").is_dir() {
+            copied(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).expect("copied");
+        }
+    }
+}
+
+/// A removal v0.4.4 left open with its space named still, and the command that finishes it cut in
+/// its turn, at each of its writes: the same command finishes it. What a start does with what
+/// v0.4.4 left is `removal_left_by_v0_4_4.rs`'s, of the all-in-one.
+#[cfg(all(unix, feature = "crash-points"))]
+#[test]
+fn a_removal_v0_4_4_left_open_is_finished_after_a_second_cut() {
+    use permguard_host_core::storage::crash::{CRASH_AT, CRASH_HIT};
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let left = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../permguard-all-in-one/tests/fixtures/legacy/v0.4.4-space-removal");
+    let plane_id = std::fs::read_to_string(left.join("named.plane_id")).expect("the space");
+    let plane_id = plane_id.trim();
+    let mut named_still = 0;
+    for point in ["view.temp_written", "mutation.committed"] {
+        for hit in 1.. {
+            let root = scratch(&format!("v0-4-4-{}-{hit}", point.replace('.', "-")));
+            let volume = root.join("volume");
+            copied(&left.join("named"), &volume);
+            let cut = remove(
+                &root,
+                &volume,
+                plane_id,
+                AUTHORITY,
+                &[(CRASH_AT, point), (CRASH_HIT, &hit.to_string())],
+            );
+            if cut.status.success() {
+                break;
+            }
+            assert_eq!(cut.status.signal(), Some(6), "{}", stderr(&cut));
+            named_still += usize::from(named(&volume) == [AUTHORITY]);
+            let again = remove(&root, &volume, plane_id, AUTHORITY, &[]);
+            let gone = again.status.code() == Some(64) && stderr(&again).contains("holds no space");
+            assert!(
+                again.status.success() || gone,
+                "{point} {hit}: {}",
+                stderr(&again)
+            );
+            assert!(named(&volume).is_empty(), "{point} {hit}");
+            assert!(!volume.join("spaces").join(plane_id).exists());
+            let engine = permguard_host::operations::mutation::Mutations::open_offline(
+                &claimed(&volume),
+                permguard_host::membership::registry(),
+                "test",
+            )
+            .expect("the journal opens");
+            assert!(engine.open_intents().is_empty(), "{point} {hit}");
+        }
+    }
+    assert!(named_still > 0, "one cut came before the registry");
 }

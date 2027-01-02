@@ -22,6 +22,8 @@ use permguard_core::audit::Fact;
 use permguard_core::security::{SecuritySeq, Taken};
 use serde::{Deserialize, Serialize};
 
+use crate::audit::record::FactValue;
+use crate::audit::trail::{self, TrailStore};
 use crate::authz::held::HeldStore;
 use crate::keys::ring::Ring;
 use crate::operations::mutation::Applying;
@@ -137,6 +139,32 @@ pub fn record(
             )
             .with_facts(&facts),
     )
+}
+
+/// The space whose removal the operation `operation_id` recorded in `trail`, the Host's `security`
+/// trail, by its plane id; `None` when it recorded none.
+pub fn space_removed_by(
+    trail: &dyn TrailStore,
+    operation_id: &permguard_host_core::ids::OperationId,
+) -> Result<Option<PlaneId>, String> {
+    // The newest day first: an operation left open is the last one the Host began.
+    for day in trail::days(trail)
+        .map_err(|error| error.to_string())?
+        .iter()
+        .rev()
+    {
+        for record in trail::read_written(trail, day).map_err(|error| error.to_string())? {
+            if record.action == SPACE_REMOVED
+                && record.operation_id.as_ref() == Some(operation_id.as_bytes())
+                && let Some(FactValue::Text(removed)) = record.facts.get("removed")
+            {
+                return PlaneId::parse(removed).map(Some).ok_or_else(|| {
+                    format!("the record of a space removed names no plane id: `{removed}`")
+                });
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn decode_trusted(record: &[u8]) -> Result<Mutation, String> {

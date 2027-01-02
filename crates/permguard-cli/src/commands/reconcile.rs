@@ -328,7 +328,13 @@ pub fn reconcile_command(
             rings: rings.clone(),
             remove_space: Arc::new({
                 let root = held.root().to_path_buf();
-                move |plane_id| permguard_host::spaces::remove_on_volume(&root, plane_id)
+                move |plane_id| {
+                    permguard_host::spaces::remove_on_volume(
+                        &root,
+                        &super::offline_ops::plane_rules(),
+                        plane_id,
+                    )
+                }
             }),
         })),
     };

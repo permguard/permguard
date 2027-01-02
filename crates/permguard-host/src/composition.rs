@@ -269,7 +269,6 @@ pub struct Declaration {
     coordinates_registrations: bool,
     feeds_trust: bool,
     presented: Vec<RingId>,
-    layouts: Vec<(&'static str, u16)>,
     storage: Option<crate::spaces::rules::StorageRules>,
     tenants: Option<TenantsHeld>,
     spool: Option<Spool>,
@@ -641,19 +640,10 @@ impl Declaration {
         self
     }
 
-    /// Declares that this Plane lays its state out on a volume as `subsystem`, at `version`, under
-    /// `host/layout/<subsystem>/MANIFEST`: the start serves a volume laying it out at that version
-    /// alone (`req1-iam-community.md` Files on the volume).
-    pub fn lays_out(mut self, subsystem: &'static str, version: u16) -> Self {
-        if !self.layouts.iter().any(|(known, _)| *known == subsystem) {
-            self.layouts.push((subsystem, version));
-        }
-        self
-    }
-
-    /// Declares this Plane's part in a backup and in a restore, in the space it runs in: what it
-    /// writes there past the backup's barrier, and whether a restore for disaster recovery leaves
-    /// it awaiting a reconcile. The CLI's offline commands read the same rules from the Plane's
+    /// Declares this Plane's part in a backup, in a restore and in the removal of the space it runs
+    /// in: what it writes there past the backup's barrier, whether a restore for disaster recovery
+    /// leaves it awaiting a reconcile, and the layouts it lays out on a volume, of which the start
+    /// serves the version it reads alone (`req1-iam-community.md` Files on the volume). The CLI's offline commands read the same rules from the Plane's
     /// crate, so a Plane states them once, as a constant.
     pub fn storage(mut self, rules: crate::spaces::rules::StorageRules) -> Self {
         self.storage = Some(rules);
@@ -898,7 +888,7 @@ impl Declaration {
     /// The layouts this Plane lays out on a volume, each with the one version it reads: what the
     /// start checks every manifest of the volume against, beside the Host's own.
     pub fn own_layouts(&self) -> &[(&'static str, u16)] {
-        &self.layouts
+        self.storage.map_or(&[], |rules| rules.layouts)
     }
 }
 

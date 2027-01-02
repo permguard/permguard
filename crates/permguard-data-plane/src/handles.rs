@@ -65,6 +65,7 @@ pub const STORAGE: StorageRules = StorageRules {
         permguard_stream::engine::producer::meanwhile::PRODUCED,
     ],
     awaits_reconcile: false,
+    layouts: &[],
 };
 
 /// The fences a Data Plane holds of its coordinator, replaced at each round. A later one is no other
