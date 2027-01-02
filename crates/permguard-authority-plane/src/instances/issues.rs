@@ -550,18 +550,30 @@ fn a_token_waits_for_a_list_only_when_every_one_is_held_on_postgresql() {
     }
     drop(held);
 
-    let held = holding_lists(&beside, OPEN_LISTS as i64);
     let before = beside.tokens().len();
+    issued_while_every_list_fills(&beside, 2);
+    assert_eq!(beside.tokens().len(), before + 2);
+    assert!(beside.open_lists() <= OPEN_LISTS);
+    entries_never_repeat(&beside.tokens());
+    assert_eq!(beside.retried(), 0, "a token is never run again");
+}
+
+/// Issues `many` tokens at once on the two replicas, each of which waits for a list while every open
+/// one is held, then has each list filled by who held it. Each is bounded, so a test that fails ends.
+fn issued_while_every_list_fills(beside: &Beside, many: usize) {
+    let held = holding_lists(beside, OPEN_LISTS as i64);
     std::thread::scope(|scope| {
-        let issues: Vec<_> = [0, 1]
-            .map(|replica| {
-                let store = beside.store(replica);
-                scope.spawn(move || store.issue(draft(), NOW))
+        let issues: Vec<_> = (0..many)
+            .map(|at| {
+                let store = beside.store(at % 2);
+                scope.spawn(move || {
+                    permguard_core::statement_bound::within(Duration::from_secs(60), || {
+                        store.issue(draft(), NOW)
+                    })
+                })
             })
-            .into_iter()
             .collect();
-        waiting_for(&beside.third, &held, 2);
-        // Every list filled by who held it.
+        waiting_for(&beside.third, &held, many as i64);
         held.execute(
             "UPDATE permguard_authority_lists SET drawn = $1, open = false WHERE open",
             &[&(ENTRIES as i32)],
@@ -573,10 +585,29 @@ fn a_token_waits_for_a_list_only_when_every_one_is_held_on_postgresql() {
             assert!(token.index < ENTRIES as u64, "{token:?}");
         }
     });
-    assert_eq!(beside.tokens().len(), before + 2);
-    assert!(beside.open_lists() <= OPEN_LISTS);
+}
+
+/// D-048: tokens that waited for lists filled meanwhile wait for each other at no time. A list found
+/// closed once it is locked would stay locked while the next is waited for, and two tokens would
+/// each hold what the other waits for: the database would end one, to be run again.
+#[test]
+fn tokens_that_waited_for_lists_filled_meanwhile_hold_none_of_them_on_postgresql() {
+    const ROUNDS: usize = 6;
+    const ASKED: usize = 6;
+    let Some(beside) = Beside::new(
+        "tokens_that_waited_for_lists_filled_meanwhile_hold_none_of_them_on_postgresql",
+        1,
+    ) else {
+        return;
+    };
+    for round in 0..ROUNDS {
+        while beside.open_lists() < OPEN_LISTS {
+            beside.store(0).issue(draft(), NOW).expect("a token");
+        }
+        issued_while_every_list_fills(&beside, ASKED);
+        assert_eq!(beside.retried(), 0, "round {round}: a token is run again");
+    }
     entries_never_repeat(&beside.tokens());
-    assert_eq!(beside.retried(), 0, "a token is never run again");
 }
 
 /// D-048: the last entry of every open list, asked for by many at once, is given once, and the

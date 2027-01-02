@@ -38,7 +38,11 @@
 //! | 6     | the row of a list                            | every one                                            | the list's next entry                 |
 //!
 //! The opening of a list is waited for only when no list is open, and a list's row only when every
-//! open one is held.
+//! open one is held. Two things keep the sixth lock in order, since an issue may wait for several
+//! rows before one gives it an entry. A row is locked before it is judged, so one found closed by
+//! then, waited for or not, stays locked: each choice runs under a savepoint, gone back to when it
+//! gives nothing. And the rows waited for in one choice are waited for by `list_id`, every issue in
+//! the same order.
 //!
 //! Nothing is kept in memory. A token is issued inside the unit of work its caller holds, and a
 //! status is changed inside the operation's transaction.
@@ -436,11 +440,13 @@ fn draw(
 ) -> Result<([u8; 16], u64), Failure<TokenError>> {
     for _ in 0..CHOICES {
         open_one(unit, plane, now)?;
-        // One nobody holds, and one another issue holds, waited for, only when all are.
-        for wait in ["SKIP LOCKED", ""] {
-            if let Some(drawn) = draw_from(unit, plane, expires_at, wait)? {
+        for held in [Held::PassedOver, Held::WaitedFor] {
+            unit.mark(CHOICE)?;
+            if let Some(drawn) = draw_from(unit, plane, expires_at, held)? {
                 return Ok(drawn);
             }
+            // With the locks of the lists it found closed.
+            unit.back_to(CHOICE)?;
         }
     }
     Err(Failure::Refused(TokenError::Unavailable(format!(
@@ -506,15 +512,30 @@ fn open_one(unit: &Unit, plane: &[u8], now: u64) -> Result<(), Failure<TokenErro
 /// What the lock a list is opened under is of.
 const OPENING: &str = "opening";
 
-/// Chooses an open list of the space `plane` at random and draws its next entry, in one statement:
-/// `None` when no open list is left to choose. `wait` says what is done of a list another issue
-/// holds: passed over, or waited for, and then read as that issue left it.
+/// The savepoint one choice of a list runs under.
+const CHOICE: &str = "choice";
+
+/// What is done of a list another issue holds.
+#[derive(Debug, Clone, Copy)]
+enum Held {
+    /// Another is chosen, at random: the open lists are drawn from alike.
+    PassedOver,
+    /// Waited for, and then read as that issue left it, the lists by their ids.
+    WaitedFor,
+}
+
+/// Chooses an open list of the space `plane` and draws its next entry, in one statement: `None`
+/// when no open list is left to choose, and the unit may then hold the rows of closed ones.
 fn draw_from(
     unit: &Unit,
     plane: &[u8],
     expires_at: u64,
-    wait: &str,
+    held: Held,
 ) -> Result<Option<([u8; 16], u64)>, Failure<TokenError>> {
+    let (order, wait) = match held {
+        Held::PassedOver => ("random()", "SKIP LOCKED"),
+        Held::WaitedFor => ("list_id", ""),
+    };
     let drawn = unit.query_opt(
         &format!(
             "UPDATE permguard_authority_lists
@@ -523,7 +544,7 @@ fn draw_from(
              WHERE plane_id = $1 AND list_id = (
                  SELECT list_id FROM permguard_authority_lists
                  WHERE plane_id = $1 AND open
-                 ORDER BY random() LIMIT 1 FOR UPDATE {wait})
+                 ORDER BY {order} LIMIT 1 FOR UPDATE {wait})
              RETURNING list_id, drawn - 1"
         ),
         &[&plane, &(ENTRIES as i32), &kept(expires_at)?],

@@ -49,7 +49,9 @@ pub(crate) fn issue_under_way(
         .expect("the turn of an issue")
 }
 
-/// Waits until `many` sessions of the server wait for what the unit `held` holds.
+/// Waits until `many` sessions of the server wait for what the unit `held` holds, each for it or
+/// for a session that waits for it in turn: of two that wait for one row, the second waits for the
+/// first.
 pub(crate) fn waiting_for(
     database: &permguard_postgres::Database,
     held: &permguard_postgres::Unit,
@@ -64,7 +66,12 @@ pub(crate) fn waiting_for(
         let waiting = database
             .write(|unit| {
                 unit.query_one(
-                    "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                    "WITH RECURSIVE waiting(pid) AS (
+                         SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+                         UNION
+                         SELECT a.pid FROM pg_stat_activity a, waiting w
+                         WHERE w.pid = ANY(pg_blocking_pids(a.pid)))
+                     SELECT count(*) FROM waiting",
                     &[&holder],
                 )
                 .map(|row| row.get::<_, i64>(0))
