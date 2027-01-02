@@ -970,11 +970,40 @@ fn awaiting_of(value: Value) -> Result<Awaiting, String> {
     })
 }
 
-/// The generation of the restore the volume's marker records, as the Host hands it to its Planes:
-/// a restored Authority Plane issues no token toward an Audit or Inventory Plane until it has read
-/// the Platform Plane's document again (`req1-iam-community.md` Changing the Audit Plane).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Restored(pub u64);
+/// The restore the Host's marker records, as the Host hands it to its Planes: a restored Authority
+/// Plane issues no token toward an Audit or Inventory Plane until it has read the Platform Plane's
+/// document again (`req1-iam-community.md` Changing the Audit Plane), and a restored Control Plane
+/// counts from no sooner than it serves what the one it replaces was told past the snapshot
+/// (`req-005-plane-isolation.md`, D-058).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restored {
+    /// The generation of the fence the restore ran under.
+    pub generation: u64,
+    since: BTreeMap<PlaneId, u64>,
+}
+
+impl Restored {
+    /// What `marker` says to the Planes.
+    pub fn of(marker: &Marker) -> Self {
+        let since = marker.awaiting.iter().map(|space| {
+            let settled = marker
+                .settled(space.plane_id)
+                .map_or(0, |settled| settled.at);
+            (space.plane_id, settled.max(marker.at))
+        });
+        Self {
+            generation: marker.generation,
+            since: since.collect(),
+        }
+    }
+
+    /// Since when the Plane restored in the space `plane_id` may serve, seconds since the epoch: when
+    /// `restore reconcile` settled the space, and no sooner than the restore. No later start moves it.
+    /// `None` for a space the restore did not bring back.
+    pub fn serves_since(&self, plane_id: PlaneId) -> Option<u64> {
+        self.since.get(&plane_id).copied()
+    }
+}
 
 /// Where the Host keeps its restore marker and the receipt a `clone` run spent: the volume's
 /// `host/RESTORE` and `host/RESTORE-SPENT` here, and `postgresql-s3`'s with the Host's shared
@@ -1920,6 +1949,16 @@ mod tests {
         assert!(named("trail_forked", "trail_mended").is_err());
         assert!(!read.awaits(one) && !read.awaits(two));
         assert!(held.awaits(one), "the marker before it still waits");
+        let restored = Restored::of(&read);
+        assert_eq!(restored.generation, read.generation);
+        assert_eq!(restored.serves_since(one), Some(1_800_000_200));
+        assert_eq!(restored.serves_since(two), Some(1_800_000_100));
+        assert_eq!(
+            restored.serves_since(PlaneId::from_bytes([3; 16])),
+            None,
+            "a space the restore did not bring back"
+        );
+        assert_eq!(Restored::of(&held).serves_since(one), Some(held.at));
         assert_eq!(
             read.settled(one).map(|space| space.settlement.as_str()),
             Some("reconciled")

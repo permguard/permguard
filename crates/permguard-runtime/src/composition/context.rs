@@ -316,9 +316,8 @@ impl Composition {
                 .context("reading the restore of the shared backend")?,
         };
         if let Some(restored) = &restored {
-            server = server.with_extension(Arc::new(permguard_host::restore::Restored(
-                restored.generation,
-            )));
+            server =
+                server.with_extension(Arc::new(permguard_host::restore::Restored::of(restored)));
         }
         // Who this Host and each Plane it runs are, from their credentials: what a token's `aud`
         // must name for their listeners to admit it (One audience a Plane).

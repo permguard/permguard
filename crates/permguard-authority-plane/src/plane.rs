@@ -665,7 +665,7 @@ fn compose(
         successions: Some(successions),
         restored: context
             .extension::<permguard_host::restore::Restored>()
-            .map(|restored| restored.0),
+            .map(|restored| restored.generation),
         max_staleness: config.revocation_max_staleness().as_secs(),
         max_clock_skew: config.time_max_clock_skew().as_secs(),
         dual_control: config

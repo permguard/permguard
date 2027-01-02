@@ -25,6 +25,9 @@
 //! A backup of a Control Plane's server taken while its member is at work verifies as consistent, on a
 //! volume and on `postgresql-s3`.
 //!
+//! A replica that went on mirroring from a Control Plane lost past its last backup is not excluded as
+//! `expired` from the one restored in its place while it still decides, on both.
+//!
 //! And a Host of its own Control Plane and a Data Plane that follows another: what an ended
 //! membership left outlives a collection, and reaches the Control Plane the Data Plane follows.
 
@@ -1160,6 +1163,8 @@ fn an_offline_command_line_in_a_process_of_its_own() {
 /// run and the view's name.
 #[cfg(unix)]
 trait Kept {
+    /// What is kept at one moment, whole.
+    type Snapshot;
     /// What `backup verify` names the replay slots, the mirror rounds and the views of a run by: a
     /// part of each path.
     const NAMED: [&'static str; 3];
@@ -1175,6 +1180,11 @@ trait Kept {
     fn view(&self, run: &str, name: &str) -> Option<Vec<u8>>;
     /// Keeps `bytes` as the view `name` of `run`, or none.
     fn keep_view(&self, run: &str, name: &str, bytes: Option<&[u8]>);
+    /// Takes what is kept, the server stopped.
+    fn take(&self) -> Self::Snapshot;
+    /// Puts `snapshot` back in place of what is kept, the server stopped, as the storage of a lost
+    /// one is restored: its fence raised, for the restore that follows.
+    fn put_back(&self, snapshot: Self::Snapshot);
 }
 
 /// [`Kept`] on the volume: a run named by its directory below `spaces`.
@@ -1197,10 +1207,22 @@ impl OnAVolume {
     fn run_at(&self, run: &str) -> permguard_host_core::storage::Dir {
         permguard_host_core::storage::Dir::open(&self.spaces().join(run)).expect("its directory")
     }
+
+    /// The directories of the volume the server writes, apart from what this test gives it.
+    fn held(&self) -> Vec<String> {
+        let entries = std::fs::read_dir(&self.0).expect("the volume");
+        entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| !matches!(name.as_str(), "tls" | "cli"))
+            .collect()
+    }
 }
 
 #[cfg(unix)]
 impl Kept for OnAVolume {
+    type Snapshot = std::path::PathBuf;
     const NAMED: [&'static str; 3] = ["/members/replay/", "/data/fences/rounds/", "/consumer/"];
 
     fn snapshot(&self) -> [String; 2] {
@@ -1261,6 +1283,41 @@ impl Kept for OnAVolume {
             None => std::fs::remove_file(self.spaces().join(run).join(name)).expect("removed"),
         }
     }
+
+    fn take(&self) -> Self::Snapshot {
+        let snapshot = self.0.with_extension("snapshot");
+        for held in self.held() {
+            copied(&self.0.join(&held), &snapshot.join(&held));
+        }
+        snapshot
+    }
+
+    fn put_back(&self, snapshot: Self::Snapshot) {
+        for held in self.held() {
+            std::fs::remove_dir_all(self.0.join(held)).expect("removed");
+        }
+        copied(&snapshot, &self.0);
+        let boot = permguard_host_core::records::Boot::decode(
+            &std::fs::read(self.0.join("host/identity/BOOT")).expect("a start recorded"),
+        )
+        .expect("a BOOT");
+        permguard_host_core::storage::volume::set_claim(&self.0, boot.generation + 1)
+            .expect("claimed");
+    }
+}
+
+/// Copies the tree `from` to `to`.
+#[cfg(unix)]
+fn copied(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("its directory");
+    for entry in std::fs::read_dir(from).expect("the tree").flatten() {
+        let (from, to) = (entry.path(), to.join(entry.file_name()));
+        if from.is_dir() {
+            copied(&from, &to);
+        } else {
+            std::fs::copy(&from, &to).expect("copied");
+        }
+    }
 }
 
 /// [`Kept`] in the tables of a schema of its own, under the configuration at `config`.
@@ -1281,6 +1338,8 @@ impl InTables {
 
 #[cfg(unix)]
 impl Kept for InTables {
+    /// The rows of each table, as JSON.
+    type Snapshot = Vec<(String, String)>;
     const NAMED: [&'static str; 3] = [
         "database/permguard_member_documents/",
         "database/permguard_fence_rounds/",
@@ -1366,6 +1425,86 @@ impl Kept for InTables {
             ),
         }
     }
+
+    fn take(&self) -> Self::Snapshot {
+        let taken = self.database.write(|unit| {
+            let tables = unit.query(
+                "SELECT table_name::text FROM information_schema.tables
+                 WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'",
+                &[],
+            )?;
+            let rows = |table: String| {
+                let row = unit.query_one(
+                    &format!("SELECT coalesce(jsonb_agg(t), '[]')::text FROM \"{table}\" t"),
+                    &[],
+                )?;
+                Ok((table, row.get(0)))
+            };
+            tables.iter().map(|row| rows(row.get(0))).collect()
+        });
+        taken.expect("read")
+    }
+
+    fn put_back(&self, snapshot: Self::Snapshot) {
+        let put = self.database.write(|unit| {
+            // As a dump is loaded: no foreign key is checked row by row.
+            unit.batch_execute("SET LOCAL session_replication_role = replica")?;
+            for (table, _) in &snapshot {
+                unit.execute(&format!("DELETE FROM \"{table}\""), &[])?;
+            }
+            for (table, rows) in &snapshot {
+                unit.execute(
+                    &format!(
+                        "INSERT INTO \"{table}\" OVERRIDING SYSTEM VALUE
+                         SELECT * FROM jsonb_populate_recordset(NULL::\"{table}\", $1::text::jsonb)"
+                    ),
+                    &[rows],
+                )?;
+            }
+            Ok(())
+        });
+        put.expect("written");
+    }
+}
+
+/// [`Followed::start`] on `postgresql-s3`, in a schema and under a prefix of the test's own, for
+/// `test`: `None` where no server is given to it. The schema goes away with the last of them.
+#[cfg(unix)]
+fn followed_in_tables(
+    scratch: &Scratch,
+    test: &str,
+) -> Option<(
+    Followed,
+    InTables,
+    permguard_host_postgres::testing::Scratch,
+)> {
+    let server = permguard_host_postgres::testing::server(test)?;
+    let bucket = permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled)?;
+    let schema = permguard_host_postgres::testing::scratch_for(
+        &server,
+        2,
+        &permguard_cli::backend::OWNERS
+            .iter()
+            .map(|owner| owner.schema)
+            .collect::<Vec<_>>(),
+    );
+    let database =
+        permguard_host_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
+    let bucket = permguard_s3::Config {
+        prefix: format!("followed-{}-{}/", std::process::id(), schema.schema),
+        ..bucket
+    };
+    let followed = Followed::start_on(scratch, &|volume| {
+        // The keys' and the secrets' section is the one every Host of these tests has.
+        let storage = hosts::shared_storage(volume, &database, &bucket);
+        let keys = storage.find("operations:\n").expect("its section");
+        storage[..keys].to_owned()
+    });
+    let kept = InTables {
+        database: schema.database.clone(),
+        config: followed.first.join("config.yml"),
+    };
+    Some((followed, kept, schema))
 }
 
 /// A backup of the server `followed` while the Data Plane that follows it is at work: once the barrier
@@ -1574,40 +1713,195 @@ fn sec_042_a_backup_taken_while_a_member_is_at_work_is_consistent() {
 #[cfg(unix)]
 #[test]
 fn sec_042_a_backup_taken_while_a_member_is_at_work_is_consistent_on_postgresql_and_s3() {
+    let scratch = Scratch::new("backup-at-work-shared");
     let test =
         "sec_042_a_backup_taken_while_a_member_is_at_work_is_consistent_on_postgresql_and_s3";
-    let (Some(server), Some(bucket)) = (
-        permguard_host_postgres::testing::server(test),
-        permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled),
-    ) else {
+    let Some((followed, kept, _schema)) = followed_in_tables(&scratch, test) else {
         return;
     };
-    let schema = permguard_host_postgres::testing::scratch_for(
-        &server,
-        2,
-        &permguard_cli::backend::OWNERS
-            .iter()
-            .map(|owner| owner.schema)
-            .collect::<Vec<_>>(),
-    );
-    let database =
-        permguard_host_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
-    let bucket = permguard_s3::Config {
-        prefix: format!("at-work-{}-{}/", std::process::id(), schema.schema),
-        ..bucket
-    };
-    let scratch = Scratch::new("backup-at-work-shared");
-    let followed = Followed::start_on(&scratch, &|volume| {
-        // The keys' and the secrets' section is the one every Host of these tests has.
-        let storage = hosts::shared_storage(volume, &database, &bucket);
-        let keys = storage.find("operations:\n").expect("its section");
-        storage[..keys].to_owned()
-    });
-    let kept = InTables {
-        database: schema.database.clone(),
-        config: followed.first.join("config.yml"),
-    };
     a_backup_of_a_coordinator_at_work_is_consistent(&scratch, followed, &kept);
+}
+
+/// A replica is excluded as `expired` only once what the lost Control Plane was told of it has passed
+/// too (D-058): the server `followed` is restored from a snapshot an hour old while the Data Plane that
+/// follows it, which went on mirroring from it past the snapshot, cannot reach the restored one. Its
+/// round of the snapshot is long past its `expire_after`, and it still decides: the barrier counts
+/// from when the restored Control Plane was let serve, on every start since.
+#[cfg(unix)]
+fn a_replica_of_a_lost_control_plane_is_not_excluded_while_it_may_serve<K: Kept>(
+    scratch: &Scratch,
+    followed: Followed,
+    kept: &K,
+) {
+    const EXPIRE_AFTER: u64 = 600;
+    let second = followed.second(scratch, "second");
+    let Followed {
+        running,
+        cli,
+        first,
+        platform,
+        authority,
+        billing,
+        peer,
+        zone,
+        ledger,
+        ..
+    } = followed;
+    let data_port = hosts::free_port();
+    let logs = [first.as_path(), second.as_path()];
+    std::fs::write(
+        second.join("config.yml"),
+        format!(
+            "{}dataPlane:\n{}",
+            hosts::host_config(
+                hosts::free_port(),
+                None,
+                "[data]",
+                &hosts::platform_reader(platform)
+            ),
+            hosts::data_plane("billing-dp-01", data_port, peer, BILLING)
+                .replace("interval: 1s", "interval: 1s, expire_after: 10m"),
+        ),
+    )
+    .expect("written");
+    let _replica = hosts::start(&second);
+    // With a token of its own each time: a restore revokes every key of the tokens before it.
+    let decides = || {
+        let token = developer_toward(&first, authority, BILLING_DP);
+        hosts::wait_until(&logs, "a decision of the replica", || {
+            decided(&first, data_port, &token, &zone, &ledger).is_ok()
+        });
+    };
+    decides();
+    hosts::wait_until(&logs, "a round kept", || kept.round().is_some());
+
+    running.stop();
+    let snapshot = kept.take();
+    let at = kept.round().expect("its round")["at"].clone();
+    let lost = hosts::start(&first);
+    hosts::wait_until(&logs, "a round past the snapshot", || {
+        kept.round().is_some_and(|round| round["at"] != at)
+    });
+    lost.stop();
+
+    kept.put_back(snapshot);
+    let mut round = kept.round().expect("the round of the snapshot");
+    assert_eq!(round["expire_after"], EXPIRE_AFTER);
+    round["at"] = (round["at"].as_u64().expect("a time") - 3600).into();
+    let [host_id, replica] = ["host_id", "plane_id"].map(|name| round[name].as_str().expect("one"));
+    kept.keep_round(host_id, replica, Some(&round.to_string()));
+    // The restored server answers at another address, where the replica does not look.
+    let config = std::fs::read_to_string(first.join("config.yml")).expect("its configuration");
+    let moved = config.replace(
+        &format!("peer:\n  addr: 127.0.0.1:{peer}"),
+        &format!("peer:\n  addr: 127.0.0.1:{}", hosts::free_port()),
+    );
+    assert_ne!(moved, config);
+    std::fs::write(first.join("config.yml"), moved).expect("written");
+    let plan = first.join("restore.plan").display().to_string();
+    let offline = |args: &[&str]| {
+        let [flag, at] = kept.snapshot();
+        let config = first.join("config.yml").display().to_string();
+        let mut line = args.to_vec();
+        line.extend([flag.as_str(), at.as_str()]);
+        if flag != "--server-config" {
+            line.extend(["--server-config", &config]);
+        }
+        hosts::offline_report(OFFLINE, &first, &line)
+    };
+    offline(&[
+        "restore",
+        "plan",
+        "--mode",
+        "dr",
+        "--reason",
+        "the server is lost",
+        "--out",
+        &plan,
+    ]);
+    offline(&["restore", "run", "--mode", "dr", "--confirm-file", &plan]);
+    let before = permguard_core::time::unix_now();
+    offline(&[
+        "restore",
+        "reconcile",
+        "--accept-risk",
+        "no Audit Plane in this test",
+        "--operator",
+        "mario",
+    ]);
+    let after = permguard_core::time::unix_now();
+
+    let exclude = || {
+        let answered = cli.toward(
+            BILLING,
+            billing,
+            &[
+                "tenants",
+                "fence",
+                "exclude",
+                "platform",
+                "--data-plane",
+                BILLING_DP,
+                "--barrier",
+                "expired",
+            ],
+        );
+        decides();
+        assert_ne!(answered.status, 0, "excluded while it decides");
+        assert_eq!(answered.code, "barrier_unmet", "{}", answered.said);
+        answered.said
+    };
+    let restored = hosts::start(&first);
+    hosts::wait_until(&logs, "the tenant fenced", || {
+        let line = ["tenants", "fence", "platform", "--state", "deleting"];
+        cli.toward(BILLING, billing, &line).status == 0
+    });
+    let said = exclude();
+    let holds_from = said
+        .rsplit("only after ")
+        .next()
+        .and_then(|rest| rest.split_once('Z'))
+        .map(|(at, _)| format!("{at}Z"))
+        .expect("when it holds");
+    // `time.max_clock_skew` is 30 seconds unset.
+    assert!(
+        (before..=after).any(|settled| {
+            let at = i64::try_from(settled + EXPIRE_AFTER + 30).expect("a time");
+            permguard_core::time::to_rfc3339(at) == holds_from
+        }),
+        "{said}"
+    );
+    restored.stop();
+
+    // A later start moves nothing.
+    let _again = hosts::start(&first);
+    hosts::wait_until(&logs, "the Control Plane again", || {
+        let line = ["tenants", "fence", "status", "platform"];
+        cli.toward(BILLING, billing, &line).status == 0
+    });
+    assert!(exclude().contains(&holds_from), "{holds_from}");
+}
+
+/// D-058 on a volume (SEC-038).
+#[cfg(unix)]
+#[test]
+fn sec_038_a_replica_of_a_lost_control_plane_is_not_excluded_while_it_may_serve() {
+    let scratch = Scratch::new("restored-rounds");
+    let followed = Followed::start(&scratch);
+    let kept = OnAVolume(followed.first.clone());
+    a_replica_of_a_lost_control_plane_is_not_excluded_while_it_may_serve(&scratch, followed, &kept);
+}
+
+/// D-058 on `postgresql-s3` (SEC-038).
+#[cfg(unix)]
+#[test]
+fn sec_038_a_replica_of_a_lost_control_plane_is_not_excluded_on_postgresql_and_s3() {
+    let scratch = Scratch::new("restored-rounds-shared");
+    let test = "sec_038_a_replica_of_a_lost_control_plane_is_not_excluded_on_postgresql_and_s3";
+    let Some((followed, kept, _schema)) = followed_in_tables(&scratch, test) else {
+        return;
+    };
+    a_replica_of_a_lost_control_plane_is_not_excluded_while_it_may_serve(&scratch, followed, &kept);
 }
 
 /// A Host running a Control Plane of its own and a Data Plane that follows another: every record

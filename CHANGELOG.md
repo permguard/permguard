@@ -287,6 +287,11 @@ is cut.
 
 ### Fixed
 
+- **After a restore, a replica that may still serve a tenant is no longer excluded as `expired`.**
+  `permguard tenants fence exclude --barrier expired` read the replica's last mirror round alone, and a Control Plane restored for disaster recovery holds the rounds of its snapshot: a Data Plane that went on mirroring from the lost one could be excluded, and the tenant deleted, while it still decided from its mirrors.
+  The barrier now counts from no sooner than the moment `restore reconcile` settled the Control Plane's space, on a volume and on `postgresql-s3`, and answers `barrier_unmet` with when it holds.
+  Two things past the snapshot cannot be known there, and `website/command-line/operations.md` says what to look at: a longer `dataPlane.mirrors.expire_after`, and a Data Plane that began to mirror the tenant.
+  For Rust callers, `permguard_host::restore::Restored` is made with `Restored::of` and has the field `generation`, and the Control Plane's `Fences` has the field `restored`.
 - **On `postgresql-s3`, a task session opened or closed while a backup is taken no longer makes `backup verify` say `crash_consistent`.**
   A session says which member is connected now and means nothing in a restored database, so no manifest binds the sessions.
 - **The chart names a section of an `extraConfig` given as null.**

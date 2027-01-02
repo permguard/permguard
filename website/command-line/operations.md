@@ -1343,8 +1343,13 @@ permguard tenants fence exclude 1048293746102938 \
 
 A participant is every replica that has mirrored a zone of the tenant, or held a session of a membership that covers it; it stays listed until it is cleaned or excluded, whatever happens to its memberships.
 `stopped` is the replica stopped, as the operator states it, recorded with the name; `expired` holds once its last mirror round is older, on the Control Plane's clock, than the `expire_after` it reported plus `time.max_clock_skew`.
+After a `dr` restore, `expired` counts from no sooner than the moment `restore reconcile` settled the Control Plane's space: the replica may have run rounds with the lost Control Plane after the snapshot.
 An exclusion revokes no membership.
 Under `operations.dual_control` (`regulated`) a `stopped` exclusion asked without `--plan` is planned and refused `plan_approvals_missing`, naming the plan; another principal holding `tenants.fence` approves it with `tenants fence approve`, and the same exclusion runs again with `--plan`.
+
+The restored Control Plane knows nothing else of what came after the snapshot, so look at two things before excluding a replica or deleting a tenant there.
+If the `dataPlane.mirrors.expire_after` of a Data Plane was made longer after the snapshot, wait that long after the reconcile, or stop the replica and exclude it as `stopped`.
+If a Data Plane began to mirror the tenant after the snapshot, `status` does not list it until its next mirror round: wait for that round, or stop it.
 
 Deleting a tenant runs in this order: fence it `deleting`, detach the assignments that name it but the member assignments of the Data Planes' identities, retire its Identity Sources, release its holds, delete its ledgers and zones, wait until `status` shows every replica cleaned or excluded, revoke the grants and memberships that name it, then `gc tenant` on each Control Plane and, last, on the Authority Plane.
 

@@ -318,6 +318,74 @@ fn sec_038_each_replica_acknowledges_for_itself_and_stays_a_participant() {
     );
 }
 
+/// D-058 (SEC-038): on a restored Control Plane a replica's round may be older than the last it ran
+/// with the one it replaces, so an `expired` barrier counts from no sooner than it serves; a round run
+/// since counts from itself, and a replica that reported no `expire_after` is not excluded for it.
+#[test]
+fn sec_038_an_expired_barrier_counts_from_when_a_restored_control_plane_serves() {
+    let root = scratch("restored");
+    let unrestored = fences(&root);
+    let admin = administrator();
+    let dp = "permguard://cluster.local/global/local-region/platform/data-plane/dp-01";
+    let tenant = Tenant::parse("2000000000000170").expect("a tenant");
+    let reached: BTreeSet<Tenant> = std::iter::once(tenant).collect();
+    unrestored
+        .round(host(1), &report("p1", Vec::new()), &reached)
+        .expect("a round");
+    unrestored
+        .set(
+            &admin,
+            tenant,
+            FenceState::Deleting,
+            None,
+            &Idempotency::keyed("d"),
+        )
+        .expect("deleting");
+    let ran = |at: u64, expire_after: Option<u64>| {
+        unrestored
+            .store
+            .record_round(&Round {
+                host_id: host(1),
+                plane_id: "p1".to_owned(),
+                data_plane: dp.to_owned(),
+                at,
+                expire_after,
+            })
+            .expect("kept");
+    };
+    let excluded = |since: Option<u64>, key: &str| {
+        let fences = Fences {
+            restored: since,
+            ..(*unrestored).clone()
+        };
+        fences.exclude(
+            &admin,
+            tenant,
+            dp,
+            None,
+            Barrier::Expired,
+            None,
+            &Idempotency::keyed(key),
+        )
+    };
+    let now = permguard_core::time::unix_now();
+
+    // `time.max_clock_skew` is 30 seconds here.
+    for (key, since, at, expire_after) in [
+        ("just restored", now, 1_000, Some(600)),
+        ("inside the bound since", now - 500, 1_000, Some(600)),
+        ("a round since", now - 10_000, now, Some(600)),
+        ("no bound reported", now - 10_000, 1_000, None),
+    ] {
+        ran(at, expire_after);
+        let unmet = excluded(Some(since), key).expect_err(key);
+        assert_eq!(code(unmet), codes::iam::BARRIER_UNMET, "{key}");
+    }
+    ran(1_000, Some(600));
+    excluded(Some(now - 700), "past the bound since").expect("expired");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// SEC-038: under `deleting` a replica's cleanup is recorded from its own round; one that does
 /// not acknowledge is excluded only on its own barrier: `expired` past the `expire_after` it
 /// reported plus `time.max_clock_skew`, never without one; `stopped` as stated, recorded with
@@ -776,6 +844,7 @@ async fn sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_
         store: Arc::clone(&patient.store),
         ack_timeout: std::time::Duration::ZERO,
         max_clock_skew: patient.max_clock_skew,
+        restored: None,
         dual_control: false,
         metrics: permguard_core::Metrics::new(
             Arc::clone(&late) as Arc<dyn permguard_core::Recorder>

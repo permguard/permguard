@@ -965,6 +965,7 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
         store: fence_store.clone(),
         ack_timeout: permguard_core::config::DEFAULT_TENANTS_FENCE_ACK_TIMEOUT,
         max_clock_skew: std::time::Duration::from_secs(30),
+        restored: None,
         dual_control: false,
         metrics: permguard_core::metrics::Metrics::none(),
         recorder: None,

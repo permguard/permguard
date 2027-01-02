@@ -524,6 +524,11 @@ pub struct Fences {
     pub ack_timeout: Duration,
     /// `time.max_clock_skew`, added to the `expire_after` an `expired` barrier reads.
     pub max_clock_skew: Duration,
+    /// Since when this Control Plane serves from a snapshot, seconds since the epoch; `None` when it was
+    /// never restored ([`permguard_host::restore::Restored::serves_since`]). The Control Plane it replaces
+    /// went on answering rounds past the snapshot, which it cannot know: an `expired` barrier counts
+    /// from no sooner (`req-005-plane-isolation.md`, D-058).
+    pub restored: Option<u64>,
     /// Whether `operations.dual_control` is in force: a `stopped` barrier then carries the
     /// operator's approval.
     pub dual_control: bool,
@@ -912,21 +917,31 @@ impl Fences {
                                 participant.plane_id
                             )));
                         };
-                        let last = round.map_or(0, |round| round.at);
+                        let ran = round.map_or(0, |round| round.at);
+                        let last = self.restored.map_or(ran, |since| since.max(ran));
                         let holds_from = last.saturating_add(expire_after).saturating_add(skew);
                         if now <= holds_from {
+                            let spelled = |at: u64| {
+                                permguard_core::time::to_rfc3339(
+                                    i64::try_from(at).unwrap_or(i64::MAX),
+                                )
+                            };
+                            let why = if last == ran {
+                                format!("ran its last mirror round at {}", spelled(ran))
+                            } else {
+                                format!(
+                                    "may have run a mirror round with the Control Plane this one \
+                                     was restored in place of, at {} at the latest",
+                                    spelled(last)
+                                )
+                            };
                             return Err(Refused::Unmet(format!(
-                                "the replica {}/{} ran its last mirror round at {}: its mirrors \
-                             expire after {expire_after}s, and with `time.max_clock_skew` the \
-                             barrier holds only after {}",
+                                "the replica {}/{} {why}: its mirrors expire after \
+                                 {expire_after}s, and with `time.max_clock_skew` the barrier holds \
+                                 only after {}",
                                 participant.host_id.hyphenated(),
                                 participant.plane_id,
-                                permguard_core::time::to_rfc3339(
-                                    i64::try_from(last).unwrap_or(i64::MAX)
-                                ),
-                                permguard_core::time::to_rfc3339(
-                                    i64::try_from(holds_from).unwrap_or(i64::MAX)
-                                ),
+                                spelled(holds_from),
                             )));
                         }
                     }
@@ -1363,6 +1378,7 @@ impl Fences {
             store: Arc::new(FileFences::new(directory)),
             ack_timeout: permguard_core::config::DEFAULT_TENANTS_FENCE_ACK_TIMEOUT,
             max_clock_skew: Duration::from_secs(30),
+            restored: None,
             dual_control: false,
             metrics: Metrics::none(),
             recorder: None,

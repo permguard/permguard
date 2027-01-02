@@ -6365,6 +6365,9 @@ gate:
       - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_fence_moves_only_between_its_states_and_its_generation_rises
       - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_fence_serves_a_call_by_what_it_is_never_by_the_selector
       - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_replica_is_excluded_only_on_its_own_barrier
+      - crates/permguard-control-plane/src/fences/tests.rs::sec_038_an_expired_barrier_counts_from_when_a_restored_control_plane_serves
+      - crates/permguard-all-in-one/tests/two_data_planes_end_to_end.rs::sec_038_a_replica_of_a_lost_control_plane_is_not_excluded_on_postgresql_and_s3
+      - crates/permguard-all-in-one/tests/two_data_planes_end_to_end.rs::sec_038_a_replica_of_a_lost_control_plane_is_not_excluded_while_it_may_serve
       - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_once
       - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_stopped_barrier_under_dual_control_takes_a_second_principal
       - crates/permguard-control-plane/src/fences/tests.rs::sec_038_each_replica_acknowledges_for_itself_and_stays_a_participant

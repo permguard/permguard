@@ -784,6 +784,10 @@ fn fences_of(
         store,
         ack_timeout: config.tenants_fence_ack_timeout(),
         max_clock_skew: config.time_max_clock_skew(),
+        restored: context
+            .extension::<permguard_host::restore::Restored>()
+            .zip(space_of(context))
+            .and_then(|(restored, space)| restored.serves_since(space)),
         dual_control: config
             .assurance()
             .requires(permguard_core::assurance::Control::OperationsDualControl),

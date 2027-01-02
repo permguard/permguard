@@ -204,6 +204,7 @@ fn open_fences() -> std::sync::Arc<permguard_control_plane::fences::Fences> {
         store: std::sync::Arc::new(permguard_control_plane::fences::FileFences::new(directory)),
         ack_timeout: std::time::Duration::from_secs(300),
         max_clock_skew: std::time::Duration::from_secs(30),
+        restored: None,
         dual_control: false,
         metrics: permguard_core::metrics::Metrics::none(),
         recorder: None,
