@@ -42,6 +42,7 @@ pub const BACKEND: Owner = Owner {
     schema: SCHEMA,
     stores,
     import: None,
+    left: None,
     unpaused: Unpaused {
         started: &[],
         refreshed: &["fixture_issued"],

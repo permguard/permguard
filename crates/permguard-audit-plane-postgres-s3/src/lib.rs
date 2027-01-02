@@ -27,6 +27,7 @@ pub const PLANE: Owner = Owner {
     schema: permguard_audit_plane::database::SCHEMA,
     stores,
     import: None,
+    left: None,
     unpaused: Unpaused::NONE,
 };
 

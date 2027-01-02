@@ -1612,6 +1612,7 @@ sections:
       - crates/permguard-stream-postgres-s3/tests/runs.rs::a_consumers_runs_are_imported_as_they_were
       - crates/permguard-cli/tests/restore.rs::an_import_is_refused_a_space_of_a_plane_not_served
       - crates/permguard-cli/tests/import_volume.rs::a_volume_is_imported_into_the_tables_a_migration_made_on_postgresql_and_s3
+      - crates/permguard-cli/tests/import_volume.rs::an_import_says_the_streams_it_leaves_in_the_hosts_space_on_postgresql_and_s3
   "1-architecture/8-architecture-storage-operations.md#object-store":
     paths:
       - crates/permguard-s3/src/lib.rs

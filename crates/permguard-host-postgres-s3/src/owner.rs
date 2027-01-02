@@ -15,7 +15,7 @@ use permguard_database::schema::Schema;
 use permguard_host::backend::Outage;
 
 use crate::Connected;
-use crate::import::{Import, Imported};
+use crate::import::{Import, Imported, Leaves};
 
 /// Stores an owner keeps on the backend, found by their type where they are asked for
 /// (`permguard_host::backend::Shared::handles`).
@@ -34,6 +34,10 @@ pub struct Owner {
     /// Carries its state from a volume; `None` for an owner an import carries nothing of, which it
     /// says for a volume that keeps a space of its Plane.
     pub import: Option<fn(&Import<'_>, &mut Imported) -> Result<()>>,
+    /// Says what a volume keeps of it in the Host's own space, for an import whose configuration does
+    /// not serve it: what a space holds, and what a Plane keeps below its own name, the import says
+    /// itself. `None` for one that keeps nothing else there.
+    pub left: Option<Leaves>,
     /// Its tables a backup's barrier does not pause.
     pub unpaused: Unpaused,
 }
@@ -187,6 +191,7 @@ mod tests {
             },
             stores: |_, _| Ok(Stores::default()),
             import: None,
+            left: None,
             unpaused: Unpaused::NONE,
         }
     }

@@ -220,6 +220,7 @@ is cut.
   `permguard_host_postgres_s3::Plane` is `Owner`, what keeps tables there beside the Host, and `owners` is `schemas`; its `of` is `OwnerOf::Plane`, whose `kind` is `None` for such a Plane and `Some` of the kind it was before.
   Its `dormant` says when the Plane, though selected, has nothing to serve, `never_dormant` for one that always has, and its `needs` names the capabilities it keeps state with; `served` answers the owners a configuration serves, which `open_with` opens.
   An import that carries nothing of it says what it leaves below the Host's space, `spaces/<nil>/data/<plane>/`.
+  `Owner::left` says what else a volume keeps there of an owner that is not served, and `import::volume` takes every owner the program links, to ask them.
   `PlaneStreams::open` no longer needs the store of received streams, `ConsumerRuns`, of a Plane that receives none: `consumer` asks the backend for it, and is refused without it.
 - **For Rust callers, the memberships and the streams are no longer the Host's on `postgresql-s3`.**
   What keeps them there is in two packages of their own, `permguard-membership-postgres` and `permguard-stream-postgres-s3`, and a binary hands each one's `OWNER` to `open_with` beside the Planes that name it in `needs`.
@@ -242,6 +243,7 @@ is cut.
   `restore plan`, `restore run` and `restore reconcile` are refused, as usage, while the database keeps a space of a Plane the configuration does not serve; before, every Plane's stores were open to them.
   They are refused before any table is made, unless the Host's own tables are not at this build's yet: under `storage.postgresql.migrations: auto` those, and the ones of the Planes served, are then brought to it first.
   `restore reconcile` is refused so, with exit status `64`, also when no space awaits it: before, it answered that every one is settled.
+  `migrate import` names in `left` the streams a Plane that runs in no space received, when no Plane the configuration serves needs streams.
   `migrate import` is refused in the same way a volume that holds a space of such a Plane, before it connects; it makes and asks for the tables of what the configuration serves alone, so the tables `database migrate` made are enough for it.
   `authority bootstrap` with a configuration that does not serve the Authority Plane, and `evidence rotate-cursor-root` with one that does not serve the Control Plane, say so and exit with status `64`.
 - **`permguard migrate import` says what it leaves on the volume.**

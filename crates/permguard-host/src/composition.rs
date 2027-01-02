@@ -3658,7 +3658,8 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 /// Tells the other instances of a backend they share that a consumer here acknowledged a batch of
 /// `stream`, `decisions` or `events`, and hears theirs (iteration 04, WP-33.2,
 /// `3-control-plane/3` Reads): a tail waiting on another instance reads again. A notification lost
-/// costs a waiting read its wait at most.
+/// costs a waiting read its wait at most. A Host whose backend gives none starts all the same: an
+/// arrival is then heard by the tails of its own instance alone.
 pub trait ArrivalRelay: Send + Sync {
     /// Tells the other instances.
     fn send(&self, stream: &str);

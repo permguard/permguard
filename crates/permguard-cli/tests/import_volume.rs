@@ -379,6 +379,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it_on_postgresql_and_s
             actions: &permguard_host::membership::registry(),
         },
         OWNERS,
+        OWNERS,
     )
     .expect("imported");
     assert_eq!(imported.deployment, volume.id());
@@ -669,7 +670,7 @@ fn an_import_that_did_not_complete_is_never_served_on_postgresql_and_s3() {
         sealer: &sealer,
         actions: &permguard_host::membership::registry(),
     };
-    let refused = import::volume(&import, OWNERS).expect_err("a key in the clear");
+    let refused = import::volume(&import, OWNERS, OWNERS).expect_err("a key in the clear");
     assert!(
         format!("{refused:#}").contains("a key in the clear"),
         "{refused:#}"
@@ -680,7 +681,7 @@ fn an_import_that_did_not_complete_is_never_served_on_postgresql_and_s3() {
         format!("{unserved:#}").contains("did not complete"),
         "{unserved:#}"
     );
-    let again = import::volume(&import, OWNERS).expect_err("a deployment kept");
+    let again = import::volume(&import, OWNERS, OWNERS).expect_err("a deployment kept");
     assert!(
         format!("{again:#}").contains("keeps a deployment already"),
         "{again:#}"
@@ -752,6 +753,30 @@ fn configurations(
     (on_files, on_the_backend)
 }
 
+/// What the command line answers to `args` with the configuration `config`, run in `dir`, and what
+/// it says on its standard error.
+fn ran(
+    dir: &std::path::Path,
+    config: &std::path::Path,
+    args: &[&str],
+) -> (serde_json::Value, String) {
+    let ran = std::process::Command::new(env!("CARGO_BIN_EXE_permguard"))
+        .arg("-w")
+        .arg(dir)
+        .args(["-o", "json"])
+        .args(args)
+        .arg("--server-config")
+        .arg(config)
+        .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("the binary runs");
+    let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+    assert!(ran.status.success(), "{args:?}: {said}");
+    let answer = serde_json::from_slice(&ran.stdout).expect("the JSON output parses");
+    (answer, said)
+}
+
 /// From `production` up an operator makes the tables and then imports: `database migrate` makes
 /// those of what the configuration serves, and the import asks for those alone. A space of the Data
 /// Plane, which keeps its state on its own volume, is left there and said, in a warning and in the
@@ -781,25 +806,7 @@ fn a_volume_is_imported_into_the_tables_a_migration_made_on_postgresql_and_s3() 
     };
     let (on_files, on_the_backend) =
         configurations(&dir, &root, &database, &bucket, "[control, data, edge]");
-    let run = |config: &std::path::Path, args: &[&str]| {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_permguard"));
-        let ran = command
-            .arg("-w")
-            .arg(&dir)
-            .args(["-o", "json"])
-            .args(args)
-            .arg("--server-config")
-            .arg(config)
-            .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
-            .env("NO_COLOR", "1")
-            .output()
-            .expect("the binary runs");
-        let said = String::from_utf8_lossy(&ran.stderr).into_owned();
-        assert!(ran.status.success(), "{args:?}: {said}");
-        let answer: serde_json::Value =
-            serde_json::from_slice(&ran.stdout).expect("the JSON output parses");
-        (answer, said)
-    };
+    let run = |config: &std::path::Path, args: &[&str]| ran(&dir, config, args);
     let volume = root.to_str().expect("a path");
     run(
         &on_files,
@@ -861,5 +868,62 @@ fn a_volume_is_imported_into_the_tables_a_migration_made_on_postgresql_and_s3() 
     let spaces = permguard_host_postgres::host_state::SharedSpaces::read(&schema.database)
         .expect("the registry");
     assert_eq!(spaces.iter().count(), 2, "the registry is the volume's");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The streams a Plane that runs in no space received are in the Host's: an import for a server of
+/// no Plane that needs streams carries none, and says whose it leaves, in a warning and in the
+/// answer (D-029).
+#[test]
+fn an_import_says_the_streams_it_leaves_in_the_hosts_space_on_postgresql_and_s3() {
+    let test = "an_import_says_the_streams_it_leaves_in_the_hosts_space_on_postgresql_and_s3";
+    let (Some(server), Some(bucket)) = (
+        server(test),
+        permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled),
+    ) else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("permguard-import-streams-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("volume");
+    let schema = permguard_postgres::testing::scratch_with(&server, 2);
+    let database =
+        permguard_host_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
+    let bucket = permguard_s3::Config {
+        prefix: format!("import-{}/", schema.schema),
+        ..bucket
+    };
+    let (on_files, on_the_backend) =
+        configurations(&dir, &root, &database, &bucket, "[data, edge]");
+    let volume = root.to_str().expect("a path");
+    ran(
+        &dir,
+        &on_files,
+        &["host", "identity", "provision", "--volume", volume],
+    );
+    let streams = root.join(format!(
+        "spaces/{}/streams",
+        permguard_host_core::ids::PlaneId::HOST
+    ));
+    for kept in ["edge/readings/1/consumer", "sender/readings/1/producer"] {
+        std::fs::create_dir_all(streams.join(kept)).expect("a stream");
+    }
+
+    ran(
+        &dir,
+        &on_the_backend,
+        &["database", "migrate", "--backup", "snap-1"],
+    );
+    let (imported, said) = ran(
+        &dir,
+        &on_the_backend,
+        &["migrate", "import", "--volume", volume],
+    );
+    let left = imported["left"].as_array().expect("what is left");
+    assert_eq!(left.len(), 1, "{imported}");
+    assert!(left[0]["space"].is_null(), "{imported}");
+    let what = left[0]["what"].as_str().expect("said");
+    assert!(what.contains("`edge`"), "{what}");
+    assert!(said.contains(&format!("warning: {what}")), "{said}");
     let _ = std::fs::remove_dir_all(dir);
 }

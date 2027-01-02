@@ -15,7 +15,8 @@
 //! What is not carried is what the backend's own rules leave behind (decision X117): what a deleted
 //! zone or ledger left, temporaries, a frame's claim. What a space holds stays on the volume when its
 //! Plane's adapter carries nothing, or when none of the Planes given keeps a space of its kind, as the
-//! Data Plane's: the import answers each ([`Left`]).
+//! Data Plane's. What the Host's space keeps for an owner that is not served stays too
+//! ([`Owner::left`]). The import answers each ([`Left`]).
 
 use std::sync::Arc;
 
@@ -43,6 +44,9 @@ pub struct Imported {
     pub left: Vec<Left>,
 }
 
+/// Says what a volume keeps of an owner, for an import that does not carry it.
+pub type Leaves = fn(&Volume, &mut Imported) -> Result<()>;
+
 /// State of a volume an import does not carry: it stays there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Left {
@@ -66,7 +70,7 @@ impl Imported {
     }
 
     /// Says `what` stays on the volume, state of `space`, or the Host's own.
-    fn leaves(&mut self, space: Option<PlaneId>, what: String) {
+    pub fn leaves(&mut self, space: Option<PlaneId>, what: String) {
         tracing::warn!(
             event.name = "storage.import_left",
             component = "host",
@@ -99,8 +103,9 @@ pub struct Import<'a> {
 
 /// Carries what `import` names, every store of the Host and those each of `owners`, the ones the
 /// configuration serves, carries, as the volume kept it. A space of no kind of theirs is left and
-/// said: whether the volume may hold one is asked before.
-pub fn volume(import: &Import<'_>, owners: &[Owner]) -> Result<Imported> {
+/// said: whether the volume may hold one is asked before. So is what the Host's space keeps of an
+/// owner among `linked`, every one the program links, that is none of `owners`.
+pub fn volume(import: &Import<'_>, owners: &[Owner], linked: &[Owner]) -> Result<Imported> {
     let Import {
         volume,
         connected,
@@ -133,7 +138,7 @@ pub fn volume(import: &Import<'_>, owners: &[Owner]) -> Result<Imported> {
                 .with_context(|| format!("importing what `{}` keeps", owner.schema.scope))?;
         }
     }
-    left(volume, owners, &mut imported)?;
+    left(volume, owners, linked, &mut imported)?;
     if !permguard_host_postgres::deployment::complete_import(database, &id)
         .context("completing the deployment")?
     {
@@ -143,9 +148,14 @@ pub fn volume(import: &Import<'_>, owners: &[Owner]) -> Result<Imported> {
 }
 
 /// Says the state of `volume` that none of `planes` carries: what each space of a Plane that carries
-/// nothing holds, the Host's for one that runs in none and keeps something there, and each space
-/// whose Plane is none of them.
-fn left(volume: &Volume, planes: &[Owner], imported: &mut Imported) -> Result<()> {
+/// nothing holds, the Host's for one that runs in none and keeps something there, each space whose
+/// Plane is none of them, and what the Host's keeps of an owner of `linked` that is none of them.
+fn left(
+    volume: &Volume,
+    planes: &[Owner],
+    linked: &[Owner],
+    imported: &mut Imported,
+) -> Result<()> {
     use permguard_host::spaces::SpaceStore as _;
 
     let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
@@ -174,20 +184,41 @@ fn left(volume: &Volume, planes: &[Owner], imported: &mut Imported) -> Result<()
             ),
         );
     }
-    for plane in planes {
+    let is_served = |owner: &Owner| {
+        planes
+            .iter()
+            .any(|served| served.schema.scope == owner.schema.scope)
+    };
+    let not_served = linked.iter().filter(|owner| !is_served(owner));
+    for plane in planes
+        .iter()
+        .filter(|plane| plane.import.is_none())
+        .chain(not_served.clone())
+    {
         let OwnerOf::Plane { kind: None, .. } = plane.of else {
             continue;
         };
         let kept = permguard_host::composition::spaceless_data(volume.root(), plane.schema.scope);
-        if plane.import.is_none() && kept.exists() {
+        if kept.exists() {
+            let becomes = if is_served(plane) {
+                "it starts empty on the backend"
+            } else {
+                "this configuration does not serve it"
+            };
             imported.leaves(
                 None,
                 format!(
-                    "what the `{}` Plane keeps in the Host's space is not carried: it starts empty \
-                     on the backend",
+                    "what the `{}` Plane keeps in the Host's space is not carried: {becomes}",
                     plane.schema.scope
                 ),
             );
+        }
+    }
+    for owner in not_served {
+        if let Some(says) = owner.left {
+            says(volume, imported).with_context(|| {
+                format!("reading what the volume keeps of `{}`", owner.schema.scope)
+            })?;
         }
     }
     Ok(())
@@ -580,6 +611,7 @@ mod tests {
             },
             stores: |_, _| Ok(crate::Stores::default()),
             import,
+            left: None,
             unpaused: Unpaused::NONE,
         }
     }
@@ -594,8 +626,12 @@ mod tests {
     }
 
     fn left_by(volume: &Volume, planes: &[Owner]) -> Vec<Left> {
+        left_by_one_of(volume, planes, planes)
+    }
+
+    fn left_by_one_of(volume: &Volume, planes: &[Owner], linked: &[Owner]) -> Vec<Left> {
         let mut imported = Imported::default();
-        left(volume, planes, &mut imported).expect("read");
+        left(volume, planes, linked, &mut imported).expect("read");
         imported.left
     }
 
@@ -614,6 +650,36 @@ mod tests {
         assert_eq!(left.space, None);
         assert!(left.what.contains("`reme`"), "{}", left.what);
         assert_eq!(left_by(&volume, &[plane("other", None, None)]), []);
+
+        // One the configuration does not serve keeps it there as well, whatever its adapter does.
+        let carried: [Owner; 1] = [plane("reme", None, Some(|_, _| Ok(())))];
+        assert_eq!(left_by(&volume, &carried), []);
+        let [left] = &left_by_one_of(&volume, &[], &carried)[..] else {
+            panic!("one thing left");
+        };
+        assert!(left.what.contains("`reme`"), "{}", left.what);
+        assert!(left.what.contains("does not serve"), "{}", left.what);
+        drop(volume);
+        std::fs::remove_dir_all(root).expect("removed");
+    }
+
+    /// What a capability keeps in the Host's space is the capability's to say, and it is asked when
+    /// the configuration does not serve it alone: served, its adapter carries it.
+    #[test]
+    fn a_capability_not_served_says_what_it_leaves() {
+        let (root, volume) = claimed("capability");
+        let kept = Owner {
+            of: OwnerOf::Capability,
+            left: Some(|_, imported| {
+                imported.leaves(None, "what it keeps".to_owned());
+                Ok(())
+            }),
+            ..plane("kept", None, None)
+        };
+        assert_eq!(left_by(&volume, &[kept]), []);
+        let left = left_by_one_of(&volume, &[], &[kept]);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0].what, "what it keeps");
         drop(volume);
         std::fs::remove_dir_all(root).expect("removed");
     }

@@ -38,6 +38,7 @@ pub const OWNER: Owner = Owner {
     schema: SCHEMA,
     stores,
     import: Some(import::stores),
+    left: Some(import::left),
     unpaused: Unpaused {
         started: &[
             "permguard_stream_runs",

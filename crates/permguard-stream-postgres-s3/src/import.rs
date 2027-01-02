@@ -1,7 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! What an import carries of a volume's streams: the runs of every consumer.
+//! What an import carries of a volume's streams, the runs of every consumer, and what it says of them
+//! when it carries none.
 
 use anyhow::{Context, Result};
 
@@ -53,6 +54,46 @@ pub(crate) fn stores(import: &Import<'_>, imported: &mut Imported) -> Result<()>
     }
     imported.carried("stream consumers", consumers);
     Ok(())
+}
+
+/// Says, for an import that serves no Plane that needs the streams, each Plane that runs in no space
+/// and whose received streams stay in the Host's. Those of a space are said with the space.
+pub(crate) fn left(volume: &Volume, imported: &mut Imported) -> Result<()> {
+    let of_no_space = volume
+        .root()
+        .join(DIRECTORY)
+        .join(PlaneId::HOST.to_string());
+    if !of_no_space.is_dir() {
+        return Ok(());
+    }
+    let Some(streams) = existing(&Dir::open(&of_no_space)?, STREAMS)? else {
+        return Ok(());
+    };
+    for plane in streams.subdirs()? {
+        if receives(&streams.subdir(&plane, false)?)? {
+            imported.leaves(
+                None,
+                format!(
+                    "the streams the `{plane}` Plane received, kept in the Host's space, are not \
+                     carried: no Plane this configuration serves needs streams on the backend"
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether any stream below `streams`, `<type>/<version>`, has a consumer.
+fn receives(streams: &Dir) -> Result<bool> {
+    for stream_type in streams.subdirs()? {
+        let type_dir = streams.subdir(&stream_type, false)?;
+        for version in type_dir.subdirs()? {
+            if existing(&type_dir.subdir(&version, false)?, CONSUMER)?.is_some() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Imports the runs of every consumer below `streams`, `<type>/<version>/consumer`, whose streams

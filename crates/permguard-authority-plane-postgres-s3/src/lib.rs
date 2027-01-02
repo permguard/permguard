@@ -31,6 +31,7 @@ pub const PLANE: Owner = Owner {
     schema: permguard_authority_plane::database::SCHEMA,
     stores,
     import: Some(import::stores),
+    left: None,
     unpaused: Unpaused {
         started: &[
             "permguard_authority_tokens",

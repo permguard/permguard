@@ -337,8 +337,9 @@ fn imported(
         sealer: &std::sync::Arc::new(sealer),
         actions: &permguard_host::membership::registry(),
     };
-    let imported = permguard_host_postgres_s3::import::volume(&import, &served)
-        .map_err(|error| Failure::unavailable(format!("importing the volume: {error:#}")))?;
+    let imported =
+        permguard_host_postgres_s3::import::volume(&import, &served, crate::backend::OWNERS)
+            .map_err(|error| Failure::unavailable(format!("importing the volume: {error:#}")))?;
     for left in &imported.left {
         crate::trace::warn(&left.what);
     }

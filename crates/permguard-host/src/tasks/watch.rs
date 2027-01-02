@@ -118,7 +118,8 @@ impl Queue {
 /// Where a hint published on one instance reaches the watches held on the others (iteration 03,
 /// WP-28.4, decision E9): every instance that shares the memberships hears what every other
 /// publishes. A hint carries no policy and grants nothing, so one heard twice, or not at all when
-/// a connection drops, costs a member at most its ordinary round.
+/// a connection drops, costs a member at most its ordinary round. A Host whose backend gives none
+/// starts all the same: a hint then reaches the watches of its own instance alone.
 pub trait Relay: Send + Sync {
     /// Tells the other instances of `hint`, about `resource`, for the watches of `task_type`.
     fn send(&self, task_type: TaskType, resource: &Resource, hint: &WatchHint);

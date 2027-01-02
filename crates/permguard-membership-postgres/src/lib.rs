@@ -43,6 +43,7 @@ pub const OWNER: Owner = Owner {
     schema: SCHEMA,
     stores,
     import: Some(import::stores),
+    left: None,
     unpaused: Unpaused::NONE,
 };
 
