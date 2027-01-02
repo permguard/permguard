@@ -536,12 +536,14 @@ fn launch_host(
                 "operations-api",
                 "127.0.0.1:0",
                 permguard_server::host_api::routes(
-                    host_api,
-                    Some(Arc::clone(&api)),
-                    Disclosure::Full,
-                    permguard_host::blocking::for_tests(
-                        permguard_host::blocking::Store::OperationsApi,
+                    &permguard_server::host_api::Served::new(
+                        Arc::clone(api.host()),
+                        Disclosure::Full,
+                        permguard_host::blocking::for_tests(
+                            permguard_host::blocking::Store::OperationsApi,
+                        ),
                     ),
+                    Some(Arc::clone(&api)),
                 )
                 .into_router(),
             )

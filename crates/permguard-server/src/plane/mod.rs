@@ -67,12 +67,13 @@ pub use permguard_transport::ActorOf;
 pub use routes::{GrpcServices, Routes};
 pub use settings::*;
 
+use crate::host_api::{HostSurface, HostSurfaces, OperationsApiService, PeerApiService};
 use discovery::{plane_enabled, plane_required};
 use factories::{audit_sink_for, key_manager_for, secret_store_for};
 
 /// A plane API bundle that can be hosted alone or beside other planes.
 ///
-/// It says which parts of a Host it brings, none as well as any:
+/// It says which capabilities of a Host it brings, none as well as any:
 ///
 /// ```
 /// # use permguard_core::PlaneContext;
@@ -85,13 +86,13 @@ use factories::{audit_sink_for, key_manager_for, secret_store_for};
 /// #   fn http_routes(&self, _: &PlaneContext<'_>) -> Routes { Routes::new() }
 /// #   fn grpc_routes(&self, _: &PlaneContext<'_>) -> Routes { Routes::new() }
 ///     // Its id, its routes, and:
-///     fn host_parts(&self) -> Vec<std::sync::Arc<dyn permguard_host::composition::HostPart>> {
+///     fn host_surfaces(&self) -> Vec<std::sync::Arc<dyn permguard_server::HostSurface>> {
 ///         Vec::new()
 ///     }
 /// }
 /// ```
 ///
-/// One that says nothing does not compile, so no part is ever brought for it unasked:
+/// One that says nothing does not compile, so none is ever brought for it unasked:
 ///
 /// ```compile_fail
 /// # use permguard_core::PlaneContext;
@@ -266,14 +267,13 @@ pub trait PlaneModule: Send + Sync + 'static {
     }
 
     /// What this plane brings to the Host beside its own state, when the configuration runs it: the
-    /// parts that answer the operations the Host alone does not, and run their work over it. A part
-    /// several planes bring is the same instance of each, and the Host runs it once: two different
-    /// ones of a name refuse the start. Every Plane says its own, [`stream_reads`] the one every server
-    /// of Permguard has.
+    /// capabilities that answer the operations the Host alone does not, each a part of the Host and
+    /// the routes that ask it ([`HostSurface`]). A part several planes bring is the same instance of
+    /// each, and the Host runs it and serves it once: two different ones of a name refuse the start.
     ///
-    /// A part is trusted as the Host is ([`HostPart`]): whoever composes the binary chooses it with
-    /// the Plane, which reaches what the part it brings is handed.
-    fn host_parts(&self) -> Vec<Arc<dyn HostPart>>;
+    /// A surface is trusted as the Host is: whoever composes the binary chooses it with the Plane,
+    /// which reaches what the surface it brings is handed.
+    fn host_surfaces(&self) -> Vec<Arc<dyn HostSurface>>;
 
     /// A new module of this plane's kind, for another space of it: a Host runs several Planes of a
     /// kind whose module gives one, each in its own space, its section in the configuration a list
@@ -967,6 +967,14 @@ impl PlaneServer {
                     .filter_map(|plane| plane.module().stream_verifier())
                     .collect(),
             );
+        // What the Planes bring to the whole Host: a part it runs, and its routes on the Host's two
+        // APIs.
+        let mut surfaces = HostSurfaces::default();
+        for plane in &self.planes {
+            for surface in plane.module.host_surfaces() {
+                surfaces.bring(plane.module.id(), surface);
+            }
+        }
         let mut app = app
             .with_audit_factory(move |config| audit_sink_for(binary_name, config))
             .with_keys_factory(key_manager_for)
@@ -983,8 +991,10 @@ impl PlaneServer {
             .with_service(Box::new(KeyService::new()))
             // The Operations API (WP-2.5): the `admin` section, serving `/host/v1` over REST and
             // gRPC when `admin.addr` is set, and nothing otherwise.
-            .with_service(Box::new(crate::host_api::OperationsApiService::new()))
-            .with_service(Box::new(crate::host_api::PeerApiService::new()));
+            .with_service(Box::new(OperationsApiService::with_surfaces(
+                surfaces.clone(),
+            )))
+            .with_service(Box::new(PeerApiService::with_surfaces(surfaces.clone())));
 
         // A Plane of another product takes an id of its own: Permguard's Plane ids are Permguard's,
         // and the runtime treats a Plane under one as that Plane, a space with its credential
@@ -1035,10 +1045,10 @@ impl PlaneServer {
         }
 
         // Each selected plane declares itself to the Host before any service starts.
+        for (plane, surface) in surfaces.iter() {
+            app = app.with_plane_part(plane, surface.part());
+        }
         for plane in &self.planes {
-            for part in plane.module.host_parts() {
-                app = app.with_plane_part(plane.module.id(), part);
-            }
             let module = plane.module();
             app = app.with_plane_declaration(move |config| {
                 (plane_enabled(config, module.id()) && !module.dormant(config)).then(|| {
@@ -1113,11 +1123,18 @@ impl PlaneServer {
 }
 
 /// The reads of the streams of a Host, as a server brings them: the same ones at every call, so the
-/// Planes of a Host that bring them bring one part.
-pub fn stream_reads() -> Arc<dyn HostPart> {
+/// Planes of a Host that bring them bring one part. The kit answers their routes itself.
+pub fn stream_reads() -> Arc<dyn HostSurface> {
     static PART: LazyLock<Arc<dyn HostPart>> = LazyLock::new(|| Arc::new(StreamReadsPart));
+    struct StreamReads;
 
-    Arc::clone(&PART)
+    impl HostSurface for StreamReads {
+        fn part(&self) -> Arc<dyn HostPart> {
+            Arc::clone(&PART)
+        }
+    }
+
+    Arc::new(StreamReads)
 }
 
 /// A plane's background service, started only when the runtime selects its plane.
@@ -1441,8 +1458,8 @@ mod tests {
     #[test]
     fn the_part_every_plane_brings_is_the_same_one() {
         assert!(std::ptr::addr_eq(
-            Arc::as_ptr(&stream_reads()),
-            Arc::as_ptr(&stream_reads())
+            Arc::as_ptr(&stream_reads().part()),
+            Arc::as_ptr(&stream_reads().part())
         ));
     }
 
@@ -1502,7 +1519,7 @@ mod tests {
             Routes::new()
         }
 
-        fn host_parts(&self) -> Vec<Arc<dyn HostPart>> {
+        fn host_surfaces(&self) -> Vec<Arc<dyn HostSurface>> {
             Vec::new()
         }
     }

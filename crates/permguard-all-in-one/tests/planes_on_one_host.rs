@@ -44,8 +44,14 @@ fn only_the_planes_that_hold_memberships_bring_them() {
         permguard_inventory_plane_server::module(),
     ]
     .map(|plane| {
-        let parts = plane.host_parts();
-        let reads = parts.iter().any(|part| Arc::ptr_eq(part, &stream_reads()));
+        let parts: Vec<_> = plane
+            .host_surfaces()
+            .iter()
+            .map(|surface| surface.part())
+            .collect();
+        let reads = parts
+            .iter()
+            .any(|part| Arc::ptr_eq(part, &stream_reads().part()));
         let memberships = parts
             .iter()
             .any(|part| Arc::ptr_eq(part, &permguard_membership::part()));

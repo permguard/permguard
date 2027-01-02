@@ -13,12 +13,11 @@ use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
 use permguard_core::authz::operations;
-use permguard_core::{ApiError, Disclosure, ErrorClass, Refusal, codes};
+use permguard_core::{ApiError, ErrorClass, Refusal, codes};
 use permguard_host::api::HostApi;
 use permguard_host::api::members::MembershipsApi;
 use permguard_host::api::peer_planes::{SendHeartbeat, SendReport, ShipBatch};
 use permguard_host::api::registrations::{EnrollHost, RegisterKeys};
-use permguard_host::blocking::Blocking;
 use permguard_host_core::operations::host::{
     AuditCheckpointQuery, AuditCheckpointRequest, AuditExportQuery, AuditQuery, KeyBundleQuery,
     PlanAuthorityTrust, PlanIdentityReset, PlanKeyRevoke, RotateIdentity, RotateRing,
@@ -49,13 +48,8 @@ impl FromRef<ServedMemberships> for Served {
 }
 
 /// The routes of the Operations API: the Host's, and those of its memberships when it has them.
-pub fn routes(
-    api: Arc<HostApi>,
-    memberships: Option<Arc<MembershipsApi>>,
-    disclosure: Disclosure,
-    pool: Blocking,
-) -> Routes {
-    let host = Served::new(api, disclosure, pool);
+pub fn routes(served: &Served, memberships: Option<Arc<MembershipsApi>>) -> Routes {
+    let host = served.clone();
     let routes = host_routes().with_state(host.clone());
 
     match memberships {
@@ -70,7 +64,7 @@ pub fn routes(
 /// PeerChannel at the same address proves, Key registration at a Control, Audit or Inventory Plane
 /// of this Host (`req1-iam-community.md` Memberships, step 3; Audit Plane, 2. keys), and
 /// `audit.ship` and `inventory.report` to the Audit and Inventory Plane of this Host.
-pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
+pub fn peer_routes(served: &Served) -> Routes {
     Routes::new()
         .route("/host/v1/identity", get(identity))
         .route(
@@ -86,7 +80,7 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) ->
             "/host/v1/inventory-report/heartbeat",
             post(send_inventory_heartbeat),
         )
-        .with_state(Served::new(api, disclosure, pool).on_the_peer_api())
+        .with_state(served.clone())
 }
 
 /// The certificate the connection showed, whose key a registration names as its credential.

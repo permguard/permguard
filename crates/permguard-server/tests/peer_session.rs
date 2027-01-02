@@ -611,10 +611,12 @@ async fn a_server_without_the_service_of_the_sessions_is_named_for_what_it_lacks
     .await;
     let listener = members::peer_listener(
         permguard_server::host_api::peer_routes(
-            Arc::clone(coordinator.api.host()),
+            &permguard_server::host_api::Served::new(
+                Arc::clone(coordinator.api.host()),
+                permguard_core::Disclosure::Full,
+                permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
+            ),
             None,
-            permguard_core::Disclosure::Full,
-            permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
         ),
         &trusted,
         &coordinator.control_credential,

@@ -17,8 +17,8 @@ use permguard_core::{
     BoxFuture, BuildSettings, Config, Layers, PlaneContext, PlaneInstance, PlaneTask,
     ProductIdentity, ServerContext, ServerHost as _, Service, ready,
 };
-use permguard_host::composition::HostPart;
 use permguard_server::DefaultServerHost;
+use permguard_server::HostSurface;
 use permguard_server::plane::routes::{Routes, get};
 use permguard_server::plane::{PlaneAddresses, PlaneModule, PlaneService};
 use permguard_std::audit::RecordingAuditSink;
@@ -48,7 +48,7 @@ impl PlaneModule for Halfway {
         "halfway plane"
     }
 
-    fn host_parts(&self) -> Vec<Arc<dyn HostPart>> {
+    fn host_surfaces(&self) -> Vec<Arc<dyn HostSurface>> {
         Vec::new()
     }
 
@@ -219,7 +219,7 @@ impl PlaneModule for Twice {
         "halfway plane"
     }
 
-    fn host_parts(&self) -> Vec<Arc<dyn HostPart>> {
+    fn host_surfaces(&self) -> Vec<Arc<dyn HostSurface>> {
         Vec::new()
     }
 

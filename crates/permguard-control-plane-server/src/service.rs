@@ -79,6 +79,15 @@ pub fn module() -> Box<dyn PlaneModule> {
     Box::new(ControlPlaneModule::default())
 }
 
+/// The memberships of this Plane's Host, whose routes the server's kit answers.
+struct Memberships;
+
+impl permguard_server::HostSurface for Memberships {
+    fn part(&self) -> std::sync::Arc<dyn permguard_host::composition::HostPart> {
+        permguard_membership::part()
+    }
+}
+
 impl PlaneModule for ControlPlaneModule {
     fn id(&self) -> &'static str {
         PLANE
@@ -93,10 +102,10 @@ impl PlaneModule for ControlPlaneModule {
     }
 
     /// It admits the Data Planes that follow it, which are its Host's members.
-    fn host_parts(&self) -> Vec<std::sync::Arc<dyn permguard_host::composition::HostPart>> {
+    fn host_surfaces(&self) -> Vec<std::sync::Arc<dyn permguard_server::HostSurface>> {
         vec![
             permguard_server::plane::stream_reads(),
-            permguard_membership::part(),
+            std::sync::Arc::new(Memberships),
         ]
     }
 

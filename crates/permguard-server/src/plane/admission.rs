@@ -83,13 +83,14 @@ impl Stated {
         Self::read(module.id(), module.contracts(), OpenRoutes::of(module))
     }
 
-    /// What the contracts state of the Host's own two APIs.
+    /// What the contracts state of the Host's own two APIs: the server's, and `brought`, those of
+    /// what the Planes bring to them ([`HostSurface::contracts`](crate::host_api::HostSurface)).
     ///
     /// # Errors
     ///
     /// Those of [`Stated::of`].
-    pub fn of_the_host() -> Result<Self> {
-        Self::read("host", Vec::new(), OpenRoutes::of_the_host())
+    pub fn of_the_host(brought: Vec<&str>) -> Result<Self> {
+        Self::read("host", brought, OpenRoutes::of_the_host())
     }
 
     /// Reads what the server's contracts and `brought`, the Plane's own, each an OpenAPI document,
@@ -654,7 +655,9 @@ mod tests {
     /// The Operations API's routes on a Plane's resources admit under that Plane too.
     #[test]
     fn a_route_of_the_host_admits_under_the_planes_its_contract_names() {
-        let host = Stated::of_the_host().expect("the contracts read").admitted;
+        let host = Stated::of_the_host(Vec::new())
+            .expect("the contracts read")
+            .admitted;
         let streams = host
             .iter()
             .find(|route| route.path == "/host/v1/streams/{plane}/{stream_type}/records")
@@ -711,7 +714,9 @@ mod tests {
     /// never a route a token's standing admits.
     #[test]
     fn the_open_paths_are_the_contracts_routes_without_a_token() {
-        let open = Stated::of_the_host().expect("the contracts read").open;
+        let open = Stated::of_the_host(Vec::new())
+            .expect("the contracts read")
+            .open;
         for path in [
             "/host/v1/keys/",
             "/host/v1/members/enroll",

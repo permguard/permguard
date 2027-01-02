@@ -148,6 +148,16 @@ impl<S: Clone + Send + Sync + 'static> Routes<S> {
         self
     }
 
+    /// Adds every route of `other`, REST and gRPC: a path neither serves is answered as these routes
+    /// answer it, whatever `other` would.
+    #[must_use]
+    pub fn beside(mut self, other: Self) -> Self {
+        self.router = self.router.merge(other.router.reset_fallback());
+        self.served.extend(other.served);
+
+        self
+    }
+
     /// Gives the handlers the state they read.
     pub fn with_state<T: Clone + Send + Sync + 'static>(self, state: S) -> Routes<T> {
         Routes {

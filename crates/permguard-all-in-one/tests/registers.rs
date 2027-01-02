@@ -49,7 +49,7 @@ fn modules() -> [Box<dyn PlaneModule>; 6] {
 /// The actions the all-in-one opens its trails with: the Host's, its parts' and its Planes'.
 fn registry() -> Arc<[ActionSchema]> {
     let config = Config::default();
-    let parts = [stream_reads(), permguard_membership::part()];
+    let parts = [stream_reads().part(), permguard_membership::part()];
     audit::registry_with(
         parts.iter().flat_map(|part| part.actions()).copied().chain(
             modules()

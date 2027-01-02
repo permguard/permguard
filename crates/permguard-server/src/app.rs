@@ -343,7 +343,7 @@ impl App {
 
     /// Gives the Host `part` when the configuration runs the Plane `plane`: what that Plane brings
     /// to the Host beside its own state
-    /// ([`PlaneModule::host_parts`](crate::PlaneModule::host_parts)).
+    /// ([`PlaneModule::host_surfaces`](crate::PlaneModule::host_surfaces)).
     pub fn with_plane_part(
         mut self,
         plane: &'static str,

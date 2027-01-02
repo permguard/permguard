@@ -17,18 +17,27 @@ use permguard_host::api::members::MembershipsApi;
 use permguard_runtime::drain::DrivenParts;
 use permguard_transport::Surface;
 
-use super::COMPONENT;
+use super::{COMPONENT, HostSurfaces, Served};
 
 /// The Operations API's listener.
 #[derive(Default)]
 pub struct OperationsApiService {
     running: Mutex<Option<Surface>>,
+    surfaces: HostSurfaces,
 }
 
 impl OperationsApiService {
     /// Builds a listener that has not started yet.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A listener that serves what the Planes bring, `surfaces`, beside what the Host answers.
+    pub fn with_surfaces(surfaces: HostSurfaces) -> Self {
+        Self {
+            surfaces,
+            ..Self::default()
+        }
     }
 
     /// The address the listener is bound to, while it runs: what a test connects to when the
@@ -85,21 +94,23 @@ impl Service for OperationsApiService {
             // Every closed route, as the contract states it, is asked only by a caller with
             // standing under it, before the route reads anything.
             let admission = Arc::clone(api.authorization());
-            let stated = crate::plane::admission::Stated::of_the_host()?;
+            let surfaces = self.surfaces.of(context.config());
+            let stated = crate::plane::admission::Stated::of_the_host(surfaces.contracts())?;
+            let served = Served::new(
+                api,
+                context.config().error_detail(),
+                permguard_host::blocking::store(
+                    permguard_host::blocking::Store::OperationsApi,
+                    context.config(),
+                    context.metrics(),
+                ),
+            );
+            let routes = super::routes(&served, context.host_handles::<MembershipsApi>());
             let surface = Surface::listener(
                 COMPONENT,
                 configured,
                 crate::plane::admission::admitted(
-                    super::routes(
-                        api,
-                        context.host_handles::<MembershipsApi>(),
-                        context.config().error_detail(),
-                        permguard_host::blocking::store(
-                            permguard_host::blocking::Store::OperationsApi,
-                            context.config(),
-                            context.metrics(),
-                        ),
-                    ),
+                    surfaces.beside_operations(routes, &served, context)?,
                     "Operations API",
                     &stated,
                     admission,
@@ -121,7 +132,8 @@ impl Service for OperationsApiService {
                     .open_paths()
                     .iter()
                     .cloned()
-                    .chain([super::peer::channel_path()]),
+                    .chain([super::peer::channel_path()])
+                    .chain(surfaces.streaming().into_iter().map(str::to_owned)),
             )
             .limits(context.config().limits())
             .metrics(context.metrics().clone())
@@ -132,7 +144,11 @@ impl Service for OperationsApiService {
             // Where callers reach it, what a DPoP proof's `htu` names: `admin.public_url`.
             .public_url(context.config().admin_public_url().map(str::to_owned))
             // The peer channel is one long-lived stream: bounded per frame, not in total.
-            .streaming([super::peer::channel_path()])
+            .streaming(
+                [super::peer::channel_path()]
+                    .into_iter()
+                    .chain(surfaces.streaming().into_iter().map(str::to_owned)),
+            )
             .start()
             .await
             .context("starting the Operations API")?;

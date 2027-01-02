@@ -31,7 +31,7 @@ use permguard_host::api::members::MembershipsApi;
 use permguard_host::api::sessions::PeerSessions;
 use permguard_host::api::{Composition, HostApi};
 use permguard_host::authz::{Authorization, PublicGrant};
-use permguard_host::blocking::Blocking;
+use permguard_host::blocking::{Blocking, Store};
 use permguard_host::composition::HOST_OPERATIONS;
 use permguard_host_core::operations::host::{Assurance, Effective};
 use permguard_host_core::storage::volume::Volume;
@@ -445,19 +445,31 @@ fn host_with(tag: &str, parts: Parts) -> (Arc<HostApi>, Option<Arc<MembershipsAp
     (api, memberships, root)
 }
 
+/// What the routes over `api` read, their blocking calls in the pool of `store`.
+fn served(api: &Arc<HostApi>, store: Store) -> host_api::Served {
+    host_api::Served::new(
+        Arc::clone(api),
+        Disclosure::Full,
+        permguard_host::blocking::for_tests(store),
+    )
+}
+
 /// The Operations API over `api` and its Host.
 fn routes(api: Arc<MembershipsApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
-    host_api::routes(Arc::clone(api.host()), Some(api), disclosure, pool)
+    let served = host_api::Served::new(Arc::clone(api.host()), disclosure, pool);
+    host_api::routes(&served, Some(api))
 }
 
 /// The Operations API's REST routes over `api` and its Host.
 fn rest_routes(api: Arc<MembershipsApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
-    host_api::http::routes(Arc::clone(api.host()), Some(api), disclosure, pool)
+    let served = host_api::Served::new(Arc::clone(api.host()), disclosure, pool);
+    host_api::http::routes(&served, Some(api))
 }
 
 /// The Peer API over `api` and its Host.
 fn peer_routes(api: Arc<MembershipsApi>, disclosure: Disclosure, pool: Blocking) -> Routes {
-    host_api::peer_routes(Arc::clone(api.host()), Some(api), disclosure, pool)
+    let served = host_api::Served::new(Arc::clone(api.host()), disclosure, pool);
+    host_api::peer_routes(&served, Some(api))
 }
 
 /// `context` holding `api` and its Host, as the composition hands them to the listeners.
@@ -4445,7 +4457,8 @@ async fn a_host_of_no_part_starts_both_its_listeners() {
 #[tokio::test]
 async fn the_host_api_serves_what_the_parts_of_the_host_bring() {
     let served_as_the_listeners_do = |routes: Routes, surface: &str, api: &Arc<HostApi>| {
-        let stated = permguard_server::plane::admission::Stated::of_the_host().expect("stated");
+        let stated =
+            permguard_server::plane::admission::Stated::of_the_host(Vec::new()).expect("stated");
         let admission = Arc::clone(api.authorization());
         permguard_server::plane::admission::admitted(routes, surface, &stated, admission)
             .expect("the contracts state every route")
@@ -4460,22 +4473,12 @@ async fn the_host_api_serves_what_the_parts_of_the_host_bring() {
         };
         let (api, members, _) = host_with(&format!("parts-{memberships}-{streams}"), parts);
         let operations = served_as_the_listeners_do(
-            host_api::routes(
-                Arc::clone(&api),
-                members.clone(),
-                Disclosure::Full,
-                permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
-            ),
+            host_api::routes(&served(&api, Store::OperationsApi), members.clone()),
             "Operations API",
             &api,
         );
         let peer = served_as_the_listeners_do(
-            host_api::peer_routes(
-                Arc::clone(&api),
-                members,
-                Disclosure::Full,
-                permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
-            ),
+            host_api::peer_routes(&served(&api, Store::PeerApi), members),
             "Peer API",
             &api,
         );
@@ -4592,12 +4595,7 @@ async fn a_host_without_the_memberships_serves_no_operation_of_theirs() {
             streams: true,
         };
         let (api, members, _) = host_with(&format!("memberships-{memberships}"), parts);
-        host_api::routes(
-            api,
-            members,
-            Disclosure::Full,
-            permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
-        )
+        host_api::routes(&served(&api, Store::OperationsApi), members)
     };
     let of_theirs = |served: &Served| match served {
         Served::Route(_, path) => path

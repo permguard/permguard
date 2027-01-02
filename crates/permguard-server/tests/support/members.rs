@@ -392,10 +392,12 @@ pub async fn peer_api_in(
 ) -> Surface {
     peer_listener(
         permguard_server::host_api::peer_routes(
-            Arc::clone(api.host()),
+            &permguard_server::host_api::Served::new(
+                Arc::clone(api.host()),
+                Disclosure::Full,
+                pool,
+            ),
             Some(api),
-            Disclosure::Full,
-            pool,
         ),
         trusted,
         credential,

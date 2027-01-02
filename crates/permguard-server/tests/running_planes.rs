@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use permguard_core::{PlaneContext, ProductIdentity};
 use permguard_host::api::Answers;
 use permguard_host::composition::{HostPart, HostState, OpenedPart, PartServing, ServedPart};
+use permguard_server::HostSurface;
 use permguard_server::plane::routes::Routes;
 use permguard_server::plane::{PlaneAddresses, PlaneModule, PlaneServer, build_settings};
 
@@ -58,6 +59,15 @@ impl OpenedPart for Open {
     }
 }
 
+/// A part no route asks anything of.
+struct Alone(Arc<Counted>);
+
+impl HostSurface for Alone {
+    fn part(&self) -> Arc<dyn HostPart> {
+        Arc::clone(&self.0) as Arc<dyn HostPart>
+    }
+}
+
 /// A Plane with nothing but what it brings.
 struct Bringing {
     id: &'static str,
@@ -77,10 +87,10 @@ impl PlaneModule for Bringing {
         self.id
     }
 
-    fn host_parts(&self) -> Vec<Arc<dyn HostPart>> {
+    fn host_surfaces(&self) -> Vec<Arc<dyn HostSurface>> {
         self.parts
             .iter()
-            .map(|part| Arc::clone(part) as Arc<dyn HostPart>)
+            .map(|part| Arc::new(Alone(Arc::clone(part))) as Arc<dyn HostSurface>)
             .collect()
     }
 

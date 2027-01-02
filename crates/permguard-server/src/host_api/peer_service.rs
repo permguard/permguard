@@ -18,18 +18,27 @@ use permguard_host::api::members::MembershipsApi;
 use permguard_host::credential::{KeyAt, PeerApiSpaces, Source};
 use permguard_transport::{Credentials, Served, ServedCredential, ServedKey, Surface};
 
-use super::PEER_COMPONENT;
+use super::{HostSurfaces, PEER_COMPONENT};
 
 /// The Peer API listener.
 #[derive(Default)]
 pub struct PeerApiService {
     running: Mutex<Option<Surface>>,
+    surfaces: HostSurfaces,
 }
 
 impl PeerApiService {
     /// Builds a listener that has not started yet.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A listener that serves what the Planes bring, `surfaces`, beside what the Host answers.
+    pub fn with_surfaces(surfaces: HostSurfaces) -> Self {
+        Self {
+            surfaces,
+            ..Self::default()
+        }
     }
 
     /// The address the listener is bound to, while it runs.
@@ -118,22 +127,25 @@ impl Service for PeerApiService {
             );
             let identifiers = credentials.identifiers();
             let admission = Arc::clone(api.authorization());
+            let surfaces = self.surfaces.of(context.config());
+            let peer_served = super::Served::new(
+                api,
+                context.config().error_detail(),
+                permguard_host::blocking::store(
+                    permguard_host::blocking::Store::PeerApi,
+                    context.config(),
+                    context.metrics(),
+                ),
+            )
+            .on_the_peer_api();
+            let routes = super::peer_routes(&peer_served, context.host_handles::<MembershipsApi>());
             let surface = Surface::listener(
                 PEER_COMPONENT,
                 configured,
                 crate::plane::admission::admitted(
-                    super::peer_routes(
-                        api,
-                        context.host_handles::<MembershipsApi>(),
-                        context.config().error_detail(),
-                        permguard_host::blocking::store(
-                            permguard_host::blocking::Store::PeerApi,
-                            context.config(),
-                            context.metrics(),
-                        ),
-                    ),
+                    surfaces.beside_peer(routes, &peer_served, context)?,
                     "Peer API",
-                    &crate::plane::admission::Stated::of_the_host()?,
+                    &crate::plane::admission::Stated::of_the_host(surfaces.contracts())?,
                     admission,
                 )?,
             )
@@ -144,7 +156,11 @@ impl Service for PeerApiService {
             // Where peers reach it, what a DPoP proof's `htu` names: `peer.public_url`.
             .public_url(context.config().peer_public_url())
             // The peer channel is one long-lived stream: bounded per frame, not in total.
-            .streaming([super::peer::channel_path()])
+            .streaming(
+                [super::peer::channel_path()]
+                    .into_iter()
+                    .chain(surfaces.streaming().into_iter().map(str::to_owned)),
+            )
             .start()
             .await
             .context("starting the Peer API listener")?;

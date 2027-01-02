@@ -47,7 +47,7 @@ use permguard_core::{BoxFuture, PlaneContext, PlaneTask, ProductIdentity};
 use permguard_host::composition::{Declaration, HostPart, Opened, Opening, Registration, RingCustody};
 use permguard_host::tasks::contracts::ContractRole;
 use permguard_host::streams::StreamVerifier;
-use permguard_server::App;
+use permguard_server::{App, HostSurface};
 use permguard_server::plane::{PlaneModule, PlaneServer, Routes, build_settings};
 
 use crate::evidence::{FixtureAudit, RING, ReceiptV1};
@@ -72,6 +72,15 @@ pub struct FixturePlane {
     pub working: Arc<AtomicBool>,
 }
 
+/// The memberships of the Host, as a Plane brings them.
+struct Memberships;
+
+impl HostSurface for Memberships {
+    fn part(&self) -> Arc<dyn HostPart> {
+        permguard_membership::part()
+    }
+}
+
 impl PlaneModule for FixturePlane {
     fn id(&self) -> &'static str {
         PLANE
@@ -86,10 +95,10 @@ impl PlaneModule for FixturePlane {
     }
 
     /// The memberships its own task is granted in, and the reads of its stream.
-    fn host_parts(&self) -> Vec<Arc<dyn HostPart>> {
+    fn host_surfaces(&self) -> Vec<Arc<dyn HostSurface>> {
         vec![
             permguard_server::plane::stream_reads(),
-            permguard_membership::part(),
+            Arc::new(Memberships),
         ]
     }
 

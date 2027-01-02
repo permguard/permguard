@@ -2082,12 +2082,14 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
                 "operations-api",
                 "127.0.0.1:0",
                 permguard_server::host_api::routes(
-                    api,
-                    Some(memberships),
-                    permguard_core::Disclosure::Full,
-                    permguard_host::blocking::for_tests(
-                        permguard_host::blocking::Store::OperationsApi,
+                    &permguard_server::host_api::Served::new(
+                        api,
+                        permguard_core::Disclosure::Full,
+                        permguard_host::blocking::for_tests(
+                            permguard_host::blocking::Store::OperationsApi,
+                        ),
                     ),
+                    Some(memberships),
                 )
                 .into_router(),
             )
