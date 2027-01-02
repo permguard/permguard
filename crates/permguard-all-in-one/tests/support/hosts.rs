@@ -141,16 +141,16 @@ pub fn start_with(dir: &Path, env: &[(&str, &str)]) -> Running {
         dir.display(),
         logged(dir)
     );
-    let log = dir.join("stdout.log");
+    // What it said up to now is in the log once this returns, whatever a test reads there next.
+    use std::io::Write as _;
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("stdout.log"))
+        .expect("the log opens");
+    log.write_all(seen.as_bytes()).expect("the log is written");
     std::thread::spawn(move || {
-        use std::io::Write as _;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log)
-            .expect("the log opens");
-        let _ = file.write_all(seen.as_bytes());
-        let _ = std::io::copy(&mut stdout, &mut file);
+        let _ = std::io::copy(&mut stdout, &mut log);
     });
     running
 }
