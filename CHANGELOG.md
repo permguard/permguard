@@ -270,6 +270,10 @@ is cut.
 
 - **On `postgresql-s3`, a task session opened or closed while a backup is taken no longer makes `backup verify` say `crash_consistent`.**
   A session says which member is connected now and means nothing in a restored database, so no manifest binds the sessions.
+- **A Host asks the Audit Plane to register a space only once the Host itself is registered there.**
+  A Host without `operations.keys` registers nowhere; its Plane's space was sent all the same once a minute, and refused each time with `a space registers only on a Host registered here first`.
+  `host.registration_keyless` says at the start what is off, and that no trail of such a Host ships.
+  In `host.registration_refused`, `at` is now the Plane that refused, and `space`, new, the space it refused; before, `at` was the space for a registration and the Plane for an enrollment.
 - **A Host with several Data Planes seals the decisions and events of each under that Plane's own `data.attest`.**
   Before, all were sealed under the key set of the first one, and a Control Plane, which checks a batch under the keys the Plane that ships it registered, refused those of the others.
   It concerns a Host that runs more than one Data Plane and ships their evidence to other Hosts: on 0.4.4 what all but one of them recorded never arrived, and the Host's log said `host.stream.unverifiable` at each attempt.

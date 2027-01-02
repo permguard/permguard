@@ -47,8 +47,8 @@ use permguard_host::jobs::Jobs;
 use permguard_host::keys::ring::Ring;
 use permguard_host::platform::HeldPlatform;
 use permguard_host::registration::host::{
-    Coordinator, Destination, Followed, InProcess, RegisteredStore, Registering, RegisteringKey,
-    Registrant, RingKey, SharedPeers, Space, key_sets, shared_coordinator,
+    Coordinator, Destination, Followed, InProcess, Refused, RegisteredStore, Registering,
+    RegisteringKey, Registrant, RingKey, SharedPeers, Space, key_sets, shared_coordinator,
 };
 use permguard_host::registration::record::{EarlierEpoch, Generation};
 use permguard_host::time::TimeGuard;
@@ -114,7 +114,9 @@ impl Registers {
                     component = "host",
                     identifier = %identifier,
                     ring = set.as_str(),
-                    "the space's key set is not held: it registers nowhere"
+                    "the key set is not held, `operations.keys` or the Plane's own `keys` being off: \
+                     its space registers nowhere, and of a Host that does not register no trail \
+                     ships"
                 );
                 return None;
             };
@@ -428,13 +430,14 @@ fn register(
         .send_replace(controls.len().saturating_sub(at_controls.len()));
     refused.extend(at_controls);
     report_clones(driving, &refused);
-    for (at, refusal) in &refused {
+    for refused in &refused {
         tracing::warn!(
             event.name = "host.registration_refused",
             component = "host",
-            at = %at,
-            code = refusal.code,
-            reason = %refusal.reason,
+            at = %refused.coordinator,
+            space = refused.space.as_ref().map(tracing::field::display),
+            code = refused.refusal.code,
+            reason = %refused.refusal.reason,
             "a registration at a shared Plane, or at a Control Plane, was not made: the next \
              pass makes it again"
         );
@@ -446,11 +449,19 @@ fn register(
 /// expire (`req1-iam-community.md` Key registration), and the space's records wait in the spool
 /// meanwhile, never lost. A graceful stop ends them ([`Driven::close`]), so a planned restart
 /// shows none.
-fn report_clones(driving: &Driving, refused: &[(String, permguard_host::refusal::Refusal)]) {
+fn report_clones(driving: &Driving, refused: &[Refused]) {
     let clones: Vec<String> = refused
         .iter()
-        .filter(|(_, refusal)| refusal.code == permguard_core::codes::iam::REGISTRATION_CLONE)
-        .map(|(at, refusal)| format!("at {at}: {}", refusal.reason))
+        .filter(|refused| refused.refusal.code == REGISTRATION_CLONE)
+        .map(|refused| {
+            let space = refused.space.as_ref().map(|space| format!("`{space}` "));
+            format!(
+                "{}at {}: {}",
+                space.unwrap_or_default(),
+                refused.coordinator,
+                refused.refusal.reason
+            )
+        })
         .collect();
     driving.metrics.set(&CLONE_WINDOW, &[], clones.len() as f64);
     if clones.is_empty() {

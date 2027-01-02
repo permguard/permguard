@@ -79,6 +79,25 @@ impl Destination {
     }
 }
 
+/// A call a coordinator refused: the one that refused it, the space it was made for, none for the
+/// Host's enrollment, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub coordinator: PermguardId,
+    pub space: Option<PermguardId>,
+    pub refusal: Refusal,
+}
+
+impl Refused {
+    fn by(coordinator: &dyn Coordinator, space: Option<&Space<'_>>, refusal: Refusal) -> Self {
+        Self {
+            coordinator: coordinator.identifier().clone(),
+            space: space.map(|space| space.identifier.clone()),
+            refusal,
+        }
+    }
+}
+
 /// Who a call is made as: the Host with its own token, or a space with its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Registrant {
@@ -520,37 +539,54 @@ impl<'a> Registering<'a> {
 
     /// Enrolls the Host at its Inventory Plane, and at its Audit Plane registers the keys of the
     /// Host's own space and of every space it runs, each with its own token: what the Host does
-    /// at start and at every rotation (`req1-iam-community.md` Audit Plane, Inventory Plane). A
-    /// coordinator the Host cannot reach yet, `None`, is left for the next pass. Every refusal is
-    /// answered, by coordinator and space, and the others go on.
+    /// at start and at every rotation (`req1-iam-community.md` Audit Plane, Inventory Plane). The
+    /// Audit Plane takes a space only of a Host registered there: until `spaces`, the Host's own
+    /// first, holds the Host's registration acknowledged, no other is asked for. A coordinator the
+    /// Host cannot reach yet, `None`, is left for the next pass. Every refusal is answered, by
+    /// coordinator and space, and the others go on.
     pub async fn at_shared_planes(
         &self,
         audit: Option<&dyn Coordinator>,
         inventory: Option<&dyn Coordinator>,
         spaces: &[Space<'_>],
         now: u64,
-    ) -> Vec<(String, Refusal)> {
+    ) -> Vec<Refused> {
         let mut refused = Vec::new();
         if let Some(inventory) = inventory
             && let Err(refusal) = self.enroll(inventory, now).await
         {
-            refused.push((inventory.identifier().to_string(), refusal));
+            refused.push(Refused::by(inventory, None, refusal));
         }
         if let Some(audit) = audit {
             // The Host enrolled first: refused, no space registers there, so none asks a token
             // in vain.
             match self.enroll(audit, now).await {
-                Err(refusal) => refused.push((audit.identifier().to_string(), refusal)),
+                Err(refusal) => refused.push(Refused::by(audit, None, refusal)),
                 Ok(_) => {
                     for space in spaces {
+                        if space.registrant != Registrant::Host && !self.host_registered_at(audit) {
+                            continue;
+                        }
                         if let Err(refusal) = self.register(audit, space, now).await {
-                            refused.push((space.identifier.to_string(), refusal));
+                            refused.push(Refused::by(audit, Some(space), refusal));
                         }
                     }
                 }
             }
         }
         refused
+    }
+
+    /// Whether `coordinator` acknowledged a registration of the Host's own space. State that does
+    /// not read answers yes: the registration itself then says why it cannot be made.
+    fn host_registered_at(&self, coordinator: &dyn Coordinator) -> bool {
+        self.store.load().map_or(true, |registered| {
+            registered
+                .coordinators
+                .get(&coordinator.identifier().to_string())
+                .and_then(|at| at.spaces.get(&PlaneId::HOST.to_string()))
+                .is_some_and(|own| own.acknowledged.is_some())
+        })
     }
 
     /// Registers each space's keys at the Control Plane it follows, the Host enrolled there
@@ -561,11 +597,11 @@ impl<'a> Registering<'a> {
         &self,
         followed: &[(&dyn Coordinator, &Space<'_>)],
         now: u64,
-    ) -> Vec<(String, Refusal)> {
+    ) -> Vec<Refused> {
         let mut refused = Vec::new();
         for (coordinator, space) in followed {
             if let Err(refusal) = self.register(*coordinator, space, now).await {
-                refused.push((space.identifier.to_string(), refusal));
+                refused.push(Refused::by(*coordinator, Some(space), refusal));
             }
         }
         refused

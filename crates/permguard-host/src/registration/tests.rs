@@ -1438,6 +1438,93 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Key registration: the Audit Plane takes a space only of a Host registered there, so a Host whose
+/// `host.operations` ring is off, which registers nowhere, asks it for no space; once the Host is
+/// registered there, its spaces register, and a refusal names the Plane that refused and the space.
+#[tokio::test]
+async fn no_space_registers_at_the_audit_plane_before_its_host() {
+    let root = scratch("host-before-spaces");
+    let host = TestHost::new(root.join("host"));
+    let coordinator = TestCoordinator::new(root.join("coordinator"));
+    let data_space = data_space(&host);
+    let (credential, key) = host.issue("host", &host.host_identifier().to_string());
+    let host_space = TestSpace {
+        identifier: host.host_identifier(),
+        plane_id: PlaneId::HOST,
+        credential,
+        key,
+    };
+    let toward_audit = |space| Link {
+        coordinator: &coordinator,
+        name: identifier(AUDIT_PLANE),
+        host: host.host_identifier(),
+        space,
+        live: Live::default(),
+        lose_answer: std::sync::atomic::AtomicBool::new(false),
+        sent: Mutex::new(Vec::new()),
+        now: std::sync::atomic::AtomicU64::new(NOW),
+    };
+    let sent = |link: &Link<'_>| {
+        let sent = link.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        sent.len()
+    };
+    let store = VolumeRegistered::new(&host.root);
+    let registering = Registering::new(
+        &host.identity,
+        &store,
+        Generation::Claim(host.identity.generation()),
+    );
+    let data_key = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
+    let data = [Space {
+        registrant: Registrant::Space(data_space.plane_id),
+        identifier: data_space.identifier.clone(),
+        credential: &data_space.credential,
+        keys: vec![&data_key],
+        earlier: Vec::new(),
+    }];
+    let host_key = RingKey(
+        Arc::clone(&host.operations),
+        crate::composition::HOST_OPERATIONS.as_str(),
+    );
+    let own = [Space {
+        registrant: Registrant::Host,
+        identifier: host.host_identifier(),
+        credential: &host_space.credential,
+        keys: vec![&host_key],
+        earlier: Vec::new(),
+    }];
+
+    let as_data = toward_audit(&data_space);
+    let refused = registering
+        .at_shared_planes(Some(&as_data), None, &data, NOW)
+        .await;
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(sent(&as_data), 0, "its Host is not registered there");
+
+    let as_host = toward_audit(&host_space);
+    let refused = registering
+        .at_shared_planes(Some(&as_host), None, &own, NOW)
+        .await;
+    assert!(refused.is_empty(), "{refused:?}");
+    as_data
+        .lose_answer
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let refused = registering
+        .at_shared_planes(Some(&as_data), None, &data, NOW)
+        .await;
+    assert_eq!(sent(&as_data), 1, "its Host is registered there");
+    let [refused] = refused.as_slice() else {
+        panic!("one registration was not answered: {refused:?}");
+    };
+    assert_eq!(refused.coordinator, identifier(AUDIT_PLANE));
+    assert_eq!(refused.space.as_ref(), Some(&data_space.identifier));
+    assert_eq!(refused.refusal.code, codes::common::UNAVAILABLE);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// SEC-007 and SEC-002 (`req1-iam-community.md` Key registration, Restore and clone, Instances), on
 /// a volume: a Host started again on its own volume takes a new boot under the claim it held, and
 /// its spaces register again, the chain continued, once the session of the boot before has ended,
