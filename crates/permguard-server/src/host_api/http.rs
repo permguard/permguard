@@ -32,23 +32,8 @@ use permguard_host_core::operations::membership::{
 use permguard_host_core::operations::streams::StreamQuery;
 use permguard_transport::{ActorOf, Idempotent};
 
-use super::WIRE;
+use super::Served;
 use crate::plane::routes::{Routes, get, post};
-
-/// What every handler reaches: the Host's facade and how much a refusal says.
-#[derive(Clone)]
-pub(crate) struct Served {
-    api: Arc<HostApi>,
-    disclosure: Disclosure,
-    /// The store pool the listener's blocking calls run in (req5 P8, P10).
-    pool: Blocking,
-}
-
-impl Served {
-    fn refuse(&self, refusal: &Refusal) -> Response {
-        WIRE.http_refusal(refusal, self.disclosure)
-    }
-}
 
 /// What the handlers of the memberships reach: theirs, beside the Host's.
 #[derive(Clone)]
@@ -70,11 +55,7 @@ pub fn routes(
     disclosure: Disclosure,
     pool: Blocking,
 ) -> Routes {
-    let host = Served {
-        api,
-        disclosure,
-        pool,
-    };
+    let host = Served::new(api, disclosure, pool);
     let routes = host_routes().with_state(host.clone());
 
     match memberships {
@@ -105,11 +86,7 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) ->
             "/host/v1/inventory-report/heartbeat",
             post(send_inventory_heartbeat),
         )
-        .with_state(Served {
-            api,
-            disclosure,
-            pool,
-        })
+        .with_state(Served::new(api, disclosure, pool))
 }
 
 /// The certificate the connection showed, whose key a registration names as its credential.
@@ -701,10 +678,7 @@ async fn audit_export(
 }
 
 async fn get_ring(State(served): State<Served>, Path(ring): Path<String>) -> Response {
-    let read = served
-        .pool
-        .call(super::COMPONENT, &served.api, move |api| api.ring(&ring))
-        .await;
+    let read = served.call(served.api(), move |api| api.ring(&ring)).await;
     match read {
         Ok(view) => {
             let mut response = (StatusCode::OK, Json(&view)).into_response();
@@ -795,7 +769,7 @@ async fn list_grants(
             &malformed,
         );
     }
-    on_memberships(&served, move |api| {
+    blocking_on(&served.host, &served.memberships, move |api| {
         api.grants(&actor, status.as_deref(), page_size, page_token.as_deref())
     })
     .await
@@ -808,7 +782,7 @@ async fn create_grant(
     Closed(mut create): Closed<CreateGrant>,
 ) -> Response {
     create.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.create_grant(&actor, create).await
     })
     .await
@@ -819,7 +793,10 @@ async fn get_grant(
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
 ) -> Response {
-    on_memberships(&served, move |api| api.grant(&actor, &id)).await
+    blocking_on(&served.host, &served.memberships, move |api| {
+        api.grant(&actor, &id)
+    })
+    .await
 }
 
 async fn change_grant(
@@ -831,7 +808,7 @@ async fn change_grant(
     mut request: ChangeGrant,
 ) -> Response {
     request.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.change_grant(&actor, &id, change, request).await
     })
     .await
@@ -894,7 +871,10 @@ async fn member_sessions(
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
 ) -> Response {
-    on_memberships(&served, move |api| api.member_sessions(&actor, &id)).await
+    blocking_on(&served.host, &served.memberships, move |api| {
+        api.member_sessions(&actor, &id)
+    })
+    .await
 }
 
 async fn list_plans(
@@ -934,58 +914,53 @@ async fn approve_plan(
     .await
 }
 
-/// Runs `call` on the facade off the async workers, in the listener's store pool (WP-7.8, req5
+/// Runs `call` on the Host's facade off the async workers, in the listener's store pool (WP-7.8, req5
 /// P8): every call that reads or writes a store, the backups' reading the whole volume among them.
 /// A full pool sheds it, `overloaded` (503); a call that panicked is `internal`.
-async fn blocking<T: serde::Serialize + Send + 'static>(
+pub async fn blocking<T: serde::Serialize + Send + 'static>(
     served: &Served,
     call: impl FnOnce(&HostApi) -> Result<T, Refusal> + Send + 'static,
 ) -> Response {
-    let answered = served.pool.call(super::COMPONENT, &served.api, call).await;
-    answer(served, StatusCode::OK, answered)
+    blocking_on(served, served.api(), call).await
+}
+
+/// [`blocking`] on `state`, the facade of a part of the Host.
+pub async fn blocking_on<A, T>(
+    served: &Served,
+    state: &Arc<A>,
+    call: impl FnOnce(&A) -> Result<T, Refusal> + Send + 'static,
+) -> Response
+where
+    A: Send + Sync + 'static,
+    T: serde::Serialize + Send + 'static,
+{
+    answer(served, StatusCode::OK, served.call(state, call).await)
 }
 
 /// [`blocking`] for a facade call that awaits between its store calls: it runs to its end on a
 /// thread of the listener's store pool, so none of its store calls runs on an async worker.
-async fn awaited<T, F, Fut>(served: &Served, call: F) -> Response
+pub async fn awaited<T, F, Fut>(served: &Served, call: F) -> Response
 where
     T: serde::Serialize + Send + 'static,
     F: FnOnce(Arc<HostApi>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<T, Refusal>>,
 {
-    let answered = served
-        .pool
-        .call_to_end(super::COMPONENT, &served.api, call)
-        .await;
-    answer(served, StatusCode::OK, answered)
+    awaited_on(served, served.api(), call).await
 }
 
-/// [`blocking`] on the memberships.
-async fn on_memberships<T: serde::Serialize + Send + 'static>(
-    served: &ServedMemberships,
-    call: impl FnOnce(&MembershipsApi) -> Result<T, Refusal> + Send + 'static,
-) -> Response {
-    let answered = served
-        .host
-        .pool
-        .call(super::COMPONENT, &served.memberships, call)
-        .await;
-    answer(&served.host, StatusCode::OK, answered)
-}
-
-/// [`awaited`] on the memberships.
-async fn awaited_on_memberships<T, F, Fut>(served: &ServedMemberships, call: F) -> Response
+/// [`awaited`] on `state`, the facade of a part of the Host.
+pub async fn awaited_on<A, T, F, Fut>(served: &Served, state: &Arc<A>, call: F) -> Response
 where
+    A: Send + Sync + 'static,
     T: serde::Serialize + Send + 'static,
-    F: FnOnce(Arc<MembershipsApi>) -> Fut + Send + 'static,
+    F: FnOnce(Arc<A>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<T, Refusal>>,
 {
-    let answered = served
-        .host
-        .pool
-        .call_to_end(super::COMPONENT, &served.memberships, call)
-        .await;
-    answer(&served.host, StatusCode::OK, answered)
+    answer(
+        served,
+        StatusCode::OK,
+        served.call_to_end(state, call).await,
+    )
 }
 
 /// `POST /host/v1/backup/prepare` (WP-7.8).
@@ -1066,7 +1041,7 @@ async fn list_members(
             &malformed,
         );
     }
-    on_memberships(&served, move |api| {
+    blocking_on(&served.host, &served.memberships, move |api| {
         api.members(&actor, status.as_deref(), page_size, page_token.as_deref())
     })
     .await
@@ -1077,7 +1052,10 @@ async fn get_member(
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
 ) -> Response {
-    on_memberships(&served, move |api| api.member(&actor, &id)).await
+    blocking_on(&served.host, &served.memberships, move |api| {
+        api.member(&actor, &id)
+    })
+    .await
 }
 
 async fn approve_member(
@@ -1088,7 +1066,7 @@ async fn approve_member(
     Closed(mut approve): Closed<ApproveMember>,
 ) -> Response {
     approve.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.approve_member(&actor, &id, approve).await
     })
     .await
@@ -1102,7 +1080,7 @@ async fn reject_member(
     Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
     change.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.reject_member(&actor, &id, change).await
     })
     .await
@@ -1116,7 +1094,7 @@ async fn suspend_member(
     Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
     change.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.suspend_member(&actor, &id, change).await
     })
     .await
@@ -1130,7 +1108,7 @@ async fn resume_member(
     Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
     change.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.resume_member(&actor, &id, change).await
     })
     .await
@@ -1144,7 +1122,7 @@ async fn fence_member(
     Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
     change.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.fence_member(&actor, &id, change).await
     })
     .await
@@ -1157,7 +1135,7 @@ async fn accept_import_gaps(
     Closed(mut accept): Closed<permguard_host_core::operations::membership::AcceptImportGaps>,
 ) -> Response {
     accept.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.accept_import_gaps(&actor, accept).await
     })
     .await
@@ -1171,7 +1149,7 @@ async fn change_member_record(
     Closed(mut change): Closed<ChangeMemberRecord>,
 ) -> Response {
     change.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.change_member_record(&actor, &id, change).await
     })
     .await
@@ -1185,7 +1163,7 @@ async fn appraise_member(
     Closed(mut appraise): Closed<AppraiseMember>,
 ) -> Response {
     appraise.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.appraise_member(&actor, &id, appraise).await
     })
     .await
@@ -1199,7 +1177,7 @@ async fn plan_member_revoke(
     Closed(mut plan): Closed<PlanMemberRevoke>,
 ) -> Response {
     plan.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.plan_member_revoke(&actor, &id, plan).await
     })
     .await
@@ -1213,7 +1191,7 @@ async fn run_member_revoke(
     Closed(mut run): Closed<RunMemberRevoke>,
 ) -> Response {
     run.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.run_member_revoke(&actor, &id, run).await
     })
     .await
@@ -1226,7 +1204,7 @@ async fn replace_control(
     Closed(mut replace): Closed<ReplaceControl>,
 ) -> Response {
     replace.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.replace_control(&actor, replace).await
     })
     .await
@@ -1239,7 +1217,7 @@ async fn release_control(
     Closed(mut release): Closed<ReleaseControl>,
 ) -> Response {
     release.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.release_control(&actor, release).await
     })
     .await
@@ -1253,7 +1231,7 @@ async fn sync_membership(
     Closed(mut sync): Closed<SyncMembership>,
 ) -> Response {
     sync.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.sync_membership(&actor, &id, sync).await
     })
     .await
@@ -1267,7 +1245,7 @@ async fn verify_member(
     Closed(mut verify): Closed<VerifyMember>,
 ) -> Response {
     verify.idempotency = idempotency;
-    awaited_on_memberships(&served, move |api| async move {
+    awaited_on(&served.host, &served.memberships, move |api| async move {
         api.verify_member(&actor, &id, verify).await
     })
     .await
@@ -1348,7 +1326,7 @@ fn refuse_query(
         .unwrap_or_else(permguard_core::authz::Resource::host);
     served.refuse(
         &served
-            .api
+            .api()
             .refuse_query(actor, operations, &resource, malformed),
     )
 }

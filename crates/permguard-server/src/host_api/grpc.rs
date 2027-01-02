@@ -10,12 +10,11 @@ use std::sync::Arc;
 
 use tonic::{Request, Response, Status};
 
-use permguard_core::{Disclosure, Refusal};
+use permguard_core::Refusal;
 use permguard_host::api::members::MembershipsApi;
 use permguard_host::api::{self, HostApi};
-use permguard_host::blocking::Blocking;
 
-use super::WIRE;
+use super::Served;
 use super::membership_v1;
 use super::membership_v1::peer_session_service_server::PeerSessionService;
 use super::v1;
@@ -30,76 +29,56 @@ mod members;
 
 type Answer<T> = Result<Response<T>, Status>;
 
-/// What every rpc reaches: the Host's facade and how much a refusal says.
-#[derive(Clone)]
-pub struct Served {
-    api: Arc<HostApi>,
-    disclosure: Disclosure,
-    /// Whether these services are the Peer API's, the one listener that serves the PeerChannel
-    /// (`req1-iam-community.md` APIs): the Operations API refuses it.
-    peer_api: bool,
-    /// The store pool the listener's blocking calls, and its peer sessions' frames, run in
-    /// (req5 P8, P10).
-    pool: Blocking,
-}
-
+/// How an rpc runs a call of a facade: as [`super::http`]'s handlers do, a refusal its status.
 impl Served {
-    /// The services over `api`, refusing as `disclosure` allows, their blocking calls in `pool`. For
-    /// the composition and tests.
-    pub fn new(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) -> Self {
-        Self {
-            api,
-            disclosure,
-            peer_api: false,
-            pool,
-        }
-    }
-
-    /// The same services as the Peer API serves them: the PeerChannel answers.
-    pub fn on_the_peer_api(mut self) -> Self {
-        self.peer_api = true;
-        self
-    }
-
-    fn refuse(&self, refusal: Refusal) -> Status {
-        WIRE.grpc_refusal(&refusal, self.disclosure)
-    }
-
-    /// Runs `call` on the facade off the async workers, in the listener's store pool (WP-7.8,
+    /// Runs `call` on the Host's facade off the async workers, in the listener's store pool (WP-7.8,
     /// req5 P8), refusing as any call does: a full pool sheds it, `overloaded` (503); a call that
     /// panicked is `internal`, with the class and code every refusal carries.
-    async fn blocking<T: Send + 'static>(
+    pub async fn blocking<T: Send + 'static>(
         &self,
         call: impl FnOnce(&HostApi) -> Result<T, Refusal> + Send + 'static,
     ) -> Result<T, Status> {
-        self.pool
-            .call(self.component(), &self.api, call)
+        self.blocking_on(self.api(), call).await
+    }
+
+    /// [`Served::blocking`] on `state`, the facade of a part of the Host.
+    pub async fn blocking_on<A, T>(
+        &self,
+        state: &Arc<A>,
+        call: impl FnOnce(&A) -> Result<T, Refusal> + Send + 'static,
+    ) -> Result<T, Status>
+    where
+        A: Send + Sync + 'static,
+        T: Send + 'static,
+    {
+        self.call(state, call)
             .await
-            .map_err(|refusal| self.refuse(refusal))
+            .map_err(|refusal| self.refuse_rpc(&refusal))
     }
 
     /// [`Served::blocking`] for a facade call that awaits between its store calls: it runs to its
     /// end on a thread of the listener's store pool, so none of its store calls runs on an async
     /// worker.
-    async fn awaited<T, F, Fut>(&self, call: F) -> Result<T, Status>
+    pub async fn awaited<T, F, Fut>(&self, call: F) -> Result<T, Status>
     where
         T: Send + 'static,
         F: FnOnce(Arc<HostApi>) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<T, Refusal>>,
     {
-        self.pool
-            .call_to_end(self.component(), &self.api, call)
-            .await
-            .map_err(|refusal| self.refuse(refusal))
+        self.awaited_on(self.api(), call).await
     }
 
-    /// The listener these services answer on, as its records name it.
-    fn component(&self) -> &'static str {
-        if self.peer_api {
-            super::PEER_COMPONENT
-        } else {
-            super::COMPONENT
-        }
+    /// [`Served::awaited`] on `state`, the facade of a part of the Host.
+    pub async fn awaited_on<A, T, F, Fut>(&self, state: &Arc<A>, call: F) -> Result<T, Status>
+    where
+        A: Send + Sync + 'static,
+        T: Send + 'static,
+        F: FnOnce(Arc<A>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, Refusal>>,
+    {
+        self.call_to_end(state, call)
+            .await
+            .map_err(|refusal| self.refuse_rpc(&refusal))
     }
 }
 
@@ -114,32 +93,6 @@ impl ServedMemberships {
     /// The services of `memberships`, served as `host` is.
     pub fn new(host: Served, memberships: Arc<MembershipsApi>) -> Self {
         Self { host, memberships }
-    }
-
-    /// [`Served::blocking`] on the memberships.
-    async fn on_memberships<T: Send + 'static>(
-        &self,
-        call: impl FnOnce(&MembershipsApi) -> Result<T, Refusal> + Send + 'static,
-    ) -> Result<T, Status> {
-        self.host
-            .pool
-            .call(self.host.component(), &self.memberships, call)
-            .await
-            .map_err(|refusal| self.host.refuse(refusal))
-    }
-
-    /// [`Served::awaited`] on the memberships.
-    async fn awaited_on_memberships<T, F, Fut>(&self, call: F) -> Result<T, Status>
-    where
-        T: Send + 'static,
-        F: FnOnce(Arc<MembershipsApi>) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<T, Refusal>>,
-    {
-        self.host
-            .pool
-            .call_to_end(self.host.component(), &self.memberships, call)
-            .await
-            .map_err(|refusal| self.host.refuse(refusal))
     }
 }
 
@@ -431,7 +384,7 @@ impl PeerSessionService for ServedMemberships {
     ) -> Answer<Self::PeerChannelStream> {
         // Membership requests, joins, key registration and task sessions are the Peer API's,
         // `peer` on its own listener; the Operations API is for operators only.
-        if !self.host.peer_api {
+        if !self.host.is_the_peer_api() {
             return Err(Status::unimplemented(
                 "the PeerChannel is served by the Peer API listener, `peer.addr`, not by the \
                  Operations API",
@@ -447,14 +400,15 @@ impl PeerSessionService for ServedMemberships {
             .cloned();
         let actor = permguard_transport::actor_of(request.extensions());
         let responder = self
-            .on_memberships(move |api| {
+            .host
+            .blocking_on(&self.memberships, move |api| {
                 api.peer_responder(&actor, peer.as_deref(), binding.as_deref())
             })
             .await?;
         Ok(Response::new(super::peer::respond(
             responder,
             request.into_inner(),
-            self.host.pool.clone(),
+            self.host.pool().clone(),
         )))
     }
 }

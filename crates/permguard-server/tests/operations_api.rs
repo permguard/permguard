@@ -2466,7 +2466,7 @@ async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations()
     );
     let mut grpc = tonic::service::RoutesBuilder::default();
     let api = facade("vectors-grpc");
-    let served = host_api::grpc::Served::new(
+    let served = host_api::Served::new(
         Arc::clone(api.host()),
         Disclosure::Minimal,
         permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),

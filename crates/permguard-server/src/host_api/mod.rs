@@ -22,6 +22,7 @@ pub mod grpc;
 pub mod http;
 pub mod peer;
 pub mod peer_service;
+mod served;
 pub mod service;
 
 /// The generated server half of `permguard.host.v1`.
@@ -53,6 +54,7 @@ use crate::plane::{GrpcServices, Routes};
 use crate::wire::Wire;
 
 pub use peer_service::PeerApiService;
+pub use served::Served;
 
 /// The largest message `SharedPlaneService` reads: a batch or a report of 1 MiB, base64url in
 /// REST and raw here, with room for its framing.
@@ -107,8 +109,7 @@ pub fn peer_routes(
     pool: Blocking,
 ) -> Routes {
     let mut routes = GrpcServices::default();
-    let peer_served =
-        grpc::Served::new(Arc::clone(&api), disclosure, pool.clone()).on_the_peer_api();
+    let peer_served = Served::new(Arc::clone(&api), disclosure, pool.clone()).on_the_peer_api();
     routes.add_service(v1::identity_service_server::IdentityServiceServer::new(
         peer_served.clone(),
     ));
@@ -128,11 +129,11 @@ pub fn peer_routes(
     );
     let registration = format!(
         "/{}",
-        <v1::registration_service_server::RegistrationServiceServer<grpc::Served> as tonic::server::NamedService>::NAME
+        <v1::registration_service_server::RegistrationServiceServer<Served> as tonic::server::NamedService>::NAME
     );
     let shared = format!(
         "/{}",
-        <v1::shared_plane_service_server::SharedPlaneServiceServer<grpc::Served> as tonic::server::NamedService>::NAME
+        <v1::shared_plane_service_server::SharedPlaneServiceServer<Served> as tonic::server::NamedService>::NAME
     );
     let mut served = vec![
         format!(
@@ -183,7 +184,7 @@ pub fn grpc_routes(
     pool: Blocking,
 ) -> Routes {
     let mut routes = GrpcServices::default();
-    let served = grpc::Served::new(api, disclosure, pool);
+    let served = Served::new(api, disclosure, pool);
     let memberships =
         memberships.map(|memberships| grpc::ServedMemberships::new(served.clone(), memberships));
     routes.add_service(v1::identity_service_server::IdentityServiceServer::new(
