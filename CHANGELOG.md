@@ -403,6 +403,12 @@ is cut.
   They are in `host/spaces.cbor` on a volume, in the table `permguard_floors` on `postgresql-s3`, and in the record of the removal as `published`, which `restore reconcile` replays.
   A space whose key sets or whose Identity Sources do not read is not removed, for what comes after it could not be numbered: restore the volume or the database first.
   0.4.4 keeps no such number, so remove the space with this version.
+- **A Control, Audit or Inventory Plane whose state is new under its identifier takes the Hosts that knew it.**
+  Removed and added again, or started on another database, it holds no Host and no registration, and refuses one that continues what a Host remembers: `forbidden`, the space's Host is not enrolled there, or `registration_stale`.
+  A Host enrolled at each of them once for its life, so it was refused at every attempt from then on, and the Plane added had no members and took no trail.
+  A Host now enrolls at each start, which changes nothing at a Plane that knows it, and when a registration that continues one is refused it enrolls and registers as at a first join, `host.registered_anew` in its log.
+  A Plane takes that only where it holds no registration of the space, so a fork of one it holds is still refused.
+  A Host that is running does it at its next start, or when it next registers a key.
 - **Every key of a revoked Host is denied, however many it registered.**
   A Host registers a new key at each renewal of a credential, and its keys were reported to the Authority Plane in one request.
   Past 1024 of them, or past the `limits.body_bytes` of the Authority Plane, the request was refused at every pass and none of the keys was denied: `the keys of a revoked Host are not reported yet`.

@@ -18,7 +18,9 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::codes;
 use permguard_core::identifier::{PermguardId, Uuid};
 
-use super::host::{Coordinator, Registering, RegisteringKey, Registrant, RingKey, Space};
+use super::host::{
+    Coordinator, RegisteredStore as _, Registering, RegisteringKey, Registrant, RingKey, Space,
+};
 use super::keys::CredentialKey;
 use super::record::{Body, Countersigner, Enrollment, Generation, Registration};
 use super::registrar::{Caller, Registrar};
@@ -1680,6 +1682,111 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
         "the Inventory Plane takes the enrollment alone"
     );
     let _ = (renewed_space, second);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// D-060: a coordinator whose store is new under the identifier it had, added again after a removal
+/// or on another database, takes the Hosts that knew the one before: each enrolls and registers
+/// there as at a first join. One that holds another registration of the space refuses it, and the
+/// Host keeps what it was acknowledged.
+#[tokio::test]
+async fn a_coordinator_new_under_its_identifier_takes_the_hosts_that_knew_it() {
+    let root = scratch("coordinator-again");
+    let host = TestHost::new(root.join("host"));
+    let space = data_space(&host);
+    let store = VolumeRegistered::new(&host.root);
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
+    let registered = Space {
+        registrant: Registrant::Space(space.plane_id),
+        identifier: space.identifier.clone(),
+        credential: &space.credential,
+        keys: vec![&data],
+        earlier: Vec::new(),
+    };
+    let [first, again] = ["first", "again"].map(|name| TestCoordinator::new(root.join(name)));
+    // The start of the Host's generation past its own that registers at `coordinator`.
+    let at = async |coordinator: &TestCoordinator, start: u64| {
+        let link = Link {
+            coordinator,
+            name: identifier(AUDIT_PLANE),
+            host: host.host_identifier(),
+            space: &space,
+            live: Live::default(),
+            lose_answer: std::sync::atomic::AtomicBool::new(false),
+            sent: Mutex::new(Vec::new()),
+            now: std::sync::atomic::AtomicU64::new(NOW),
+        };
+        let generation = Generation::Claim(host.identity.generation() + start);
+        Registering::new(&host.identity, &store, generation)
+            .register(&link, &registered, NOW)
+            .await
+    };
+    let held = |coordinator: &TestCoordinator| {
+        coordinator.registrar.registry().expect("read").spaces[&space.plane_id.to_string()]
+            .digest
+            .clone()
+    };
+    let acknowledged = || {
+        store.load().expect("read").coordinators[AUDIT_PLANE].spaces[&space.plane_id.to_string()]
+            .acknowledged
+            .clone()
+    };
+
+    for (start, coordinator) in [(0, &first), (1, &again)] {
+        let digest = at(coordinator, start).await.expect("registered");
+        assert_eq!(digest, Some(held(coordinator)));
+        assert_eq!(digest, acknowledged());
+    }
+
+    let (before, known) = (held(&first), acknowledged());
+    let refused = at(&first, 2).await.expect_err("it holds another");
+    assert_eq!(
+        refused.code,
+        codes::iam::REGISTRATION_STALE,
+        "{}",
+        refused.reason
+    );
+    assert_eq!(held(&first), before);
+    assert_eq!(acknowledged(), known);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// D-060: an Inventory Plane, where a Host enrolls and registers no space, gets its enrollment again
+/// at each start, whatever it holds.
+#[tokio::test]
+async fn a_host_enrolls_again_at_each_start() {
+    let root = scratch("enrolls-again");
+    let host = TestHost::new(root.join("host"));
+    let space = data_space(&host);
+    let store = VolumeRegistered::new(&host.root);
+    let coordinator = TestCoordinator::new(root.join("inventory"));
+    let link = Link {
+        coordinator: &coordinator,
+        name: identifier("permguard://acme.com/global/eu-west-1/platform/inventory-plane/default"),
+        host: host.host_identifier(),
+        space: &space,
+        live: Live::default(),
+        lose_answer: std::sync::atomic::AtomicBool::new(false),
+        sent: Mutex::new(Vec::new()),
+        now: std::sync::atomic::AtomicU64::new(NOW),
+    };
+    let registering = Registering::new(&host.identity, &store, Generation::Claim(1));
+    assert!(registering.enroll(&link, NOW).await.expect("enrolled"));
+    assert!(!registering.enroll(&link, NOW).await.expect("held"));
+    let mut of_a_boot_before = store.load().expect("read");
+    for at in of_a_boot_before.coordinators.values_mut() {
+        at.enrolled_boot = Some(Uuid::from_bytes([7; 16]).to_string());
+    }
+    store.store(&of_a_boot_before).expect("kept");
+    assert!(
+        registering
+            .enroll(&link, NOW)
+            .await
+            .expect("enrolled again")
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 

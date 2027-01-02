@@ -111,6 +111,7 @@ pub fn registered(open: &dyn Fn() -> Arc<dyn RegisteredStore>) {
             "permguard://acme.com/global/eu-west-1/platform/audit-plane/default".to_owned(),
             AtCoordinator {
                 enrolled_epoch: Some(1),
+                enrolled_boot: Some("0198f2aa-0000-7000-8000-0000000000b1".to_owned()),
                 spaces,
             },
         );

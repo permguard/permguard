@@ -161,6 +161,10 @@ pub struct AtCoordinator {
     /// The identity epoch it enrolled with last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrolled_epoch: Option<u64>,
+    /// The boot it enrolled in last: a start enrolls again, since a coordinator may be new under
+    /// its identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrolled_boot: Option<String>,
     /// By plane id; the Host's own space is the nil one.
     #[serde(default)]
     pub spaces: BTreeMap<String, SpaceRegistered>,
@@ -329,6 +333,25 @@ fn refused_for_good(refusal: &Refusal) -> bool {
     .contains(&refusal.code)
 }
 
+/// Whether a coordinator that holds nothing of the Host answers so: the Host not enrolled, or a
+/// registration that continues none. One that holds another registration answers the same.
+fn holds_nothing(refusal: &Refusal) -> bool {
+    [codes::iam::REGISTRATION_STALE, codes::common::FORBIDDEN].contains(&refusal.code)
+}
+
+/// A key of a space and what signs with it.
+type Prepared<'a> = (RegisteredKey, Box<dyn Countersigner + 'a>);
+
+/// The keys of `space` as they stand now, each with what signs for it.
+fn prepare<'a>(space: &'a Space<'_>) -> Result<Vec<Prepared<'a>>, Refusal> {
+    space
+        .keys
+        .iter()
+        .map(|key| key.prepare())
+        .collect::<Result<_, _>>()
+        .map_err(unavailable)
+}
+
 /// The Host's enrollments and registrations, made under one generation.
 pub struct Registering<'a> {
     identity: &'a Identity,
@@ -360,38 +383,107 @@ impl<'a> Registering<'a> {
         self.store.store(registered).map_err(unavailable)
     }
 
-    /// Enrolls the Host at `coordinator` unless it holds an enrollment there of the identity's
-    /// current epoch: answers whether it enrolled now.
+    /// Enrolls the Host at `coordinator` unless it did in this boot, at the identity's current
+    /// epoch: answers whether it enrolled now. A coordinator that holds the enrollment takes it
+    /// again as it is.
     pub async fn enroll(&self, coordinator: &dyn Coordinator, now: u64) -> Result<bool, Refusal> {
-        let name = coordinator.identifier().to_string();
-        let epoch = self.identity.epoch();
-        if self
+        let enrolled = self
             .load()?
             .coordinators
-            .get(&name)
-            .and_then(|at| at.enrolled_epoch)
-            == Some(epoch)
-        {
-            return Ok(false);
+            .get(&coordinator.identifier().to_string())
+            .is_some_and(|at| {
+                at.enrolled_epoch == Some(self.identity.epoch())
+                    && at.enrolled_boot.as_deref() == Some(self.boot().as_str())
+            });
+        if !enrolled {
+            self.enroll_again(coordinator, now).await?;
         }
+        Ok(!enrolled)
+    }
+
+    /// This boot of the Host, as the Host keeps it beside what it made.
+    fn boot(&self) -> String {
+        Uuid::from_bytes(self.identity.boot_id()).to_string()
+    }
+
+    async fn enroll_again(&self, coordinator: &dyn Coordinator, now: u64) -> Result<(), Refusal> {
         let challenge = coordinator.challenge(Registrant::Host).await?;
         let enrollment = Enrollment::sign(self.identity, &challenge, now)
             .map_err(|error| unavailable(error.0))?;
         coordinator.enroll(enrollment.bytes()).await?;
         let mut registered = self.load()?;
-        registered
+        let at = registered
             .coordinators
-            .entry(name)
-            .or_default()
-            .enrolled_epoch = Some(enrollment.identity().epoch);
-        self.keep(&registered)?;
-        Ok(true)
+            .entry(coordinator.identifier().to_string())
+            .or_default();
+        at.enrolled_epoch = Some(enrollment.identity().epoch);
+        at.enrolled_boot = Some(self.boot());
+        self.keep(&registered)
     }
 
     /// Registers `space`'s keys at `coordinator`, the Host enrolled first, unless the registration
     /// acknowledged there is of the same keys, credential key, boot and generation: answers the
     /// digest the coordinator holds now when it registered.
+    ///
+    /// A coordinator whose store is new under its identifier, added again or on another database,
+    /// holds nothing of what the Host knows it by, and refuses a registration that continues it.
+    /// The Host then enrolls and registers there as at a first join, with no `previous`, which a
+    /// coordinator takes only where it holds no registration of the space: one that holds another
+    /// refuses this one too, and the Host keeps what it had.
     pub async fn register(
+        &self,
+        coordinator: &dyn Coordinator,
+        space: &Space<'_>,
+        now: u64,
+    ) -> Result<Option<String>, Refusal> {
+        let refusal = match self.continue_at(coordinator, space, now).await {
+            Err(refusal) if holds_nothing(&refusal) => refusal,
+            answered => return answered,
+        };
+        if self.acknowledged(coordinator, space)?.is_none() {
+            return Err(refusal);
+        }
+        let first = async {
+            self.enroll_again(coordinator, now).await?;
+            let prepared = prepare(space)?;
+            let made = self.made(space, &prepared)?;
+            self.send(coordinator, space, (&prepared, made), None, now)
+                .await
+        };
+        match first.await {
+            Ok(digest) => {
+                tracing::info!(
+                    event.name = "host.registered_anew",
+                    component = "host",
+                    at = %coordinator.identifier(),
+                    space = %space.identifier,
+                    "the coordinator held nothing of this Host: it is enrolled and registered \
+                     there as at a first join"
+                );
+                Ok(Some(digest))
+            }
+            Err(_) => Err(refusal),
+        }
+    }
+
+    /// The digest `coordinator` acknowledged last of `space`, none before its first registration.
+    fn acknowledged(
+        &self,
+        coordinator: &dyn Coordinator,
+        space: &Space<'_>,
+    ) -> Result<Option<Digest>, Refusal> {
+        self.load()?
+            .coordinators
+            .get(&coordinator.identifier().to_string())
+            .and_then(|at| at.spaces.get(&space.plane_id().to_string()))
+            .and_then(|held| held.acknowledged.as_deref())
+            .map(Digest::parse)
+            .transpose()
+            .map_err(|_| unavailable("the digest acknowledged last does not read"))
+    }
+
+    /// [`Registering::register`], continuing what `coordinator` acknowledged.
+    async fn continue_at(
         &self,
         coordinator: &dyn Coordinator,
         space: &Space<'_>,
@@ -416,28 +508,8 @@ impl<'a> Registering<'a> {
             let answered = coordinator.register(space.registrant, &bytes).await;
             self.answered(&name, &plane_id, &bytes, made, answered)?;
         }
-        let prepared = space
-            .keys
-            .iter()
-            .map(|key| key.prepare())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(unavailable)?;
-        let thumbprint = space.credential.thumbprint().map_err(unavailable)?;
-        let made = Made {
-            credential_key: thumbprint.clone(),
-            keys: prepared
-                .iter()
-                .map(|(key, _)| format!("{} {}", key.kid(), key.digest()))
-                .collect(),
-            earlier: space.earlier.iter().map(|earlier| earlier.epoch).collect(),
-            boot_id: Uuid::from_bytes(self.identity.boot_id()).to_string(),
-            generation_kind: match self.generation {
-                Generation::Claim(_) => "claim",
-                Generation::Lease(_) => "lease",
-            }
-            .to_owned(),
-            generation: self.generation.value(),
-        };
+        let prepared = prepare(space)?;
+        let made = self.made(space, &prepared)?;
         let held = self
             .load()?
             .coordinators
@@ -448,12 +520,44 @@ impl<'a> Registering<'a> {
         if held.acknowledged.is_some() && held.made.as_ref() == Some(&made) {
             return Ok(None);
         }
-        let previous = held
-            .acknowledged
-            .as_deref()
-            .map(Digest::parse)
-            .transpose()
-            .map_err(|_| unavailable("the digest acknowledged last does not read"))?;
+        let previous = self.acknowledged(coordinator, space)?;
+        self.send(coordinator, space, (&prepared, made), previous, now)
+            .await
+            .map(Some)
+    }
+
+    /// What a registration of `space`, its keys `prepared`, is made of now.
+    fn made(&self, space: &Space<'_>, prepared: &[Prepared<'_>]) -> Result<Made, Refusal> {
+        Ok(Made {
+            credential_key: space.credential.thumbprint().map_err(unavailable)?,
+            keys: prepared
+                .iter()
+                .map(|(key, _)| format!("{} {}", key.kid(), key.digest()))
+                .collect(),
+            earlier: space.earlier.iter().map(|earlier| earlier.epoch).collect(),
+            boot_id: self.boot(),
+            generation_kind: match self.generation {
+                Generation::Claim(_) => "claim",
+                Generation::Lease(_) => "lease",
+            }
+            .to_owned(),
+            generation: self.generation.value(),
+        })
+    }
+
+    /// Signs the registration of `space` that follows `previous` and sends it: the digest the
+    /// coordinator acknowledged.
+    async fn send(
+        &self,
+        coordinator: &dyn Coordinator,
+        space: &Space<'_>,
+        (prepared, made): (&[Prepared<'_>], Made),
+        previous: Option<Digest>,
+        now: u64,
+    ) -> Result<String, Refusal> {
+        let name = coordinator.identifier().to_string();
+        let plane_id = space.plane_id().to_string();
+        let thumbprint = made.credential_key.clone();
         let challenge = coordinator.challenge(space.registrant).await?;
         let body = Body {
             identifier: space.identifier.clone(),
@@ -493,7 +597,6 @@ impl<'a> Registering<'a> {
             .register(space.registrant, registration.bytes())
             .await;
         self.answered(&name, &plane_id, registration.bytes(), made, answered)
-            .map(Some)
     }
 
     /// Keeps what the coordinator answered a registration: its digest acknowledged and the
