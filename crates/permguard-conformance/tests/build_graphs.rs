@@ -811,7 +811,7 @@ const BUILDS: &[Build] = &[
             OUTBOUND,
             MEMBERSHIPS,
             &[
-                ("contracts", "authority authority-client host"),
+                ("contracts", "authority authority-client"),
                 ("outbound", "registration svid"),
                 ("peer-client", "authority grpc http resolve"),
             ],
@@ -939,7 +939,7 @@ const BUILDS: &[Build] = &[
             EMBEDDED,
             MEMBERSHIPS,
             &[
-                ("contracts", "authority authority-client host"),
+                ("contracts", "authority authority-client"),
                 ("embedded", "membership"),
                 ("outbound", "registration svid"),
                 ("peer-client", "authority grpc http resolve"),
