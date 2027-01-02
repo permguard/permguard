@@ -545,6 +545,7 @@ fn launch_host(
                         &served,
                         Arc::clone(&api),
                     ))
+                    .beside(permguard_stream_server::routes(&served))
                     .into_router(),
             )
             .tls(Some(&settings))

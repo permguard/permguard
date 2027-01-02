@@ -2743,6 +2743,7 @@ dependencies = [
  "permguard-server",
  "permguard-std",
  "permguard-stream",
+ "permguard-stream-server",
  "permguard-transport",
  "rcgen",
  "ring",
