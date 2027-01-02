@@ -67,3 +67,8 @@ permguard-host = { workspace = true, features = ["test-support"] }
 # A router asked in process, its answer read whole, for the store pool's slow-store proof.
 tower.workspace = true
 http-body-util.workspace = true
+# The server asked as it runs, over REST and gRPC (`tests/running_server.rs`): the ports it takes,
+# and the client it is asked with, by the name of a method no contract of its own states.
+permguard-conformance.workspace = true
+permguard-peer-client = { workspace = true, features = ["http", "grpc"] }
+tonic-prost.workspace = true
