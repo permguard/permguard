@@ -1448,11 +1448,11 @@ sections:
       - crates/permguard-control-plane/src/fences/files.rs::sec_042_a_round_run_since_a_backup_was_prepared_is_told_as_refreshed
       - crates/permguard-stream/src/engine/consumer/meanwhile.rs::sec_042_what_a_stream_receives_while_a_backup_is_taken_is_told
       - crates/permguard-stream/src/engine/producer/meanwhile.rs::sec_042_what_a_stream_spools_while_a_backup_is_taken_is_told
-      - crates/permguard-all-in-one/tests/two_data_planes_end_to_end.rs::sec_042_a_data_plane_at_work_while_a_backup_is_taken_is_no_difference
+      - crates/permguard-all-in-one/tests/backup_at_work_end_to_end.rs::sec_042_a_data_plane_at_work_while_a_backup_is_taken_is_no_difference
       - crates/permguard-runtime/src/stream_gc.rs::sec_042_no_stream_is_collected_while_a_backup_is_prepared
       - crates/permguard-runtime/src/composition/capabilities/rings.rs::sec_042_no_ring_moves_while_a_backup_is_prepared_on_either_backend
-      - crates/permguard-all-in-one/tests/two_data_planes_end_to_end.rs::sec_042_a_backup_taken_while_a_member_is_at_work_is_consistent
-      - crates/permguard-all-in-one/tests/two_data_planes_end_to_end.rs::sec_042_a_backup_taken_while_a_member_is_at_work_is_consistent_on_postgresql_and_s3
+      - crates/permguard-all-in-one/tests/backup_at_work_end_to_end.rs::sec_042_a_backup_taken_while_a_member_is_at_work_is_consistent
+      - crates/permguard-all-in-one/tests/backup_at_work_end_to_end.rs::sec_042_a_backup_taken_while_a_member_is_at_work_is_consistent_on_postgresql_and_s3
       - crates/permguard-cli/tests/backup_shared.rs::sec_042_a_backup_tells_what_members_at_work_wrote_on_postgresql_and_s3
       - crates/permguard-cli/tests/backup_shared.rs::sec_042_a_backup_holds_every_mutation_of_every_instance_until_it_ends_on_postgresql_and_s3
       - crates/permguard-cli/tests/backup_shared.rs::sec_042_a_restored_database_and_bucket_verify_against_the_backup_on_postgresql_and_s3
@@ -6384,8 +6384,8 @@ gate:
       - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_fence_serves_a_call_by_what_it_is_never_by_the_selector
       - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_replica_is_excluded_only_on_its_own_barrier
       - crates/permguard-control-plane/src/fences/tests.rs::sec_038_an_expired_barrier_counts_from_when_a_restored_control_plane_serves
-      - crates/permguard-all-in-one/tests/two_data_planes_end_to_end.rs::sec_038_a_replica_of_a_lost_control_plane_is_not_excluded_on_postgresql_and_s3
-      - crates/permguard-all-in-one/tests/two_data_planes_end_to_end.rs::sec_038_a_replica_of_a_lost_control_plane_is_not_excluded_while_it_may_serve
+      - crates/permguard-all-in-one/tests/lost_control_plane_end_to_end.rs::sec_038_a_replica_of_a_lost_control_plane_is_not_excluded_on_postgresql_and_s3
+      - crates/permguard-all-in-one/tests/lost_control_plane_end_to_end.rs::sec_038_a_replica_of_a_lost_control_plane_is_not_excluded_while_it_may_serve
       - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_once
       - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_stopped_barrier_under_dual_control_takes_a_second_principal
       - crates/permguard-control-plane/src/fences/tests.rs::sec_038_each_replica_acknowledges_for_itself_and_stays_a_participant
