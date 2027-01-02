@@ -1524,9 +1524,9 @@ impl Coordinator for Link<'_> {
     }
 }
 
-/// The Host's side toward the Audit Plane its record names: enrolled once, each space registered
-/// at the first join and again at every rotation, the chain continued from what the coordinator
-/// acknowledged, nothing sent when nothing changed.
+/// The Host's side toward the Audit Plane its record names: enrolled once a start, each space
+/// registered at the first join and again at every rotation, the chain continued from what the
+/// coordinator acknowledged, nothing sent when nothing changed.
 #[tokio::test]
 async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_chain() {
     let root = scratch("host-side");

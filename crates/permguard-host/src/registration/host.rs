@@ -1,13 +1,13 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host's side of Key registration (`req1-iam-community.md`): it enrolls once at each
-//! coordinator with its own token, then registers each space's keys there with the space's token,
-//! at the first join and at every rotation.
+//! The Host's side of Key registration (`req1-iam-community.md`): it enrolls at each
+//! coordinator once a start, with its own token, then registers each space's keys there with the
+//! space's token, at the first join and at every rotation.
 //!
 //! ```text
 //! Host   ── challenge, its own token ─────────────▶ coordinator
-//!        ── enrollment: host_id ↔ identity key ───▶ (once, and again after an identity rotation)
+//!        ── enrollment: host_id ↔ identity key ───▶ (at each start, and after an identity rotation)
 //! space  ── challenge, the space's token ─────────▶
 //!        ── registration: identifier, host_id, plane_id, boot_id, generation, keys, previous
 //!           signed by host/identity, credential and each key ─▶ acknowledged: its digest

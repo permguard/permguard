@@ -79,7 +79,7 @@ A Host whose spaces only open connections, such as one that runs Data Planes, ne
 
 ### How a Host takes part
 
-A Host [enrolls](./glossary#enrollment) at each Control Plane its Data Planes follow, and at the Audit and Inventory Planes, with its own token: it registers its identity key once.
+A Host [enrolls](./glossary#enrollment) at each Control Plane its Data Planes follow, and at the Audit and Inventory Planes, with its own token: it registers its identity key, and does so again at each start, which changes nothing at a Plane that holds it.
 Each space then [registers its keys](./glossary#key-registration) there with its own token, so whatever it signs can be checked.
 A Data Plane joins its Control Plane at start, inside a [grant](./glossary#grant), and the [membership](./glossary#membership) that results pulls the policies and ships the decision logs.
 The Host is never a member of the Audit or Inventory Plane: shipping its trails, `audit.ship`, and reporting what it runs, `inventory.report`, are its own jobs.
