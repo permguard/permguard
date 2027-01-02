@@ -1755,38 +1755,44 @@ async fn a_coordinator_new_under_its_identifier_takes_the_hosts_that_knew_it() {
 }
 
 /// D-060: an Inventory Plane, where a Host enrolls and registers no space, gets its enrollment again
-/// at each start, whatever it holds.
+/// at each start, whatever it holds. Two replicas of a shared Host keep what they made in one store,
+/// each under a boot of its own, and only the holder of the job's lease runs the pass: a lease that
+/// passes between them costs one enrollment each time, its next passes none. One the Plane holds
+/// already changes nothing there, and adds nothing to its trail.
 #[tokio::test]
 async fn a_host_enrolls_again_at_each_start() {
     let root = scratch("enrolls-again");
-    let host = TestHost::new(root.join("host"));
-    let space = data_space(&host);
-    let store = VolumeRegistered::new(&host.root);
+    let one = TestHost::new(root.join("one"));
+    let other = one.replica(root.join("other"));
+    assert_eq!(one.identity.host_id(), other.identity.host_id());
+    assert_ne!(one.identity.boot_id(), other.identity.boot_id());
+    let space = data_space(&one);
+    let store = VolumeRegistered::new(&one.root);
     let coordinator = TestCoordinator::new(root.join("inventory"));
     let link = Link {
         coordinator: &coordinator,
         name: identifier("permguard://acme.com/global/eu-west-1/platform/inventory-plane/default"),
-        host: host.host_identifier(),
+        host: one.host_identifier(),
         space: &space,
         live: Live::default(),
         lose_answer: std::sync::atomic::AtomicBool::new(false),
         sent: Mutex::new(Vec::new()),
         now: std::sync::atomic::AtomicU64::new(NOW),
     };
-    let registering = Registering::new(&host.identity, &store, Generation::Claim(1));
-    assert!(registering.enroll(&link, NOW).await.expect("enrolled"));
-    assert!(!registering.enroll(&link, NOW).await.expect("held"));
-    let mut of_a_boot_before = store.load().expect("read");
-    for at in of_a_boot_before.coordinators.values_mut() {
-        at.enrolled_boot = Some(Uuid::from_bytes([7; 16]).to_string());
+    let mut held = None;
+    for (lease, holder) in [(1, &one), (2, &other), (3, &one)] {
+        let registering = Registering::new(&holder.identity, &store, Generation::Lease(lease));
+        for (pass, enrolls) in [(1, true), (2, false), (3, false)] {
+            let enrolled = registering.enroll(&link, NOW).await.expect("taken");
+            assert_eq!(enrolled, enrolls, "lease {lease}, pass {pass}");
+        }
+        let changes = coordinator.numbered();
+        assert_eq!(changes.len(), 1, "lease {lease}: {changes:?}");
+        let registry = coordinator.registrar.registry().expect("read");
+        let hosts = held.get_or_insert_with(|| registry.hosts.clone());
+        assert!(*hosts == registry.hosts, "lease {lease}: as it was held");
+        assert!(registry.challenges.is_empty(), "each challenge is spent");
     }
-    store.store(&of_a_boot_before).expect("kept");
-    assert!(
-        registering
-            .enroll(&link, NOW)
-            .await
-            .expect("enrolled again")
-    );
     let _ = std::fs::remove_dir_all(root);
 }
 

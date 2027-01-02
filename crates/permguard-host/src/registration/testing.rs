@@ -133,6 +133,22 @@ impl TestHost {
             org,
         } = self;
         drop((identity, operations, data, _volume));
+        Self::started(root, ca, org)
+    }
+
+    /// Another instance of this Host, as a replica of a shared Host is: its identity and its keys as
+    /// they are now, under a boot of its own, on a volume at `root`.
+    pub fn replica(&self, root: std::path::PathBuf) -> Self {
+        let copied = std::process::Command::new("cp")
+            .arg("-Rp")
+            .args([&self.root, &root])
+            .status();
+        assert!(copied.expect("cp runs").success());
+        Self::started(root, Ca::new("acme-ca", None), self.org.clone())
+    }
+
+    /// A start of the Host provisioned on the volume at `root`.
+    fn started(root: std::path::PathBuf, ca: Ca, org: String) -> Self {
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed again");
         let (_, keys) = crate::identity::directories(&volume).expect("directories");
         let identity =

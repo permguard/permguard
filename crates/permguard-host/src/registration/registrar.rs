@@ -106,6 +106,18 @@ pub struct EnrolledHost {
     pub reported: bool,
 }
 
+impl EnrolledHost {
+    /// Whether `other` enrolls the same Host with the same key: only what signed it differs, its
+    /// challenge and its times.
+    fn enrolls_as(&self, other: &Self) -> bool {
+        self.identifier == other.identifier
+            && self.host_key == other.host_key
+            && self.suite == other.suite
+            && self.epoch == other.epoch
+            && self.public_key == other.public_key
+    }
+}
+
 /// The registration a space holds here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -756,6 +768,9 @@ impl Registrar {
             }
             Ok(())
         };
+        if let Some(revision) = self.enrolled_already(&host_id, &host, &challenge, check)? {
+            return Ok(revision);
+        }
         let change = Change::Enrolled { host_id, host };
         self.change(
             caller.principal,
@@ -767,6 +782,31 @@ impl Registrar {
             change,
         )
         .map(|registered| registered.revision)
+    }
+
+    /// The revision of the registry when it holds `host` as it enrolls, which a Host does again at
+    /// each of its starts: checked as any enrollment and its challenge spent, and nothing else
+    /// changed, so nothing is recorded in the trail nor numbered.
+    fn enrolled_already(
+        &self,
+        host_id: &HostId,
+        host: &EnrolledHost,
+        challenge: &str,
+        check: impl Fn(&Registry) -> Result<(), Refusal>,
+    ) -> Result<Option<u64>, Refusal> {
+        let _serial = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut registry = self.registry()?;
+        let held = registry.hosts.get(host_id);
+        if !held.is_some_and(|held| held.enrolls_as(host)) {
+            return Ok(None);
+        }
+        check(&registry)?;
+        let expected = registry.revision;
+        registry.challenges.remove(challenge);
+        registry.challengers.remove(challenge);
+        registry.revision += 1;
+        self.store.store(expected, &registry).map_err(unavailable)?;
+        Ok(Some(registry.revision))
     }
 
     /// Step 2, space registration: the space's keys bound to its enrolled Host, its plane id and
