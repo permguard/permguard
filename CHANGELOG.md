@@ -383,6 +383,10 @@ is cut.
   A Control or Audit Plane reported them once, and an Authority Plane that started with new state since never denied them: such a key got a token.
   They are reported again while the Authority Plane lists the Host as revoked and one of its keys not as denied.
   A revoked Host that had registered no key is no longer reported, which was refused, and logged, at every pass.
+- **`permguard restore reconcile` no longer replays a change that failed.**
+  A security change is written to the trail before it is made, with the number it takes once it is, and the next change takes that number when it fails.
+  Before, a `host spaces remove` stopped half way and then another change made `restore reconcile` say `trail_forked`, and the failed one alone was applied to the restored Host.
+  A change whose record says it failed is passed over; where no seal covers that record yet, the space is uncertain at that number, `number_unsealed`.
 - **A caller the server does not know no longer holds the request bytes of those it knows.**
   Before, a request took its declared length from `limits.inflight_body_bytes` before its caller was known, and a refusal waited for the whole body: two callers with no token that declared 8 MiB and sent nothing were enough for every other request to be refused `overloaded` where a body may be that large, and sixteen with the limits as they ship.
   A refused request is answered at once now and holds neither bytes nor a request slot, and its body is read and thrown away for 5 s at most, 64 of them at a time.

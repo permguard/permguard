@@ -45,6 +45,10 @@
 //! The Audit Plane that showed it is kept with it: one that answers and no longer reaches it was
 //! restored from before it, and what it held past there is lost.
 //!
+//! A mutation is recorded whole before it is made, and takes its number once it is: one whose
+//! operation failed was not made, whatever number its record names, and the next takes it. A seal
+//! covers the record of that failure, in whichever trail, or the space is uncertain there.
+//!
 //! One security mutation takes one number and may write its record in parts (`part`, `parts`): a
 //! number is replayed only with every part. A record of a new epoch, number 1, opens it where it
 //! names (`crossed_epoch`, `crossed_number`) the last number proved before it: a number missing
@@ -841,10 +845,15 @@ pub fn reconcile(
     let mut security: BTreeMap<SecuritySeq, Vec<AuditRecord>> = BTreeMap::new();
     // The numbers in records no seal covers, each with its trail.
     let mut unsealed: BTreeMap<SecuritySeq, (&str, Vec<AuditRecord>)> = BTreeMap::new();
+    let apart: Vec<Apart<'_>> = apart
+        .into_iter()
+        .map(|trail| Apart::of(trail, host_id, keys))
+        .collect();
+    let failures = Failures::of(&reads, &apart);
     // What the trails that prove nothing hold, and what is of another history.
     let mut past: Vec<Numbered> = apart
         .iter()
-        .flat_map(|trail| held_apart(trail, space, host_id, snapshot, keys))
+        .flat_map(|trail| held_apart(trail, space, snapshot, &failures))
         .collect();
     for (name, read) in &reads {
         let mut own = None;
@@ -852,6 +861,9 @@ pub fn reconcile(
             let Some(number) = numbered_in(record, space) else {
                 continue;
             };
+            if failures.sealed.contains(&record.operation_id) {
+                continue;
+            }
             if let Some(last) = last.filter(|last| number <= *last) {
                 if Some(record.seq) <= *own.get_or_insert_with(|| own_through(snapshot, name, read))
                 {
@@ -867,7 +879,11 @@ pub fn reconcile(
                 });
                 continue;
             }
-            if Some(record.seq) <= read.sealed_through {
+            let failed = failures.unsealed.get(&record.operation_id);
+            if let Some(trail) = failed {
+                found.get_or_insert_with(|| failed_unsealed_at(trail, number));
+            }
+            if failed.is_none() && Some(record.seq) <= read.sealed_through {
                 security.entry(number).or_default().push(record.clone());
             } else {
                 let held = unsealed.entry(number).or_insert((name, Vec::new()));
@@ -1118,44 +1134,115 @@ fn unsealed_at(trail: &str, number: SecuritySeq) -> Found {
     )
 }
 
-/// The mutations `trail`, which proves nothing, holds and the snapshot is not shown to: past what
-/// is proved when a seal of the Host's covers their record, by the chain back from what it seals,
-/// and unsealed otherwise. At a number the snapshot reached, one of which nothing tells whether it is
-/// the snapshot's own stands apart ([`Standing::Reached`]).
-fn held_apart(
-    trail: &Exported,
-    space: PlaneId,
-    host_id: HostId,
-    snapshot: &Snapshot<'_>,
-    keys: &Keys,
-) -> Vec<Numbered> {
-    let mut held: BTreeMap<Digest, AuditRecord> = BTreeMap::new();
-    let mut sealed: BTreeSet<Digest> = BTreeSet::new();
-    for bytes in trail.segments.iter().flat_map(|segment| &segment.records) {
-        if let Ok(record) = AuditRecord::decode(bytes)
-            && record.trail == trail.name
-            && record.host_id == host_id
-        {
-            held.insert(digest_of(bytes), record);
+/// The mutation `number`, whose operation says in `trail`, past its last seal, that it failed.
+fn failed_unsealed_at(trail: &str, number: SecuritySeq) -> Found {
+    Found::new(
+        Finding::NumberUnsealed,
+        format!(
+            "the trail `{trail}` says past its last seal, where no key verifies it, that the \
+             mutation of the security_seq {number} failed: nothing tells whether it was made, and \
+             those after it cannot be replayed"
+        ),
+    )
+}
+
+/// A trail that proves nothing: every record of the Host's it holds, and those a seal of the
+/// Host's covers, by the chain back from what it seals.
+struct Apart<'a> {
+    name: &'a str,
+    held: BTreeMap<Digest, AuditRecord>,
+    sealed: BTreeSet<Digest>,
+}
+
+impl<'a> Apart<'a> {
+    fn of(trail: &'a Exported, host_id: HostId, keys: &Keys) -> Self {
+        let mut held: BTreeMap<Digest, AuditRecord> = BTreeMap::new();
+        let mut sealed: BTreeSet<Digest> = BTreeSet::new();
+        for bytes in trail.segments.iter().flat_map(|segment| &segment.records) {
+            if let Ok(record) = AuditRecord::decode(bytes)
+                && record.trail == trail.name
+                && record.host_id == host_id
+            {
+                held.insert(digest_of(bytes), record);
+            }
+        }
+        for envelope in trail.segments.iter().flat_map(|segment| &segment.seals) {
+            if let Ok(signed) = keys.verify(envelope)
+                && !signed.revoked
+                && signed.checkpoint.trail == trail.name
+                && signed.checkpoint.host_id == host_id
+            {
+                back_from(&held, &signed.checkpoint.head_digest, &mut sealed);
+            }
+        }
+        Self {
+            name: &trail.name,
+            held,
+            sealed,
         }
     }
-    for envelope in trail.segments.iter().flat_map(|segment| &segment.seals) {
-        if let Ok(signed) = keys.verify(envelope)
-            && !signed.revoked
-            && signed.checkpoint.trail == trail.name
-            && signed.checkpoint.host_id == host_id
-        {
-            back_from(&held, &signed.checkpoint.head_digest, &mut sealed);
+}
+
+/// The operations that failed, by whether a seal of the Host's covers the record that says so, in
+/// any of the trails: a mutation is recorded whole in the trail of what it changes, before it is
+/// made, and its operation ends in the trail of its Plane. One that failed was not made and took
+/// no number, which the next mutation takes.
+struct Failures<'a> {
+    sealed: BTreeSet<Option<[u8; 16]>>,
+    /// Those nothing verifies, each with the trail that says it.
+    unsealed: BTreeMap<Option<[u8; 16]>, &'a str>,
+}
+
+impl<'a> Failures<'a> {
+    fn of(reads: &BTreeMap<&'a str, Read>, apart: &[Apart<'a>]) -> Self {
+        let mut failures = Self {
+            sealed: BTreeSet::new(),
+            unsealed: BTreeMap::new(),
+        };
+        for (name, read) in reads {
+            for (_, record) in read.records.values() {
+                failures.add(name, record, Some(record.seq) <= read.sealed_through);
+            }
         }
+        for trail in apart {
+            for (digest, record) in &trail.held {
+                failures.add(trail.name, record, trail.sealed.contains(digest));
+            }
+        }
+        failures
     }
 
+    fn add(&mut self, trail: &'a str, record: &AuditRecord, sealed: bool) {
+        if record.operation_id.is_none()
+            || record.phase.as_deref() != Some(permguard_core::AuditPhase::Failed.as_str())
+        {
+            return;
+        }
+        if sealed {
+            self.sealed.insert(record.operation_id);
+        } else {
+            self.unsealed.insert(record.operation_id, trail);
+        }
+    }
+}
+
+/// The mutations `trail`, which proves nothing, holds and the snapshot is not shown to, but those
+/// whose operation failed: past what is proved when a seal of the Host's covers their record, and
+/// unsealed otherwise. At a number the snapshot reached, one of which nothing tells whether it is
+/// the snapshot's own stands apart ([`Standing::Reached`]).
+fn held_apart(
+    Apart { name, held, sealed }: &Apart<'_>,
+    space: PlaneId,
+    snapshot: &Snapshot<'_>,
+    failures: &Failures<'_>,
+) -> Vec<Numbered> {
     let mut of_snapshot: BTreeSet<Digest> = BTreeSet::new();
-    let known = snapshot.trail(&trail.name);
+    let known = snapshot.trail(name);
     let judged = known.and_then(|known| known.judged.as_ref());
     if let Some((seq, judged)) = judged.map(|judged| &judged.place)
         && held.get(judged).is_some_and(|record| record.seq == *seq)
     {
-        back_from(&held, judged, &mut of_snapshot);
+        back_from(held, judged, &mut of_snapshot);
     }
     let mut records: Vec<(&Digest, &AuditRecord)> = held.iter().collect();
     records.sort_by_key(|(_, record)| std::cmp::Reverse(record.seq));
@@ -1164,15 +1251,15 @@ fn held_apart(
         let Some(seq) = numbered_in(record, space) else {
             continue;
         };
-        if of_snapshot.contains(digest) {
+        if of_snapshot.contains(digest) || failures.sealed.contains(&record.operation_id) {
             continue;
         }
         let mut own = Some(false);
         if snapshot.last.is_some_and(|last| seq <= last) {
-            own = snapshot.holds(&trail.name, record.seq, digest);
+            own = snapshot.holds(name, record.seq, digest);
             if own == Some(true) {
                 // From the last record back: the snapshot's own chains to all before it.
-                back_from(&held, digest, &mut of_snapshot);
+                back_from(held, digest, &mut of_snapshot);
                 continue;
             }
         }

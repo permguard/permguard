@@ -3059,6 +3059,20 @@ mod shipping {
             max_bytes: 8 * 1024,
             phases: false,
         },
+        // A mutation as its operation writes it: whole before it is made, then how it ended.
+        ActionSchema {
+            action: "scopes.recorded",
+            class: Class::Security,
+            root: CONTROL,
+            facts: &[
+                ("plane_id", FactType::Text(36)),
+                ("security_epoch", FactType::Uint),
+                ("security_number", FactType::Uint),
+            ],
+            max_bytes: 8 * 1024,
+            phases: true,
+        },
+        super::super::mutation("scopes.changed", CONTROL),
     ];
 
     /// A trail as an Audit Plane keeps it: by the space that wrote it, and its name.
@@ -4615,6 +4629,29 @@ mod shipping {
                 .expect("a numbered record");
         }
 
+        /// The mutation `number` recorded whole in the trail of `resource` by the operation `id`,
+        /// before it is made.
+        fn begun(f: &Fixture, resource: &str, id: [u8; 16], number: u64) {
+            let space = permguard_host_core::ids::PlaneId::from_bytes(f.space).to_string();
+            let facts = [
+                ("plane_id", Fact::Text(&space)),
+                ("security_epoch", Fact::Uint(0)),
+                ("security_number", Fact::Uint(number)),
+            ];
+            let event = AuditEvent::new("scopes.recorded", Subject::System("authority"))
+                .in_resource(resource)
+                .in_operation(&id, AuditPhase::Intent)
+                .with_facts(&facts);
+            f.engine.append(&event, None).expect("a numbered record");
+        }
+
+        /// How the operation `id` ended, in the trail of the Plane as a whole.
+        fn ended(f: &Fixture, id: [u8; 16], phase: AuditPhase) {
+            let event = AuditEvent::new("scopes.changed", Subject::System("authority"))
+                .in_operation(&id, phase);
+            f.engine.append(&event, None).expect("the operation's end");
+        }
+
         /// Seals every trail and ships it whole to `audit`.
         fn sealed_and_shipped(f: &Fixture, audit: &StandIn) {
             f.wall.jump(HOUR);
@@ -4777,6 +4814,92 @@ mod shipping {
             let bytes = reconcile::replay_bytes(&mutations[0].records[0]);
             let facts: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
             assert!(facts.get("security_number").is_none() && facts.get("plane_id").is_none());
+            let _ = std::fs::remove_dir_all(&f.root);
+        }
+
+        /// SEC-027: a mutation is recorded whole before it is made, and takes its number only once it
+        /// is. One whose operation failed was not made: it is not replayed, alone or before the
+        /// mutation that took the same number after it, in a trail that verifies or in one that
+        /// proves nothing. A failure no seal covers tells nothing, and the space is uncertain.
+        #[test]
+        fn sec_027_a_mutation_whose_operation_failed_was_not_made() {
+            let f = fixture("reconcile-failed");
+            let audit = StandIn::new(AUDIT, keys_of(&f.volume));
+            let host_id = stamp().host_id;
+            let keys = keys_of(&f.volume);
+            let first = SecuritySeq::new(0, 1);
+            mutation(&f, ZONE_ONE, 0, 1);
+            let snapshot = known(&f);
+            begun(&f, ZONE_ONE, [1; 16], 2);
+            ended(&f, [1; 16], AuditPhase::Failed);
+            sealed_and_shipped(&f, &audit);
+            let trails = exported(&audit, AUDIT);
+            let alone = judge(&f, host_id, first, &snapshot, &trails, &[], &keys);
+            assert_eq!(numbers(&alone), Vec::<(u64, u64)>::new(), "it failed");
+
+            // The next one takes the number again, and is made.
+            begun(&f, ZONE_ONE, [2; 16], 2);
+            ended(&f, [2; 16], AuditPhase::Applied);
+            begun(&f, ZONE_TWO, [3; 16], 3);
+            ended(&f, [3; 16], AuditPhase::Reconciled);
+            sealed_and_shipped(&f, &audit);
+            let trails = exported(&audit, AUDIT);
+            let after = judge(&f, host_id, first, &snapshot, &trails, &[], &keys);
+            assert_eq!(numbers(&after), vec![(0, 2), (0, 3)]);
+            let Outcome::Proved { mutations, .. } = &after else {
+                unreachable!()
+            };
+            assert_eq!(
+                mutations[0].records[0].operation_id,
+                Some([2; 16]),
+                "the one that was made"
+            );
+            // The snapshot's trails not known: none proves anything, and the failure still stands.
+            let unknown = Snapshot {
+                last: first,
+                known: None,
+                record: &|_, _| Ok(None),
+            };
+            let audit_planes = answering(&trails);
+            let answers = Answers {
+                audit_planes: &audit_planes,
+                exported: &trails,
+                shortfalls: &[],
+            };
+            let Outcome::Uncertain { mutations, .. } =
+                reconcile::reconcile(space(&f), host_id, &unknown, &answers, &keys)
+            else {
+                panic!("proved with no snapshot's trail known")
+            };
+            let held: Vec<_> = mutations
+                .iter()
+                .flat_map(|held| &held.records)
+                .filter_map(|record| record.operation_id)
+                .collect();
+            assert!(!held.contains(&[1; 16]), "{held:?}");
+            assert!(held.contains(&[2; 16]), "{held:?}");
+
+            // Sealed as it is shipped, and its failure not yet.
+            begun(&f, ZONE_ONE, [4; 16], 4);
+            sealed_and_shipped(&f, &audit);
+            ended(&f, [4; 16], AuditPhase::Failed);
+            let pass = block_on(
+                f.shipping
+                    .pass(&record_naming("audit-plane/default", &[]), &audit),
+            );
+            assert!(pass.is_ok());
+            let trails = exported(&audit, AUDIT);
+            let outcome = judge(&f, host_id, first, &snapshot, &trails, &[], &keys);
+            let Outcome::Uncertain { found, proved, .. } = &outcome else {
+                panic!("{outcome:?}")
+            };
+            assert_eq!(found.finding, Finding::NumberUnsealed, "{}", found.why);
+            assert!(found.why.contains("0.4"), "{}", found.why);
+            assert_eq!(*proved, SecuritySeq::new(0, 3));
+            sealed_and_shipped(&f, &audit);
+            let trails = exported(&audit, AUDIT);
+            let sealed = judge(&f, host_id, first, &snapshot, &trails, &[], &keys);
+            assert_eq!(numbers(&sealed), vec![(0, 2), (0, 3)], "once it is sealed");
             let _ = std::fs::remove_dir_all(&f.root);
         }
 

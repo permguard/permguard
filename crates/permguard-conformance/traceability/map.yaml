@@ -6289,6 +6289,7 @@ gate:
       - crates/permguard-host/src/audit/order.rs::sec_027_a_record_of_a_new_epoch_waits_for_the_numbers_of_the_epoch_before_it
       - crates/permguard-host/src/audit/tests.rs::sec_027_a_forged_record_or_seal_is_uncertain
       - crates/permguard-host/src/audit/tests.rs::sec_027_a_missing_number_a_missing_trail_or_checkpoint_is_uncertain
+      - crates/permguard-host/src/audit/tests.rs::sec_027_a_mutation_whose_operation_failed_was_not_made
       - crates/permguard-host/src/audit/tests.rs::sec_027_a_number_of_another_history_stops_the_proof_in_every_trail
       - crates/permguard-host/src/audit/tests.rs::sec_027_a_record_the_snapshot_does_not_say_it_holds_is_named
       - crates/permguard-host/src/audit/tests.rs::sec_027_a_restore_after_an_accepted_risk_crosses_what_was_given_up
