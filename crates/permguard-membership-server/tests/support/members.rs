@@ -390,15 +390,11 @@ pub async fn peer_api_in(
     address: &str,
     pool: permguard_host::blocking::Blocking,
 ) -> Surface {
+    let served =
+        permguard_server::host_api::Served::new(Arc::clone(api.host()), Disclosure::Full, pool);
     peer_listener(
-        permguard_server::host_api::peer_routes(
-            &permguard_server::host_api::Served::new(
-                Arc::clone(api.host()),
-                Disclosure::Full,
-                pool,
-            ),
-            Some(api),
-        ),
+        permguard_server::host_api::peer_routes(&served)
+            .beside(permguard_membership_server::peer_routes(&served, api)),
         trusted,
         credential,
         address,
@@ -428,7 +424,7 @@ pub async fn peer_listener(
     Surface::listener("peer-api", address, routes.into_router())
         .credentials(credentials)
         .authenticator(Some(trusted.authenticator()))
-        .streaming([permguard_server::host_api::peer::channel_path()])
+        .streaming([permguard_membership::channel::CHANNEL_PATH.to_owned()])
         .start()
         .await
         .expect("the Peer API binds")

@@ -101,6 +101,7 @@ const LAYERS: &[&[&str]] = &[
         "permguard-inventory-plane-postgres-s3",
         "permguard-platform-plane",
         "permguard-server",
+        "permguard-membership-server",
         "permguard-stream-server",
     ],
     // L4: what is run.

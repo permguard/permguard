@@ -66,6 +66,7 @@ It registers a Plane of its own, `fixture`, beside the open-source Data Plane, t
    A Plane that signs under a ring and declares neither does not start, and the refusal names the ring.
    A task of its own is a static `Contract`: its name, its version, which role provides it, the kind of membership a grant of it makes, if any, and the ring of the provider that seals a stream the task ships.
    `Declaration::task` declares the side the Plane takes, and `Registration::serve_task` hands the Host what answers its messages, as `src/reports.rs` does.
+   Bring `permguard_membership_server::surface()` in `PlaneModule::host_surfaces`: a task is granted in a membership, and a Host without them runs none.
    Every coordinator of the same server can then grant the task and approve it; a server without the Plane refuses it as `task_unserved`, naming it.
    The kit has no client yet for the member's side of such a task: only a coordinator's side is answered.
 5. Open what the Plane keeps of its own in `PlaneModule::open`: it is called when the Host holds its storage, once for each space the Plane runs in, and before anything is served.

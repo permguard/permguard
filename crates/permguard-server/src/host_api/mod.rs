@@ -1,15 +1,15 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host's two APIs (`req1-iam-community.md` APIs), over the one facade
-//! `permguard_host::api::HostApi` and the memberships' over it,
-//! `permguard_host::api::members::MembershipsApi`. The handlers here decode, hand the actor the boundary decided
-//! to the facade, and map its answer onto the wire; nothing is decided in this module.
+//! The Host's two APIs (`req1-iam-community.md` APIs): what the Host itself answers, over the one
+//! facade `permguard_host::api::HostApi`, and beside it what the Planes bring ([`HostSurface`]). The
+//! handlers here decode, hand the actor the boundary decided to the facade, and map its answer onto
+//! the wire; nothing is decided in this module.
 //!
-//! | API            | Listener                          | Serves                                    |
-//! | -------------- | --------------------------------- | ----------------------------------------- |
-//! | Operations API | `admin`, `5444`: [`OperationsApiService`] | REST under `/host/v1`, gRPC in `permguard.host.v1`, `permguard.membership.v1` and `permguard.stream.v1`, for operators |
-//! | Peer API       | `peer`, `5445`: [`PeerApiService`]  | The PeerChannel: membership requests, joins, task sessions; Key registration at a Control, Audit or Inventory Plane: `RegistrationService`, `/host/v1/registrations/…`; `audit.ship` and `inventory.report`: `SharedPlaneService`, `/host/v1/audit-ship`, `/host/v1/inventory-report` |
+//! | API            | Listener                                  | What the Host answers on it                                                            |
+//! | -------------- | ----------------------------------------- | -------------------------------------------------------------------------------------- |
+//! | Operations API | `admin`, `5444`: [`OperationsApiService`] | REST under `/host/v1` and `permguard.host.v1`, for operators                           |
+//! | Peer API       | `peer`, `5445`: [`PeerApiService`]        | its identity; the registrations, the trails shipped and the reports another Host sends |
 //!
 //! The Operations API is the `admin` section of the configuration: `admin.addr` and `admin.tls`
 //! (owner decision, 2026-10-06). TLS is required and mutual TLS with it, `client_auth:
@@ -20,7 +20,6 @@
 
 pub mod grpc;
 pub mod http;
-pub mod peer;
 pub mod peer_service;
 mod served;
 pub mod service;
@@ -31,16 +30,6 @@ mod surface;
 pub mod v1 {
     pub use permguard_contracts::host::v1::*;
 }
-
-/// The generated server half of `permguard.membership.v1`.
-#[allow(clippy::all, missing_docs)]
-pub mod membership_v1 {
-    pub use permguard_contracts::membership::v1::*;
-}
-
-use std::sync::Arc;
-
-use permguard_host::api::members::MembershipsApi;
 
 use crate::plane::{GrpcServices, Routes};
 
@@ -60,46 +49,30 @@ pub const PEER_COMPONENT: &str = "peer-api";
 
 /// What the Host itself answers on the Operations API, both transports on one router: the REST
 /// routes and the gRPC services, the path nothing serves answered as the protocol's own "no such
-/// thing". A Host without memberships serves none of their routes and services. The PeerChannel is
-/// the Peer API's: here it is `UNIMPLEMENTED`. What the Planes bring is served beside it
-/// ([`HostSurface::operations`]).
+/// thing". What the Planes bring is served beside it ([`HostSurface::operations`]).
 ///
 /// The blocking calls run in the pool of `served`, the Operations API's store pool in a server
 /// ([`permguard_host::blocking::Store::OperationsApi`]).
-pub fn routes(served: &Served, memberships: Option<Arc<MembershipsApi>>) -> Routes {
-    crate::plane::shared_port(
-        http::routes(served, memberships.clone()),
-        grpc_routes(served, memberships),
-    )
+pub fn routes(served: &Served) -> Routes {
+    crate::plane::shared_port(http::routes(served), grpc_routes(served))
 }
 
-/// What the Host itself answers on the Peer API (`req1-iam-community.md` APIs): the PeerChannel, on
-/// which membership requests, joins, task sessions and audit shipping are each a frame of a peer
-/// session, the Host identity's document a peer reads to know whom that channel proves, and Key
-/// registration at a Control, Audit or Inventory Plane of this Host, `RegistrationService` and its
-/// REST routes, and `audit.ship` and `inventory.report` to the Audit and Inventory Plane of this
-/// Host, `SharedPlaneService` and its REST routes, each call under the token of its caller; every
-/// other path is the Operations API's, `UNIMPLEMENTED` here. What the Planes bring is served beside
-/// it ([`HostSurface::peer`]).
+/// What the Host itself answers on the Peer API (`req1-iam-community.md` APIs): the Host identity's
+/// document, which a peer reads to know whom a connection proves, Key registration at a Plane of
+/// this Host that takes it, `RegistrationService` and its REST routes, and `audit.ship` and
+/// `inventory.report`, `SharedPlaneService` and its REST routes, each call under the token of its
+/// caller; every other method of these services is the Operations API's, `UNIMPLEMENTED` here. What
+/// the Planes bring is served beside it ([`HostSurface::peer`]).
 ///
-/// A Host without memberships serves no PeerChannel: it is `UNIMPLEMENTED` there too.
-///
-/// The blocking calls and the sessions' frames run in the pool of `served`, the Peer API's store pool
-/// in a server ([`permguard_host::blocking::Store::PeerApi`]), and each is recorded as that API's
+/// The blocking calls run in the pool of `served`, the Peer API's store pool in a server
+/// ([`permguard_host::blocking::Store::PeerApi`]), and each is recorded as that API's
 /// ([`Served::on_the_peer_api`]).
-pub fn peer_routes(served: &Served, memberships: Option<Arc<MembershipsApi>>) -> Routes {
+pub fn peer_routes(served: &Served) -> Routes {
     let mut routes = GrpcServices::default();
     let peer_served = served.clone().on_the_peer_api();
     routes.add_service(v1::identity_service_server::IdentityServiceServer::new(
         peer_served.clone(),
     ));
-    let channel = memberships.as_ref().map(|_| peer::channel_path());
-    if let Some(memberships) = memberships {
-        routes.add_service(peer_sessions(grpc::ServedMemberships::new(
-            peer_served.clone(),
-            memberships,
-        )));
-    }
     routes.add_service(
         v1::registration_service_server::RegistrationServiceServer::new(peer_served.clone()),
     );
@@ -115,7 +88,7 @@ pub fn peer_routes(served: &Served, memberships: Option<Arc<MembershipsApi>>) ->
         "/{}",
         <v1::shared_plane_service_server::SharedPlaneServiceServer<Served> as tonic::server::NamedService>::NAME
     );
-    let mut served = vec![
+    let served = [
         format!(
             "/{}/GetIdentity",
             permguard_core::domains::grpc::HOST_IDENTITY_SERVICE
@@ -128,7 +101,6 @@ pub fn peer_routes(served: &Served, memberships: Option<Arc<MembershipsApi>>) ->
         format!("{shared}/Report"),
         format!("{shared}/ReportHeartbeat"),
     ];
-    served.extend(channel);
     let grpc = routes.routes().layer(axum::middleware::from_fn(
         move |request: axum::extract::Request, next: axum::middleware::Next| {
             let answered = served.iter().any(|path| request.uri().path() == path);
@@ -137,9 +109,8 @@ pub fn peer_routes(served: &Served, memberships: Option<Arc<MembershipsApi>>) ->
                     return next.run(request).await;
                 }
                 tonic::Status::unimplemented(
-                    "the Peer API serves the PeerChannel, the Host identity, Key registration, \
-                         `audit.ship` and `inventory.report` alone: operators use the Operations \
-                         API, `admin.addr`",
+                    "the Peer API does not serve this method: operators use the Operations API, \
+                     `admin.addr`",
                 )
                 .into_http()
             }
@@ -148,35 +119,15 @@ pub fn peer_routes(served: &Served, memberships: Option<Arc<MembershipsApi>>) ->
     crate::plane::shared_port(http::peer_routes(&peer_served), grpc)
 }
 
-/// The service of the PeerChannel over `memberships`, each message within a peer session's frame.
-fn peer_sessions(
-    memberships: grpc::ServedMemberships,
-) -> membership_v1::peer_session_service_server::PeerSessionServiceServer<grpc::ServedMemberships> {
-    membership_v1::peer_session_service_server::PeerSessionServiceServer::new(memberships)
-        .max_decoding_message_size(peer::MAX_MESSAGE_BYTES)
-}
-
 /// The gRPC services of the Operations API, for a composition that serves them on their own.
-pub fn grpc_routes(served: &Served, memberships: Option<Arc<MembershipsApi>>) -> Routes {
+pub fn grpc_routes(served: &Served) -> Routes {
     let mut routes = GrpcServices::default();
-    let memberships =
-        memberships.map(|memberships| grpc::ServedMemberships::new(served.clone(), memberships));
     routes.add_service(v1::identity_service_server::IdentityServiceServer::new(
         served.clone(),
     ));
     routes.add_service(v1::key_service_server::KeyServiceServer::new(
         served.clone(),
     ));
-    if let Some(memberships) = memberships {
-        routes.add_service(
-            membership_v1::membership_service_server::MembershipServiceServer::new(
-                memberships.clone(),
-            ),
-        );
-        routes.add_service(peer_sessions(memberships.clone()));
-        routes
-            .add_service(membership_v1::grant_service_server::GrantServiceServer::new(memberships));
-    }
     routes.add_service(v1::evidence_service_server::EvidenceServiceServer::new(
         served.clone(),
     ));

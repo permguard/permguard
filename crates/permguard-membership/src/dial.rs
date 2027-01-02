@@ -56,11 +56,9 @@ use permguard_host::session::record::Operation;
 use permguard_host::session::{Frame, ProvedRings, check_proved, open_frame};
 use permguard_host_core::published::Verified;
 
+use crate::channel::{HANDSHAKE, MAX_MESSAGE_BYTES, QUEUE, Receiving, frame_of, wire_of};
 use permguard_contracts::membership::v1;
 use permguard_contracts::membership::v1::peer_session_service_client::PeerSessionServiceClient;
-use permguard_outbound::channel::{
-    HANDSHAKE, MAX_MESSAGE_BYTES, QUEUE, Receiving, frame_of, wire_of,
-};
 use permguard_outbound::registration::{Sources, SpaceSources};
 use permguard_peer_client::credentials::Listener;
 use permguard_peer_client::token_source::TokenSource;

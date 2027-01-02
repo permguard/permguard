@@ -1,9 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The PeerChannel between two Hosts, `permguard.membership.v1.PeerSessionService/PeerChannel`, as both of
-//! its halves speak it: its path, its limits, and its frames between the session and the wire. Who
-//! dials is `permguard_membership::dial`; who answers is the server.
+//! The PeerChannel between two Hosts, `permguard.membership.v1.PeerSessionService/PeerChannel`, as
+//! both of its halves speak it: its path, its limits, and its frames between the session and the
+//! wire. Who dials is [`crate::dial`]; who answers is `permguard-membership-server`.
 
 use std::time::Duration;
 
@@ -24,12 +24,7 @@ pub const MAX_MESSAGE_BYTES: usize = permguard_host::session::record::MAX_FRAME_
 
 /// The HTTP/2 path of the PeerChannel, which the listener exempts from its cumulative body
 /// limit.
-pub fn channel_path() -> String {
-    format!(
-        "/{}/PeerChannel",
-        permguard_core::domains::grpc::PEER_SESSION_SERVICE
-    )
-}
+pub const CHANNEL_PATH: &str = "/permguard.membership.v1.PeerSessionService/PeerChannel";
 /// How many frames wait to be sent on one channel.
 pub const QUEUE: usize = 8;
 
@@ -84,7 +79,7 @@ mod tests {
     #[test]
     fn the_channel_path_names_the_peer_session_service_method() {
         assert_eq!(
-            channel_path(),
+            CHANNEL_PATH,
             format!(
                 "/{}/PeerChannel",
                 permguard_core::domains::grpc::PEER_SESSION_SERVICE

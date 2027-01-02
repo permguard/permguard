@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The membership session, the coordinator's half (`req1-iam-community.md` Memberships): the
-//! stream the Peer API listener serves for `permguard.membership.v1.PeerSessionService/PeerChannel`. The
-//! frames the member sends go to a [`Responder`] and its answers go back, until the session is
-//! refused or the member closes.
+//! stream the Peer API listener serves for
+//! `permguard.membership.v1.PeerSessionService/PeerChannel`. The frames the member sends go to a
+//! [`Responder`] and its answers go back, until the session is refused or the member closes.
 //!
 //! The member's half, how a member space reaches the Control Plane it follows, is
 //! `permguard-membership`'s: a Host that only dials out links it and no listener.
@@ -29,10 +29,11 @@ use permguard_core::codes;
 use permguard_host::blocking::{Blocking, Refused};
 use permguard_host::session::{Frame, Responder};
 
-pub use permguard_outbound::channel::{HANDSHAKE, IDLE, MAX_MESSAGE_BYTES, channel_path};
-use permguard_outbound::channel::{QUEUE, Receiving, frame_of, refused, wire_of};
-
-use super::membership_v1;
+use permguard_contracts::membership::v1 as membership_v1;
+use permguard_membership::channel::{
+    HANDSHAKE, IDLE, QUEUE, Receiving, frame_of, refused, wire_of,
+};
+use permguard_server::host_api::PEER_COMPONENT;
 
 /// The frames a stream of `receiver` yields, as a response body.
 fn stream_of(
@@ -61,7 +62,7 @@ async fn in_pool<T: Send + 'static>(
 /// The frame a channel the pool did not serve ends with: `unavailable`, logged as a shed, or
 /// `internal` when the work did not finish.
 fn shed(refused: Refused) -> membership_v1::PeerFrame {
-    let error = refused.refusal(super::PEER_COMPONENT);
+    let error = refused.refusal(PEER_COMPONENT);
     wire_of(Frame::Refusal {
         code: error.code().to_owned(),
     })

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What every route of the Host's two APIs reaches, over REST and over gRPC alike: the kit's own and
-//! the memberships'.
+//! those a Plane brings.
 
 use std::future::Future;
 use std::sync::Arc;

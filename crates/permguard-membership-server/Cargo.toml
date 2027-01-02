@@ -1,0 +1,61 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "permguard-membership-server"
+description = "The memberships of a Host served on its two APIs: the operators' calls over REST and gRPC, and the channel another Host opens. What the Planes that hold a membership bring to their Host."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Not a library: this workspace is one product, released as binaries and images from one tag.
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+# The contract these routes speak, and the Host's whose messages it names.
+permguard-contracts = { workspace = true, features = ["membership-server"] }
+permguard-core.workspace = true
+# The Host whose facade answers.
+permguard-host.workspace = true
+# The answers, as the Host and the client both read them.
+permguard-host-core.workspace = true
+# The part these routes come with, and the frames of a session.
+permguard-membership = { workspace = true, features = ["dial"] }
+# The server kit: the listeners these routes are added to.
+permguard-server.workspace = true
+permguard-transport.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tonic.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# The cross-transport vectors: the parity harness, the contracts read and the generated client.
+permguard-conformance.workspace = true
+# What a member ships to its coordinator: the streams of a Plane, and the engine that keeps them.
+permguard-decisions = { workspace = true, features = ["stream"] }
+permguard-stream.workspace = true
+permguard-host = { workspace = true, features = ["test-support"] }
+# The status list a token's entry is read from, decoded as a member would.
+permguard-objects.workspace = true
+permguard-outbound = { workspace = true, features = ["registration"] }
+# The credentials two Hosts show each other.
+permguard-peer-client = { workspace = true, features = ["http", "grpc", "authority"] }
+permguard-runtime.workspace = true
+permguard-std = { workspace = true, features = ["audit", "keys", "metrics", "secrets", "storage"] }
+# A session's connection opened by hand: its server proved by its credential.
+permguard-tls.workspace = true
+http-body-util.workspace = true
+# Two Hosts' listeners and their peers' client certificates, over loopback mutual TLS.
+rcgen.workspace = true
+ring.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+# A service asked once, without a listener.
+tower = { workspace = true, features = ["util"] }

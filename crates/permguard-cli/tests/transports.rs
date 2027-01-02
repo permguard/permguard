@@ -2078,20 +2078,17 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
             .build()
             .expect("the Host's runtime");
         runtime.block_on(async move {
+            let served = permguard_server::host_api::Served::new(
+                api,
+                permguard_core::Disclosure::Full,
+                permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
+            );
             let surface = permguard_transport::Surface::listener(
                 "operations-api",
                 "127.0.0.1:0",
-                permguard_server::host_api::routes(
-                    &permguard_server::host_api::Served::new(
-                        api,
-                        permguard_core::Disclosure::Full,
-                        permguard_host::blocking::for_tests(
-                            permguard_host::blocking::Store::OperationsApi,
-                        ),
-                    ),
-                    Some(memberships),
-                )
-                .into_router(),
+                permguard_server::host_api::routes(&served)
+                    .beside(permguard_membership_server::routes(&served, memberships))
+                    .into_router(),
             )
             .tls(Some(&settings))
             .authenticator(Some(Arc::new(Bearers)))

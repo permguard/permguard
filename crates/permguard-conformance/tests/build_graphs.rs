@@ -75,7 +75,7 @@ const KIT: &[Held] = &[
     ("id", ""),
     ("objects", ""),
     ("offline", ""),
-    ("outbound", "channel registration shared-planes svid"),
+    ("outbound", "registration shared-planes svid"),
     ("owner-only", ""),
     ("peer-client", "authority grpc http resolve"),
     ("runtime", ""),
@@ -87,8 +87,17 @@ const KIT: &[Held] = &[
 ];
 
 /// The memberships of a Host and how a member reaches the Control Plane it follows, a part the two
-/// Planes that hold one bring.
-const MEMBERSHIPS: &[Held] = &[("contracts", "host-client"), ("membership", "dial")];
+/// Planes that hold one bring, over the contract of their own.
+const MEMBERSHIPS: &[Held] = &[
+    ("contracts", "membership membership-client"),
+    ("membership", "dial"),
+];
+
+/// Their routes on the Host's two APIs, which the servers of the two bring with them.
+const MEMBERSHIP_ROUTES: &[Held] = &[
+    ("contracts", "membership-server"),
+    ("membership-server", ""),
+];
 
 /// The reads of a Host's streams, which the two Planes that write or keep one bring.
 const STREAM_READS: &[Held] = &[("contracts", "stream stream-server"), ("stream-server", "")];
@@ -210,7 +219,7 @@ const CLIENT_FULL: &[Held] = &[
     (
         "contracts",
         "audit audit-client authority authority-client control control-client data data-client host \
-         host-client inventory inventory-client stream stream-client",
+         host-client inventory inventory-client membership membership-client stream stream-client",
     ),
     ("language-core", ""),
     ("mirror", ""),
@@ -308,6 +317,7 @@ const BUILDS: &[Build] = &[
             SHARED_BACKEND,
             CONTROL,
             MEMBERSHIPS,
+            MEMBERSHIP_ROUTES,
             STREAM_READS,
             &[
                 ("control-plane-postgres-s3", ""),
@@ -328,6 +338,7 @@ const BUILDS: &[Build] = &[
             BINARY,
             DATA,
             MEMBERSHIPS,
+            MEMBERSHIP_ROUTES,
             STREAM_READS,
             &[("data-plane-server", "bin default")],
         ],
@@ -374,6 +385,7 @@ const BUILDS: &[Build] = &[
             CONTROL,
             DATA,
             MEMBERSHIPS,
+            MEMBERSHIP_ROUTES,
             STREAM_READS,
             INVENTORY,
             PLATFORM,
@@ -481,13 +493,20 @@ const BUILDS: &[Build] = &[
     Build {
         package: "permguard-control-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, TABLES, CONTROL, MEMBERSHIPS, STREAM_READS],
+        holds: &[
+            KIT,
+            TABLES,
+            CONTROL,
+            MEMBERSHIPS,
+            MEMBERSHIP_ROUTES,
+            STREAM_READS,
+        ],
         until: &[],
     },
     Build {
         package: "permguard-data-plane-server",
         selected: Selected::Only(""),
-        holds: &[KIT, DATA, MEMBERSHIPS, STREAM_READS],
+        holds: &[KIT, DATA, MEMBERSHIPS, MEMBERSHIP_ROUTES, STREAM_READS],
         until: &[],
     },
     Build {
@@ -656,7 +675,10 @@ const BUILDS: &[Build] = &[
             TRANSPORTS,
             &[
                 ("client", "grpc host http"),
-                ("contracts", "host host-client stream stream-client"),
+                (
+                    "contracts",
+                    "host host-client membership membership-client stream stream-client",
+                ),
             ],
         ],
         until: &[],
@@ -770,17 +792,6 @@ const BUILDS: &[Build] = &[
         ],
         until: &[],
     },
-    Build {
-        package: "permguard-outbound",
-        selected: Selected::Only("channel"),
-        holds: &[
-            HOST_CORE,
-            PEER_CLIENT,
-            OUTBOUND,
-            &[("contracts", "host"), ("outbound", "channel")],
-        ],
-        until: &[],
-    },
     // The memberships of a Host, a part that reaches nobody, and with the member's half of a session.
     Build {
         package: "permguard-membership",
@@ -801,7 +812,7 @@ const BUILDS: &[Build] = &[
             MEMBERSHIPS,
             &[
                 ("contracts", "authority authority-client host"),
-                ("outbound", "channel registration svid"),
+                ("outbound", "registration svid"),
                 ("peer-client", "authority grpc http resolve"),
             ],
         ],
@@ -930,7 +941,7 @@ const BUILDS: &[Build] = &[
             &[
                 ("contracts", "authority authority-client host"),
                 ("embedded", "membership"),
-                ("outbound", "channel registration svid"),
+                ("outbound", "registration svid"),
                 ("peer-client", "authority grpc http resolve"),
                 ("tls", ""),
             ],

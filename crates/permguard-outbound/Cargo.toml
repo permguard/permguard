@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-outbound"
-description = "What a Host asks of other servers: the platform record and what the Authority Plane publishes, read into the trust it verifies with; its registrations, its reports and its trails, sent; the frames of a membership's session. A Host dials out with it and listens nowhere."
+description = "What a Host asks of other servers: the platform record and what the Authority Plane publishes, read into the trust it verifies with; its registrations, its reports and its trails, sent. A Host dials out with it and listens nowhere."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -46,9 +46,6 @@ svid = ["permguard-peer-client/grpc"]
 # their Peer API over REST, each with the caller's token from its credential.
 # Each delivery runs as blocking work on the caller's runtime, never on its workers (req5 P2).
 shared-planes = ["registration", "dep:anyhow", "dep:tokio"]
-# The frames of a membership session and its limits, which both halves speak: the member's, which
-# dials, and a server's.
-channel = ["dep:permguard-contracts", "dep:futures-core", "dep:tokio"]
 
 [dependencies]
 permguard-core.workspace = true
@@ -59,8 +56,6 @@ permguard-host-core.workspace = true
 permguard-peer-client.workspace = true
 # The paths of the Authority Plane's documents.
 permguard-authority-contract = { workspace = true, optional = true }
-# The Peer API's contract, which is the Host's.
-permguard-contracts = { workspace = true, features = ["host"], optional = true }
 permguard-net = { workspace = true, optional = true }
 permguard-tls = { workspace = true, optional = true }
 base64.workspace = true
@@ -70,7 +65,6 @@ serde_json.workspace = true
 tracing.workspace = true
 anyhow = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
-futures-core = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
@@ -80,7 +74,7 @@ tokio-rustls = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests drive every call.
-permguard-outbound = { path = ".", features = ["authority-refresh", "channel", "shared-planes", "svid"] }
+permguard-outbound = { path = ".", features = ["authority-refresh", "shared-planes", "svid"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 # An address that drops every connection (`testing::Blackhole`).
 permguard-net = { workspace = true, features = ["test-support"] }

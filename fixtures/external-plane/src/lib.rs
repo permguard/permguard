@@ -44,7 +44,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use permguard_core::authz::operations::{Class, PlaneOperation};
 use permguard_core::planes::settings::PlaneSection;
 use permguard_core::{BoxFuture, PlaneContext, PlaneTask, ProductIdentity};
-use permguard_host::composition::{Declaration, HostPart, Opened, Opening, Registration, RingCustody};
+use permguard_host::composition::{Declaration, Opened, Opening, Registration, RingCustody};
 use permguard_host::tasks::contracts::ContractRole;
 use permguard_host::streams::StreamVerifier;
 use permguard_server::{App, HostSurface};
@@ -72,15 +72,6 @@ pub struct FixturePlane {
     pub working: Arc<AtomicBool>,
 }
 
-/// The memberships of the Host, as a Plane brings them.
-struct Memberships;
-
-impl HostSurface for Memberships {
-    fn part(&self) -> Arc<dyn HostPart> {
-        permguard_membership::part()
-    }
-}
-
 impl PlaneModule for FixturePlane {
     fn id(&self) -> &'static str {
         PLANE
@@ -98,7 +89,7 @@ impl PlaneModule for FixturePlane {
     fn host_surfaces(&self) -> Vec<Arc<dyn HostSurface>> {
         vec![
             permguard_stream_server::surface(),
-            Arc::new(Memberships),
+            permguard_membership_server::surface(),
         ]
     }
 

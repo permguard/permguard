@@ -5,7 +5,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-#[path = "../../permguard-server/tests/support/members.rs"]
+#[path = "../../permguard-membership-server/tests/support/members.rs"]
 mod members;
 
 use permguard_host::membership::contracts::DECISIONS_SHIP;
@@ -532,20 +532,20 @@ fn launch_host(
                     Arc::new(Sweep) as Arc<dyn permguard_host::gc::GcJob>,
                 )
                 .expect("the sweep is provided");
+            let served = permguard_server::host_api::Served::new(
+                Arc::clone(api.host()),
+                Disclosure::Full,
+                permguard_host::blocking::for_tests(permguard_host::blocking::Store::OperationsApi),
+            );
             let surface = Surface::listener(
                 "operations-api",
                 "127.0.0.1:0",
-                permguard_server::host_api::routes(
-                    &permguard_server::host_api::Served::new(
-                        Arc::clone(api.host()),
-                        Disclosure::Full,
-                        permguard_host::blocking::for_tests(
-                            permguard_host::blocking::Store::OperationsApi,
-                        ),
-                    ),
-                    Some(Arc::clone(&api)),
-                )
-                .into_router(),
+                permguard_server::host_api::routes(&served)
+                    .beside(permguard_membership_server::routes(
+                        &served,
+                        Arc::clone(&api),
+                    ))
+                    .into_router(),
             )
             .tls(Some(&settings))
             .authenticator(Some(Arc::new(MutualTlsAdmin)))

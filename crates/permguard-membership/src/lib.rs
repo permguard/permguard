@@ -8,17 +8,21 @@
 //! Planes that hold one bring to it. A Host whose Planes hold none links nothing of this crate:
 //! no shared crate does, neither the Host nor its runtime, the calls it makes or the server kit.
 //!
-//! | Module  | What it holds                                                                          |
-//! | ------- | -------------------------------------------------------------------------------------- |
-//! | [`run`] | the part: each space's side opened and served, and the passes that keep it             |
-//! | `dial`  | with the feature `dial`: how a member reaches the Control Plane it follows, a client   |
+//! | Module    | What it holds                                                                        |
+//! | --------- | ------------------------------------------------------------------------------------ |
+//! | [`run`]   | the part: each space's side opened and served, and the passes that keep it           |
+//! | `dial`    | with the feature `dial`: how a member reaches the Control Plane it follows, a client |
+//! | `channel` | with `dial`: the frames of a session and its limits, as its two halves speak them    |
 //!
-//! What must not enter: a listener, or the coordinator's half of a session, which are a server's; a
-//! Plane, whose tasks are its own and which names itself to the Host.
+//! What must not enter: a listener, or the coordinator's half of a session, which are
+//! `permguard-membership-server`'s; a Plane, whose tasks are its own and which names itself to the
+//! Host.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::all, clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(feature = "dial")]
+pub mod channel;
 #[cfg(feature = "dial")]
 pub mod dial;
 pub mod run;

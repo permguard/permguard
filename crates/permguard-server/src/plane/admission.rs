@@ -40,9 +40,8 @@ use super::routes::{Routes, Served};
 /// The contracts of what the server itself serves, on the Host's own surfaces and on every
 /// Plane's: each Plane brings its own ([`PlaneModule::contracts`]), and with a part of the Host the
 /// contracts of what it answers ([`HostSurface::contracts`](crate::HostSurface::contracts)).
-pub const CONTRACTS: [&str; 4] = [
+pub const CONTRACTS: [&str; 3] = [
     include_str!("../../../../contracts/openapi/host.json"),
-    include_str!("../../../../contracts/openapi/membership.json"),
     include_str!("../../../../contracts/openapi/health.json"),
     include_str!("../../../../contracts/openapi/discovery.json"),
 ];
@@ -711,12 +710,13 @@ mod tests {
         );
     }
 
-    /// The Operations API's open routes, as its contract states them, are what a listener asking
-    /// a certificate still serves to a caller without one: the public rings and the peer sessions,
-    /// never a route a token's standing admits.
+    /// The Operations API's open routes, as its contract and that of the memberships state them,
+    /// are what a listener asking a certificate still serves to a caller without one: the public
+    /// rings and the peer sessions, never a route a token's standing admits.
     #[test]
     fn the_open_paths_are_the_contracts_routes_without_a_token() {
-        let open = Stated::of_the_host(Vec::new())
+        let brought = include_str!("../../../../contracts/openapi/membership.json");
+        let open = Stated::of_the_host(vec![brought])
             .expect("the contracts read")
             .open;
         for path in [

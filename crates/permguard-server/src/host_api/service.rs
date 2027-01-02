@@ -13,7 +13,6 @@ use tracing::info;
 use permguard_core::tls::{ClientTrust, ShownCertificate};
 use permguard_core::{BoxFuture, ServerContext, Service, ready};
 use permguard_host::api::HostApi;
-use permguard_host::api::members::MembershipsApi;
 use permguard_runtime::drain::DrivenParts;
 use permguard_transport::Surface;
 
@@ -105,7 +104,7 @@ impl Service for OperationsApiService {
                     context.metrics(),
                 ),
             );
-            let routes = super::routes(&served, context.host_handles::<MembershipsApi>());
+            let routes = super::routes(&served);
             let surface = Surface::listener(
                 COMPONENT,
                 configured,
@@ -126,13 +125,12 @@ impl Service for OperationsApiService {
                 (!tls.is_mutual()).then(|| Arc::new(ShownCertificate) as Arc<dyn ClientTrust>),
             )
             // A listener asking a certificate serves nobody as anonymous but where the contract
-            // opens a route: the public rings and the peer sessions, which prove their own caller.
+            // opens a route, the public rings, and at the calls that prove their own caller.
             .readable_by_anyone(
                 stated
                     .open_paths()
                     .iter()
                     .cloned()
-                    .chain([super::peer::channel_path()])
                     .chain(surfaces.streaming().into_iter().map(str::to_owned)),
             )
             .limits(context.config().limits())
@@ -143,12 +141,8 @@ impl Service for OperationsApiService {
             .serving(context.identifiers())
             // Where callers reach it, what a DPoP proof's `htu` names: `admin.public_url`.
             .public_url(context.config().admin_public_url().map(str::to_owned))
-            // The peer channel is one long-lived stream: bounded per frame, not in total.
-            .streaming(
-                [super::peer::channel_path()]
-                    .into_iter()
-                    .chain(surfaces.streaming().into_iter().map(str::to_owned)),
-            )
+            // A channel that lasts is bounded per frame, not in total.
+            .streaming(surfaces.streaming().into_iter().map(str::to_owned))
             .start()
             .await
             .context("starting the Operations API")?;

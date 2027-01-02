@@ -51,9 +51,9 @@ permguard-events = { workspace = true, features = ["storage", "stream"] }
 permguard-host.workspace = true
 # The evaluating half: this package decides.
 permguard-languages = { workspace = true, features = ["cedar", "dogwood", "rego", "evaluate"] }
-# The memberships of its Host, a part of it this Plane brings, and how a member reaches the
-# Control Plane it follows.
-permguard-membership = { workspace = true, features = ["dial"] }
+# The memberships of its Host, a part of it this Plane brings, with their routes and how a member
+# reaches the Control Plane it follows.
+permguard-membership-server.workspace = true
 permguard-objects.workspace = true
 # The server kit: this Plane's module is registered with it. What the binary owns beside the kit
 # is the `bin` feature's.

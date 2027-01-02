@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt as _;
+use permguard_conformance::contracts::host_v1;
 use permguard_conformance::parity::Outcome;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{
@@ -561,6 +562,36 @@ impl Transport {
             );
         }
         request
+    }
+
+    pub async fn operations(
+        &self,
+    ) -> host_v1::operations_service_client::OperationsServiceClient<tonic::transport::Channel>
+    {
+        host_v1::operations_service_client::OperationsServiceClient::connect(format!(
+            "http://{}",
+            self.grpc_url()
+        ))
+        .await
+        .expect("the gRPC endpoint answers")
+    }
+
+    pub async fn prepare_backup(&self, who: Option<&str>) -> Outcome {
+        match self {
+            Self::Rest(_) => {
+                self.rest("POST", "/host/v1/backup/prepare", who, Some(json!({})))
+                    .await
+            }
+            Self::Grpc(_) => reduced_grpc(
+                self.operations()
+                    .await
+                    .prepare_backup(Self::grpc_request(
+                        who,
+                        host_v1::PrepareBackupRequest::default(),
+                    ))
+                    .await,
+            ),
+        }
     }
 
     pub fn grpc_url(&self) -> &str {

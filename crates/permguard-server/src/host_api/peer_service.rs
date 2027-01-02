@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Peer API listener as a [`Service`] (`req1-iam-community.md` APIs): binds `peer.addr` and
-//! serves the PeerChannel, one listener for every space of the Host. The TLS handshake shows the
+//! serves what other Hosts ask, one listener for every space of the Host. The TLS handshake shows the
 //! credential of the space the caller's server name names, each space's key signing through the
 //! Host's custody when it holds it; a token's `aud` must name that space, or the request is refused
 //! before any space reads it. It starts and stops with the Host's other services.
@@ -14,7 +14,6 @@ use tracing::info;
 
 use permguard_core::{BoxFuture, ServerContext, Service, ready};
 use permguard_host::api::HostApi;
-use permguard_host::api::members::MembershipsApi;
 use permguard_host::credential::{KeyAt, PeerApiSpaces, Source};
 use permguard_transport::{Credentials, Served, ServedCredential, ServedKey, Surface};
 
@@ -90,8 +89,7 @@ pub fn served(spaces: &PeerApiSpaces) -> Result<Credentials> {
         });
     }
     Credentials::new(served).context(
-        "the Peer API serves the Control, Audit and Inventory Planes of this Host, each by its \
-         credential",
+        "the Peer API serves each space of this Host that other Hosts call, by its credential",
     )
 }
 
@@ -138,7 +136,7 @@ impl Service for PeerApiService {
                 ),
             )
             .on_the_peer_api();
-            let routes = super::peer_routes(&peer_served, context.host_handles::<MembershipsApi>());
+            let routes = super::peer_routes(&peer_served);
             let surface = Surface::listener(
                 PEER_COMPONENT,
                 configured,
@@ -155,12 +153,8 @@ impl Service for PeerApiService {
             .authenticator(context.authenticator())
             // Where peers reach it, what a DPoP proof's `htu` names: `peer.public_url`.
             .public_url(context.config().peer_public_url())
-            // The peer channel is one long-lived stream: bounded per frame, not in total.
-            .streaming(
-                [super::peer::channel_path()]
-                    .into_iter()
-                    .chain(surfaces.streaming().into_iter().map(str::to_owned)),
-            )
+            // A channel that lasts is bounded per frame, not in total.
+            .streaming(surfaces.streaming().into_iter().map(str::to_owned))
             .start()
             .await
             .context("starting the Peer API listener")?;

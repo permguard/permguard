@@ -49,7 +49,7 @@ audit = ["http", "permguard-contracts?/audit-client"]
 inventory = ["http", "permguard-contracts?/inventory-client"]
 # The Operations API of any Host, whose answers are read as the Host writes them, from types beneath
 # both (`permguard_host_core::operations`): no surface links the Host.
-host = ["dep:permguard-host-core", "permguard-contracts?/host-client", "permguard-contracts?/stream-client"]
+host = ["dep:permguard-host-core", "permguard-contracts?/host-client", "permguard-contracts?/membership-client", "permguard-contracts?/stream-client"]
 # Every surface over both transports: what the command line and Permguard Admin link.
 full = [
     "http",
@@ -88,7 +88,7 @@ prost-types = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The server stubs of the contracts, for the tests that stand a fake server on them.
-permguard-contracts = { workspace = true, features = ["control-server", "data-server", "host-server", "stream-server", "authority-server"] }
+permguard-contracts = { workspace = true, features = ["control-server", "data-server", "host-server", "membership-server", "stream-server", "authority-server"] }
 # The tests call every surface over both transports.
 permguard-client = { path = ".", features = ["full"] }
 permguard-host = { workspace = true, features = ["test-support"] }

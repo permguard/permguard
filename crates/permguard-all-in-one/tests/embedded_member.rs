@@ -18,7 +18,7 @@ use permguard_host::api::members::MembershipsApi;
 #[path = "../../permguard-data-plane/tests/support/examples.rs"]
 #[allow(dead_code)]
 mod examples;
-#[path = "../../permguard-server/tests/support/peer.rs"]
+#[path = "../../permguard-membership-server/tests/support/peer.rs"]
 mod peer;
 
 use peer::members::Trusted;

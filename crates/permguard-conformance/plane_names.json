@@ -1150,6 +1150,13 @@
       }
     },
     {
+      "source": "crates/permguard-membership-server/src/grpc.rs",
+      "until": "WP-05",
+      "names": {
+        "control_…": 2
+      }
+    },
+    {
       "source": "crates/permguard-membership/src/run/handed.rs",
       "until": "WP-05",
       "names": {
@@ -1355,34 +1362,6 @@
       "names": {
         "control plane": 6,
         "data plane": 1
-      }
-    },
-    {
-      "source": "crates/permguard-server/src/host_api/grpc/members.rs",
-      "until": "WP-05",
-      "names": {
-        "control_…": 2
-      }
-    },
-    {
-      "source": "crates/permguard-server/src/host_api/http.rs",
-      "until": "WP-05",
-      "names": {
-        "membership.…": 4
-      }
-    },
-    {
-      "source": "crates/permguard-server/src/host_api/peer_service.rs",
-      "until": "WP-05",
-      "names": {
-        "inventory planes": 1
-      }
-    },
-    {
-      "source": "crates/permguard-server/src/plane/discovery.rs",
-      "until": "WP-05",
-      "names": {
-        "::control": 1
       }
     },
     {

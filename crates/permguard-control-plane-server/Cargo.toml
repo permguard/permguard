@@ -62,8 +62,8 @@ permguard-host.workspace = true
 permguard-host-core.workspace = true
 # The engines' panic guard, the first call of the binary.
 permguard-languages = { workspace = true, features = ["cedar", "dogwood", "rego"] }
-# The memberships of its Host, a part of it this Plane brings.
-permguard-membership = { workspace = true, features = ["dial"] }
+# The memberships of its Host, a part of it this Plane brings, and their routes.
+permguard-membership-server.workspace = true
 permguard-notp.workspace = true
 permguard-objects.workspace = true
 # The server kit: this Plane's module is registered with it. What the binary owns beside the kit

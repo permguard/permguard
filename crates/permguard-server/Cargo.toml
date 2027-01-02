@@ -22,9 +22,8 @@ base64.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 clap = { workspace = true, optional = true }
-# What this Host asks of other servers: its registrations, reports and trails, and the PeerChannel's
-# frames, which the Peer API and a member's sessions share.
-permguard-outbound = { workspace = true, features = ["channel", "shared-planes", "svid"] }
+# What this Host asks of other servers: its registrations, reports and trails.
+permguard-outbound = { workspace = true, features = ["shared-planes", "svid"] }
 # How this Host reaches a peer: the transports, their trust and the credentials it shows.
 # `authority` and `http`: the tokens a coordinator in this process asks for the Host and its spaces
 # at the Authority Plane (`plane::in_process`).
@@ -52,8 +51,6 @@ permguard-contracts = { workspace = true, features = ["host-server", "health-cli
 prost.workspace = true
 tonic.workspace = true
 tonic-prost.workspace = true
-# The PeerChannel's frames, both ways, as streams (WP-2.3).
-futures-core.workspace = true
 hyper.workspace = true
 ring.workspace = true
 rustls-native-certs.workspace = true
@@ -126,21 +123,18 @@ tokio = { workspace = true, features = ["test-util"] }
 permguard-conformance.workspace = true
 permguard-contracts = { workspace = true, features = ["host-client"] }
 http-body-util.workspace = true
-# A member's sessions with a coordinator this kit serves (`tests/peer_session.rs`).
-permguard-membership = { workspace = true, features = ["dial"] }
+# The stream the SPIFFE Workload API of a test answers with (`tests/svid_renewal.rs`).
+futures-core.workspace = true
 # A service asked once, without a listener.
 tower = { workspace = true, features = ["util"] }
-# Two Hosts' listeners and their peers' client certificates, over loopback mutual TLS (WP-2.3).
+# The certificates of the tests' servers and of their clients.
 rcgen.workspace = true
-# The streams a member ships to a coordinator and the copies `streams verify` checks: a Plane's,
-# which the kit links none of.
+# The copies `streams verify` checks: a Plane's, which the kit links none of.
 permguard-decisions = { workspace = true, features = ["stream"] }
 permguard-events = { workspace = true, features = ["stream"] }
 permguard-stream.workspace = true
-# A membership session's connection opened by hand: its server proved by its credential.
+# The shared TLS policy, which the OTLP collector's server is made under (`tests/otlp_tls.rs`).
 permguard-tls.workspace = true
-# The status list an access token's entry is read from, decoded as a member would (WP-11.4).
-permguard-objects.workspace = true
 # The OTLP collector the exporter's tests serve, over TLS and in the clear (SEC-071).
 opentelemetry-proto = { workspace = true, features = ["gen-tonic", "trace"] }
 async-stream.workspace = true

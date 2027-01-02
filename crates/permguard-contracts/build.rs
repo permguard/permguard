@@ -42,8 +42,12 @@ const CONTRACTS: &[(&str, &[&str], bool)] = &[
         &[
             "permguard/host/v1/common.proto",
             "permguard/host/v1/host.proto",
-            "permguard/membership/v1/membership.proto",
         ],
+        true,
+    ),
+    (
+        "MEMBERSHIP",
+        &["permguard/membership/v1/membership.proto"],
         true,
     ),
     ("STREAM", &["permguard/stream/v1/stream.proto"], true),
@@ -103,6 +107,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut builder = tonic_prost_build::configure()
             .build_client(on(&format!("{feature}_CLIENT")))
             .build_server(on(&format!("{feature}_SERVER")));
+        if *feature == "MEMBERSHIP" {
+            // What it imports of the Host's contract stays one Rust type: the Host's.
+            builder = builder.extern_path(".permguard.host.v1", "crate::host::v1");
+        }
         if *serializes && on("SERDE") {
             builder = builder.type_attribute(".", "#[derive(serde::Serialize)]");
         }

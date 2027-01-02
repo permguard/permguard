@@ -16,12 +16,14 @@ publish = false
 # Nothing by default: a composition selects how its Host reaches the Control Planes its spaces follow.
 [features]
 # The member's half of a session (`dial`): one TLS 1.3 connection and one session per exchange, each
-# with the space's token from its credential. A Host that only dials out links this and no listener.
+# with the space's token from its credential, and the frames of a session, which its server half speaks
+# too (`channel`). A Host that only dials out links this and no listener.
 dial = [
     "dep:permguard-contracts",
     "dep:permguard-outbound",
     "dep:permguard-peer-client",
     "dep:permguard-tls",
+    "dep:futures-core",
     "dep:hyper-util",
     "dep:rustls",
     "dep:tokio-rustls",
@@ -41,12 +43,13 @@ permguard-host-core.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 # The Peer API's contract, its client half.
-permguard-contracts = { workspace = true, features = ["host-client"], optional = true }
-# The frames of a session, and the sources of the tokens each one carries.
-permguard-outbound = { workspace = true, features = ["channel", "registration", "svid"], optional = true }
+permguard-contracts = { workspace = true, features = ["membership-client"], optional = true }
+# The sources of the tokens each session carries.
+permguard-outbound = { workspace = true, features = ["registration", "svid"], optional = true }
 # How a peer is reached, trusted and shown a credential.
 permguard-peer-client = { workspace = true, features = ["grpc"], optional = true }
 permguard-tls = { workspace = true, optional = true }
+futures-core = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }

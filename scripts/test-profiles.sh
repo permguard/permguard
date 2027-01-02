@@ -120,7 +120,7 @@ done
 run "permguard-peer-client, over both transports" -p permguard-peer-client
 
 # What a server Host and an embedding application ask of other servers: each names its own transports.
-for selection in "" authority-refresh registration registration,svid shared-planes channel; do
+for selection in "" authority-refresh registration registration,svid shared-planes; do
     printf '==> permguard-outbound built with `%s`\n' "${selection}"
     cargo check --locked -p permguard-outbound --no-default-features --features "${selection}"
 done

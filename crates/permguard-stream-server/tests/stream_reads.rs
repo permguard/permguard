@@ -586,7 +586,7 @@ async fn the_operations_api_serves_the_reads_with_their_surface_alone() {
         };
         let stated = Stated::of_the_host(contracts).expect("the contracts read");
         let router = admitted(
-            host_api::routes(&served, None).beside(routes),
+            host_api::routes(&served).beside(routes),
             "Operations API",
             &stated,
             Arc::clone(served.api().authorization()) as _,

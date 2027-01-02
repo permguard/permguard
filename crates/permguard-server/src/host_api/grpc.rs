@@ -1,22 +1,18 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The gRPC binding of the Operations API: `permguard.host.v1` and `permguard.membership.v1`, each
-//! served rpc one call into the facade, the same facade the REST routes
-//! call. An rpc of a contract no package serves yet is `UNIMPLEMENTED`, the protocol's own word for
-//! it, where REST has no route.
+//! The gRPC binding of what the Host itself answers on its two APIs, `permguard.host.v1`: each
+//! served rpc one call into the facade, the same facade the REST routes call. An rpc of a contract no
+//! package serves yet is `UNIMPLEMENTED`, the protocol's own word for it, where REST has no route.
 
 use std::sync::Arc;
 
 use tonic::{Request, Response, Status};
 
 use permguard_core::Refusal;
-use permguard_host::api::members::MembershipsApi;
 use permguard_host::api::{self, HostApi};
 
 use super::Served;
-use super::membership_v1;
-use super::membership_v1::peer_session_service_server::PeerSessionService;
 use super::v1;
 use super::v1::identity_service_server::IdentityService;
 use super::v1::key_service_server::KeyService;
@@ -25,7 +21,6 @@ use super::v1::registration_service_server::RegistrationService;
 use super::v1::shared_plane_service_server::SharedPlaneService;
 
 mod evidence;
-mod members;
 
 type Answer<T> = Result<Response<T>, Status>;
 
@@ -82,22 +77,8 @@ impl Served {
     }
 }
 
-/// What the rpcs of the memberships reach: theirs, beside the Host's.
-#[derive(Clone)]
-pub struct ServedMemberships {
-    host: Served,
-    memberships: Arc<MembershipsApi>,
-}
-
-impl ServedMemberships {
-    /// The services of `memberships`, served as `host` is.
-    pub fn new(host: Served, memberships: Arc<MembershipsApi>) -> Self {
-        Self { host, memberships }
-    }
-}
-
 /// Bytes gRPC carries raw, as the facade reads them: base64url.
-fn b64(bytes: &[u8]) -> String {
+pub fn b64(bytes: &[u8]) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
@@ -108,6 +89,19 @@ pub fn raw(text: &str) -> Result<Vec<u8>, Status> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(text)
         .map_err(|error| Status::internal(format!("a member did not decode: {error}")))
+}
+
+/// The identity of a side of a membership, as gRPC carries it.
+pub fn space_out(
+    space: permguard_host_core::operations::membership::SpaceView,
+) -> v1::MembershipSpace {
+    v1::MembershipSpace {
+        host_id: space.host_id.hyphenated(),
+        epoch: space.epoch,
+        fingerprint: space.fingerprint,
+        identifier: space.identifier,
+        plane_id: space.plane_id,
+    }
 }
 
 /// A ring's public set as gRPC carries it.
@@ -190,7 +184,8 @@ fn plan_out(
     })
 }
 
-fn receipt(receipt: permguard_host_core::operations::host::Receipt) -> v1::Receipt {
+/// A mutation's receipt, as gRPC carries it.
+pub fn receipt(receipt: permguard_host_core::operations::host::Receipt) -> v1::Receipt {
     v1::Receipt {
         operation_id: receipt.operation_id,
         revision: receipt.revision,
@@ -372,49 +367,6 @@ fn delivered(answered: &api::peer_planes::Delivered) -> Answer<v1::DeliveryAck> 
 }
 
 #[tonic::async_trait]
-impl PeerSessionService for ServedMemberships {
-    type PeerChannelStream = tonic::codegen::BoxStream<membership_v1::PeerFrame>;
-
-    /// A membership session (`req1-iam-community.md` Memberships, Transport): the stream's
-    /// `authorization`, verified by the listener on its mutual TLS connection into the actor, is
-    /// the token of the space it acts for; its `aud` picks the Control Plane space that answers,
-    /// before any frame is read.
-    async fn peer_channel(
-        &self,
-        request: Request<tonic::Streaming<membership_v1::PeerFrame>>,
-    ) -> Answer<Self::PeerChannelStream> {
-        // Membership requests, joins, key registration and task sessions are the Peer API's,
-        // `peer` on its own listener; the Operations API is for operators only.
-        if !self.host.is_the_peer_api() {
-            return Err(Status::unimplemented(
-                "the PeerChannel is served by the Peer API listener, `peer.addr`, not by the \
-                 Operations API",
-            ));
-        }
-        let peer = request
-            .extensions()
-            .get::<Arc<permguard_core::PeerIdentity>>()
-            .cloned();
-        let binding = request
-            .extensions()
-            .get::<Arc<permguard_core::ChannelBinding>>()
-            .cloned();
-        let actor = permguard_transport::actor_of(request.extensions());
-        let responder = self
-            .host
-            .blocking_on(&self.memberships, move |api| {
-                api.peer_responder(&actor, peer.as_deref(), binding.as_deref())
-            })
-            .await?;
-        Ok(Response::new(super::peer::respond(
-            responder,
-            request.into_inner(),
-            self.host.pool().clone(),
-        )))
-    }
-}
-
-#[tonic::async_trait]
 impl IdentityService for Served {
     async fn get_identity(
         &self,
@@ -504,7 +456,7 @@ impl IdentityService for Served {
                     membership_id: held.membership_id,
                     role: held.role,
                     status: held.status,
-                    peer: Some(members::space_out(held.peer)),
+                    peer: Some(space_out(held.peer)),
                     address: held.address,
                     step: held.step,
                 })
@@ -558,7 +510,7 @@ impl IdentityService for Served {
                 .into_iter()
                 .map(|held| v1::ResetOrphaned {
                     membership_id: held.membership_id,
-                    coordinator: Some(members::space_out(held.coordinator)),
+                    coordinator: Some(space_out(held.coordinator)),
                     address: held.address,
                 })
                 .collect(),

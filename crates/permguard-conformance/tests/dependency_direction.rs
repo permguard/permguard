@@ -865,11 +865,11 @@ fn a_standalone_server_links_no_plane_but_its_own() {
 /// Planes that hold none, which follow nobody and admit no member (D-044).
 #[test]
 fn only_what_holds_memberships_links_them() {
-    const MEMBERSHIP: &str = "permguard-membership";
+    const MEMBERSHIPS: [&str; 2] = ["permguard-membership", "permguard-membership-server"];
     let linked = |package: &str| {
         features_with(package, &["--all-features"])
             .keys()
-            .any(|name| name == MEMBERSHIP)
+            .any(|name| MEMBERSHIPS.contains(&name.as_str()))
     };
     let mut problems = Vec::new();
     for package in shared_crates() {
@@ -1686,7 +1686,11 @@ fn a_surface_of_the_client_links_the_contract_of_its_own_plane_alone() {
         ("authority", "authority-client", &[][..]),
         ("audit", "audit-client", &[][..]),
         ("inventory", "inventory-client", &[][..]),
-        ("host", "host-client stream-client", &[][..]),
+        (
+            "host",
+            "host-client membership-client stream-client",
+            &[][..],
+        ),
         // A transport alone brings no Plane's.
         ("grpc", "", &[][..]),
     ] {

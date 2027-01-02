@@ -57,6 +57,8 @@ permguard-client = { workspace = true, features = ["full"] }
 permguard-outbound = { workspace = true, features = ["registration"] }
 # The actions the memberships declare, a part its Planes bring (`tests/registers.rs`).
 permguard-membership = { workspace = true, features = ["dial"] }
+# Their routes, which a test's coordinator serves (`tests/embedded_member.rs`).
+permguard-membership-server.workspace = true
 # The reads of the streams, the other part (`tests/planes_on_one_host.rs`, `tests/registers.rs`).
 permguard-stream-server.workspace = true
 # The credentials the members of a deployment show each other.

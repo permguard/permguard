@@ -125,12 +125,12 @@ is cut.
   A part is a `permguard_host::composition::HostPart`: it opens over what the Planes opened, answers the Host's facade, and runs beside the server.
   `Composition::with_host_part` takes the place of `with_peer_connector`: how a member reaches its Control Plane is the argument of `permguard_membership::MembershipsPart::reaching`, and of `Embedded::with_membership_reaching` for a Host inside an application.
   A Host runs one part of each name: one brought by two Planes is the same `Arc` of each, and two different ones refuse the start.
-  A `PlaneModule` names what its Plane brings to the Host in `host_surfaces`, which has no default: each `HostSurface` is a part, its routes on the Host's two APIs and the contracts that state them, `permguard_stream_server::surface()` the reads of the streams, and an empty list brings none.
+  A `PlaneModule` names what its Plane brings to the Host in `host_surfaces`, which has no default: each `HostSurface` is a part, its routes on the Host's two APIs and the contracts that state them, `permguard_stream_server::surface()` the reads of the streams, `permguard_membership_server::surface()` the memberships, and an empty list brings none.
   They are there when the configuration runs that Plane, and only then, as `App::with_plane_part` and `Composition::with_plane_part` have it: a server with several Planes linked answers for those it runs.
   A Plane that coordinates registrations does not start on a Host no part of which takes them: the Control Plane needs the `memberships`.
   A Host without the memberships serves its own API on both listeners: their routes and services are not there, nor is the PeerChannel on the Peer API.
   It knows no contract of a task, so a Plane that takes part in Permguard's is declared there with `Declaration::without_tasks`, as an embedded Data Plane is in a build with no memberships.
-  `host_api::routes`, `peer_routes` and `grpc_routes` take the memberships as an `Option` for that.
+  `host_api::routes` and `host_api::peer_routes` take a `Served` and answer what every Host does; what a part answers is added to them, `permguard_membership_server::routes` and `peer_routes` among it.
   The calls of the memberships are `permguard_host::api::members::MembershipsApi`'s, and no longer `HostApi`'s.
   What a Host follows is asked of any part: `authz::bootstrap::Joined` is `Coordinators`, and `inventory::SpaceMemberships` is `Followed`.
   A service of the Host reads it with `ServerContext::host_handles`, where each `with_host_handles` adds one handle more; a Plane reads none of them.
@@ -160,16 +160,17 @@ is cut.
   Once both are of this version a member opens its sessions again by itself: no membership is joined, approved or granted anew, and what it recorded meanwhile is shipped.
 - **The Authority, Audit, Inventory and Platform Plane's servers hold no memberships.**
   Their spaces follow no Control Plane and admit no member: the routes and the services of the memberships are not there, nor is the PeerChannel on their Peer API.
-  `host identity verify`, asked of one of them, is refused with `peer_client_unconfigured`: it answers on a Host that follows a Control Plane or coordinates members.
+  `host identity verify` goes with them, `POST /host/v1/identity/verify` and `MembershipService/VerifyIdentity`: `404` over REST and `UNIMPLEMENTED` over gRPC, where it was refused with `peer_client_unconfigured`.
   They write no stream and keep none, so `/host/v1/streams…` and `permguard.stream.v1.StreamService` are not there either: `404` over REST and `UNIMPLEMENTED` over gRPC, where each read was refused as `unavailable`.
   The Control Plane's and the Data Plane's answer as before, and so does the all-in-one that runs one of the two.
 - **An application whose Data Plane follows a Control Plane needs the feature `membership` of `permguard-embedded`.**
   Without it a configuration with `dataPlane.control` is refused as it is read, naming the feature: that build holds no memberships, and would never join that Control Plane.
   It was refused once the Host was open, over a certificate it does not have.
 - **For Rust callers, the memberships of a Host are a crate, `permguard-membership`.**
-  `permguard_membership::part()` is the part the Control Plane and the Data Plane bring, under the feature `dial`, and `permguard_membership::MembershipsPart` the one a program makes for itself.
+  `permguard_membership::part()` is the part, under the feature `dial`, and `permguard_membership::MembershipsPart` the one a program makes for itself.
+  `permguard-membership-server` is its routes on the Host's two APIs: a Plane that holds a membership brings both with `permguard_membership_server::surface()`, as the Control Plane and the Data Plane do.
   `permguard_membership::dial` takes the place of `permguard_outbound::peer` and `permguard_membership::run` that of `shipping`, `zone`, `dormancy`, `join`, `imports` and `memberships` of `permguard_runtime` and `permguard_server`; what was `memberships` is `run::member`.
-  The Host, its runtime, `permguard-outbound` and the server kit link none of it, and a Plane that holds a membership names it: `permguard_server::plane::memberships_and_streams()` is gone.
+  The Host, its runtime, `permguard-outbound` and the server kit link neither: `permguard_server::plane::memberships_and_streams()` is gone.
 - **For Rust callers, a Plane declares the key sets it keeps.**
   `Declaration::keeps_ring` names a ring, `<plane>.<purpose>`, and the custody rule it is opened under; a ring a Plane only signs under is no longer opened.
   A Plane written outside this repository that signs under a ring of its own adds that line, or `Declaration::turns_ring_off` when its configuration turns the ring off, and its signer is then `None`.
