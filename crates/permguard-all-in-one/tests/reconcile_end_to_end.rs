@@ -254,12 +254,12 @@ fn configure_successor(dir: &Path, ports: Ports) {
 /// operator's CA gives a Plane whose development identifier is not the one it runs as.
 fn attest(dir: &Path, stem: &str, identifier: &str, name: &str) {
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
-    attest_key(dir, stem, identifier, name, &key, None);
+    issue_for_key(dir, stem, identifier, name, &key, None);
 }
 
 /// [`attest`] for `key`, ending at `ends`, in seconds of the epoch, when one is given: no token
 /// obtained with the credential outlives it.
-fn attest_key(
+fn issue_for_key(
     dir: &Path,
     stem: &str,
     identifier: &str,
@@ -1473,7 +1473,7 @@ fn sec_007_two_hosts_started_again_wait_for_the_old_sessions_to_expire_and_then_
             let key = rcgen::KeyPair::from_pem(&std::fs::read_to_string(key).expect("its key"))
                 .expect("parses");
             let identifier = identifier.to_string();
-            attest_key(&control_dir, stem, &identifier, "localhost", &key, ends);
+            issue_for_key(&control_dir, stem, &identifier, "localhost", &key, ends);
         }
     };
 
