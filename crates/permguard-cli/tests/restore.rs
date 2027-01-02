@@ -56,6 +56,13 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// `path` as a command's error writes it: that error is JSON, which escapes the separators of a
+/// Windows path.
+fn in_an_error(path: &Path) -> String {
+    let quoted = serde_json::to_string(path.to_str().expect("a path")).expect("a path serializes");
+    quoted.trim_matches('"').to_owned()
+}
+
 fn json(output: &Output) -> serde_json::Value {
     assert!(output.status.success(), "{}", stderr(output));
     serde_json::from_slice(&output.stdout).expect("the JSON output parses")
@@ -1797,7 +1804,7 @@ fn an_import_is_refused_a_space_of_a_plane_not_served() {
             "with a listener",
             &format!(
                 "`permguard host spaces remove --volume {} --space {space}`",
-                snapshot.volume.display()
+                in_an_error(&snapshot.volume)
             ),
             // Beside one that names a backend, it would act on the database.
             "without `--server-config`",
@@ -1836,13 +1843,14 @@ fn an_offline_command_reads_the_lists_of_several_planes() {
         }
         // What names the test's own directory is no part of the outcome.
         let own = snapshot.dir.to_str().expect("a path").to_owned();
+        let own_in_an_error = in_an_error(&snapshot.dir);
         said.into_iter()
             .map(|(backend, args, code, error)| {
                 (
                     backend,
                     args.replace(&own, ""),
                     code,
-                    error.replace(&own, ""),
+                    error.replace(&own_in_an_error, "").replace(&own, ""),
                 )
             })
             .collect::<Vec<_>>()
