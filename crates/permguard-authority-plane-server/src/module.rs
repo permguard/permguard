@@ -23,6 +23,9 @@ use permguard_server::PlaneModule;
 use permguard_server::plane::OpenRoute;
 use permguard_server::plane::routes::{GrpcServices, Routes, get};
 
+/// The heaviest message a client of Permguard sends: what it reads of a file it applies, 64 MiB.
+const HEAVIEST_MESSAGE: usize = 64 * 1024 * 1024;
+
 /// What every answer about this plane is built from.
 pub(crate) struct PlaneInfo {
     pub(crate) product: String,
@@ -282,20 +285,20 @@ impl PlaneModule for AuthorityPlaneModule {
             composition: Arc::clone(&self.composition),
             body_bytes: self.limits(context.config()).body_bytes(),
         };
-        // `limits.body_bytes` is the one bound of what the API reads, as over HTTP: the codec's
-        // own, 4 MiB unless it is told, would keep a larger one from a message.
-        let most = served.body_bytes;
+        // `limits.body_bytes` is the one bound of what the API reads, as over HTTP: the surface
+        // counts a message as it is read, and refuses it in HTTP's words, which the codec does not.
+        // So where a message may be heavy, and its caller is known before it is read, the codec
+        // takes the most a client of Permguard sends; its own 4 MiB are enough elsewhere.
+        let most = served.body_bytes.max(HEAVIEST_MESSAGE);
         let mut grpc = GrpcServices::default();
         // The gRPC Health Checking Protocol, beside the plane's own services.
         grpc.add_service(permguard_server::plane::health::service(context));
         grpc.add_service(
-            crate::v1::authority_plane_server::AuthorityPlaneServer::new(served.clone())
-                .max_decoding_message_size(most),
+            crate::v1::authority_plane_server::AuthorityPlaneServer::new(served.clone()),
         );
-        grpc.add_service(
-            crate::v1::token_service_server::TokenServiceServer::new(served.clone())
-                .max_decoding_message_size(most),
-        );
+        grpc.add_service(crate::v1::token_service_server::TokenServiceServer::new(
+            served.clone(),
+        ));
         grpc.add_service(
             crate::v1::identity_source_service_server::IdentitySourceServiceServer::new(
                 served.clone(),
@@ -307,13 +310,11 @@ impl PlaneModule for AuthorityPlaneModule {
                 .max_decoding_message_size(most),
         );
         grpc.add_service(
-            crate::v1::permission_service_server::PermissionServiceServer::new(served.clone())
-                .max_decoding_message_size(most),
+            crate::v1::permission_service_server::PermissionServiceServer::new(served.clone()),
         );
-        grpc.add_service(
-            crate::v1::plan_service_server::PlanServiceServer::new(served.clone())
-                .max_decoding_message_size(most),
-        );
+        grpc.add_service(crate::v1::plan_service_server::PlanServiceServer::new(
+            served.clone(),
+        ));
         grpc.add_service(
             crate::v1::revocation_service_server::RevocationServiceServer::new(served)
                 .max_decoding_message_size(most),
