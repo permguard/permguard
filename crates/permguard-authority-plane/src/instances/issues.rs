@@ -80,7 +80,17 @@ impl Beside {
             &std::env::temp_dir().join(format!("pg-authority-{test}-{}", std::process::id())),
         );
         let databases = [connected(), connected()];
-        let replicas = [writer(&databases[0], &rings), writer(&databases[1], &rings)];
+        // A certificate proves a Data Plane here, so the record names each CA's source.
+        let named: Vec<String> = (0..sources).map(|at| format!("acme-ca-{at}")).collect();
+        let named: Vec<_> = named
+            .iter()
+            .map(|name| (name.as_str(), permguard_core::platform::SourceKind::X509))
+            .collect();
+        let replicas = [0, 1].map(|at: usize| {
+            let mut replica = writer(&databases[at], &rings);
+            replica.read_platform(crate::bench::record_naming(&named));
+            replica
+        });
         let (cas, keys): (Vec<Ca>, Vec<IssuerKey>) = (0..sources)
             .map(|at| {
                 (
