@@ -507,6 +507,8 @@ pki_issue "${work}" e2e "URI:${workload}" clientAuth
 k cp "${work}/e2e.crt" operator:/tmp/work/e2e.pem >/dev/null
 k cp "${work}/e2e.key" operator:/tmp/work/e2e.key >/dev/null
 token_for() { # group, file
+    # The command writes a token over no file that is there.
+    k exec operator -- rm -f "/tmp/work/$1.jwt"
     k exec operator -- permguard -o json -w /tmp/work --tls-ca-file /anchor/ca.crt \
         --platform-endpoint "https://${release}-permguard-platform-plane:11443" --platform "${platform}" \
         --platform-anchor /anchor/ca.crt --credential-cert /tmp/work/e2e.pem --credential-key /tmp/work/e2e.key \
