@@ -1,0 +1,797 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+// The memberships of a Host, `permguard.membership.v1`: the calls of the Operations API on the
+// members its spaces coordinate, on the memberships they hold and on the grants they give, and
+// `PeerSessionService`, the channel between two Hosts, which the Peer API alone serves. A Host that
+// holds no memberships serves none of them.
+//
+// Every RPC here is served, and so is its REST route, but for the channel; the REST side is
+// `contracts/openapi/membership.json`, and the mapping between the two is written there.
+//
+// The peer exchange (`hello`, both proofs, enrolment and every task message) is not a set of
+// unary RPCs: the contract requires one long-lived framed channel bound to one TLS connection.
+// `PeerSessionService.PeerChannel` is that bidirectional stream. It carries the enrolment and the
+// task messages with the proofs, because they travel on the same proven connection.
+
+syntax = "proto3";
+
+package permguard.membership.v1;
+
+import "permguard/host/v1/common.proto";
+
+// REST group: memberships and tasks.
+service MembershipService {
+  // `GET /host/v1/members`.
+  rpc ListMembers(ListMembersRequest) returns (ListMembersResponse);
+  // `GET /host/v1/members/{id}`.
+  rpc GetMember(GetMemberRequest) returns (GetMemberResponse);
+  // `POST /host/v1/members/{id}/verify`: immediate on a member, scheduled on a coordinator.
+  rpc VerifyMember(VerifyMemberRequest) returns (VerifyMemberResponse);
+  // `POST /host/v1/members/{id}/approve`.
+  rpc ApproveMember(ApproveMemberRequest) returns (ApproveMemberResponse);
+  // `POST /host/v1/members/{id}/reject`.
+  rpc RejectMember(RejectMemberRequest) returns (RejectMemberResponse);
+  // `POST /host/v1/members/{id}/suspend`.
+  rpc SuspendMember(SuspendMemberRequest) returns (SuspendMemberResponse);
+  // `POST /host/v1/members/{id}/resume`.
+  rpc ResumeMember(ResumeMemberRequest) returns (ResumeMemberResponse);
+  // `POST /host/v1/members/{id}/fence`.
+  rpc FenceMember(FenceMemberRequest) returns (FenceMemberResponse);
+  // `POST /host/v1/imports/gaps/accept` (BUG-0128), under `membership.admin`: the open gaps of one
+  // origin's run over one ledger accepted, so `shared-bounded` decides again without them.
+  rpc AcceptImportGaps(AcceptImportGapsRequest) returns (AcceptImportGapsResponse);
+  // `POST /host/v1/members/{id}/record`: the member renamed or regrouped (WP-10.3).
+  rpc ChangeMemberRecord(ChangeMemberRecordRequest) returns (ChangeMemberRecordResponse);
+  // `POST /host/v1/members/{id}/appraise`: the assurance binding renewed or revoked (WP-4.2).
+  rpc AppraiseMember(AppraiseMemberRequest) returns (AppraiseMemberResponse);
+  // `POST /host/v1/members/{id}/revoke/plan`.
+  rpc PlanMemberRevoke(PlanMemberRevokeRequest) returns (PlanMemberRevokeResponse);
+  // `POST /host/v1/members/{id}/revoke/run`.
+  rpc RunMemberRevoke(RunMemberRevokeRequest) returns (RunMemberRevokeResponse);
+  // `GET /host/v1/members/{id}/sessions`.
+  rpc ListMemberSessions(ListMemberSessionsRequest) returns (ListMemberSessionsResponse);
+  // `POST /host/v1/memberships/{id}/sync`: this Host, as a member, fetches its manifests (WP-4.1).
+  rpc SyncMembership(SyncMembershipRequest) returns (SyncMembershipResponse);
+  // `POST /host/v1/memberships/control/replace`: this Host, as a member, moves to the `control`
+  // coordinator its configuration names now, inside its grants (iteration 05, C10). A token for the
+  // Host, whichever of its spaces is meant.
+  rpc ReplaceControl(ReplaceControlRequest) returns (ReplaceControlResponse);
+  // `POST /host/v1/memberships/control/release`: this Host, as a member, ends every `control`
+  // membership, of each of its spaces (iteration 05, C10). A token for the Host.
+  rpc ReleaseControl(ReleaseControlRequest) returns (ReleaseControlResponse);
+  // `POST /host/v1/identity/verify`: a `prove` session to the Control Plane at an address.
+  rpc VerifyIdentity(VerifyIdentityRequest) returns (VerifyIdentityResponse);
+}
+
+// The grants of a coordinating space (`req1-iam-community.md`, Grants and delegation, target):
+// a grant admits, on an identifier prefix and inside a selector, the instances whose permissions
+// at the Authority Plane let them join this space, each with its own token and no invitation. A
+// grant with no parent is made inside the selector of the caller's own `members.grant`; every
+// grant under another keeps within it on every dimension: operations, task types, selector,
+// prefix, expiry, approval, assurance, limits and depth. What a grant allows is the intersection of its whole
+// lineage, read again at every join, lease renewal and session.
+//
+// Called on the Operations API with a token toward the coordinator's space (`--space`), whose
+// identifier is the token's `aud`, under the operation each RPC names, on the space's selector.
+// They keep the contract of every management API (Management APIs): a list is paginated by
+// `page_size`, 100 when zero and at most 1 000, and `page_token`; a change takes an optional
+// `idempotency_key`, kept under the caller with the SHA-256 of the method, path, query and
+// canonical body for 24 hours (`idempotency_conflict`), and `expected_revision` when it changes a
+// grant that exists; every change answers a `ManagementAnswer`. A grant outside its lineage is
+// refused `grant_outside_lineage`.
+service GrantService {
+  // `host members grants create`, under `members.grant`.
+  rpc CreateGrant(CreateGrantRequest) returns (GrantResponse);
+  // `host members grants list`, under `membership.read`.
+  rpc ListGrants(ListGrantsRequest) returns (ListGrantsResponse);
+  // `host members grants get`, under `membership.read`.
+  rpc GetGrant(GetGrantRequest) returns (GetGrantResponse);
+  // `host members grants suspend`, under `members.revoke`: the grant, every grant under it and
+  // every membership made under them serve nothing until resumed; leases are not renewed beyond it.
+  rpc SuspendGrant(GrantChangeRequest) returns (GrantResponse);
+  // `host members grants resume`, under `members.revoke`.
+  rpc ResumeGrant(GrantChangeRequest) returns (GrantResponse);
+  // `host members grants revoke`, under `members.revoke`: for good, with every grant and
+  // membership under it, their leases withdrawn and sessions closed.
+  rpc RevokeGrant(GrantChangeRequest) returns (GrantResponse);
+}
+
+// The session of a membership, on the Peer API alone, `peer.addr`.
+service PeerSessionService {
+  // The membership session on the Peer API, authenticated by the `authorization` metadata of
+  // the space it acts for on a mutual TLS 1.3 connection: `prove`, `enroll`, `membership` and
+  // `task` (`POST /host/v1/members/enroll`, `POST /host/v1/tasks/{task}/session` and
+  // `…/progress`), on one framed channel.
+  rpc PeerChannel(stream PeerFrame) returns (stream PeerFrame);
+}
+
+// A frame of the membership session: one message of the session protocol, version 2, its bytes
+// the canonical CBOR `contracts/cbor/session.json` defines. The member's `open` comes first, then
+// the coordinator's `proved`; the request or the task messages follow once the session is
+// established. No frame ever carries a TLS exporter: each side takes its own from the connection.
+message PeerFrame {
+  reserved 1, 2, 3, 4;
+  reserved "identity", "hello", "challenge", "proof";
+  oneof frame {
+    // A request or a task message, inside an established session (WP-11).
+    bytes task = 5;
+    // The other side refused: a stable code, nothing more. A refusal of the session ends the
+    // channel; `not_served_yet` answers a task message and keeps it.
+    PeerRefusal refusal = 6;
+    // The member's first frame, `contracts/cbor/session.json` `open`: the operation, the
+    // membership and task it names, its first-contact challenge and its declared profile.
+    bytes open = 7;
+    // The coordinator's answer to `open`, `contracts/cbor/session.json` `proved`: its Control
+    // Plane's first-contact proof for the challenge, its Host identity's presentation and its
+    // `host.operations` ring statement.
+    bytes proved = 8;
+  }
+}
+
+// Why the other side refused.
+message PeerRefusal {
+  string code = 1;
+}
+message VerifyIdentityRequest {
+  reserved 2, 3;
+  reserved "host_id", "fingerprint";
+  // The Peer API's address, `https://<host>:<port>`.
+  string address = 1;
+  // The Control Plane whose credential and first-contact proof must answer there.
+  string identifier = 4;
+}
+message VerifyIdentityResponse {
+  string host_id = 1;
+  uint64 epoch = 2;
+  // The current epoch's key fingerprint, as `GetIdentityResponse` names it.
+  string fingerprint = 3;
+  bool verified = 4;
+  // The epoch-1 key's fingerprint (BUG-0224).
+  string first_fingerprint = 5;
+  // The Control Plane the proof named.
+  string identifier = 6;
+}
+// A member's groups: present only when stated, so an empty list is distinct from none.
+message MemberGroups {
+  repeated string names = 1;
+}
+// An Authority Plane a Host trusts (iteration 05): its normalized issuer, absent when it trusts
+// none. A token names its one destination in `aud`, never a cluster's audience.
+message MembershipAuthority {
+  reserved 2;
+  reserved "audience";
+  optional string issuer = 1;
+}
+// One task a membership grants.
+message MembershipTask {
+  string task_id = 1;
+  // `policy.mirror`, `decisions.ship`, `events.ship`, `events.import`, `zone.secrets`, or another
+  // Plane's own, `<plane>.<verb>`: at most 63 bytes. One that is neither Permguard's own
+  // nor one a Plane of the Host brings is refused `task_unserved`.
+  string type = 2;
+  // The roles the type fixes: answered; on a request, empty or the type's own.
+  string provider_role = 3;
+  string consumer_role = 4;
+  string selector = 5;
+  repeated string resource_types = 6;
+  bool required = 7;
+  TaskLimits limits = 8;
+  repeated string assurance_requirements = 9;
+  // The contract version both sides speak (WP-4.4); 0 on a request means 1.
+  uint64 version = 10;
+}
+// A task's limits: each at least 1 and at most 9223372036854775807 (2^63 - 1), the
+// largest a signed record carries; a value outside is refused as `invalid_argument`.
+message TaskLimits {
+  uint64 max_body_bytes = 1;
+  uint64 max_concurrency = 2;
+  uint64 max_rate_per_minute = 3;
+  uint64 max_batch_records = 4;
+  uint64 retention_seconds = 5;
+}
+// `GET /host/v1/members?status=&page_size=&page_token=` (WP-4.1), under `membership.read`: empty
+// is every status. On a Host of several spaces a token toward the Host lists those each space is a
+// member of, and none a space coordinates. Paginated by membership id, as every management list
+// (Management APIs): `page_size` 100 when zero and at most 1 000, `page_token` the last id of the
+// page before.
+message ListMembersRequest {
+  string status = 1;
+  uint32 page_size = 2;
+  string page_token = 3;
+}
+message ListMembersResponse {
+  repeated Member members = 1;
+  // Where the next page starts; empty on the last.
+  string next_page_token = 2;
+}
+// `GET /host/v1/members/{id}` (WP-4.1), under `membership.read`.
+message GetMemberRequest {
+  string membership_id = 1;
+}
+message GetMemberResponse {
+  Member member = 1;
+}
+// One membership, as an operator reads it.
+message Member {
+  string membership_id = 1;
+  // This Host's role in it: `coordinator` or `member`.
+  string role = 2;
+  string status = 3;
+  // One more at every manifest; 0 while pending.
+  uint64 epoch = 4;
+  // What `expected_revision` names.
+  uint64 revision = 5;
+  permguard.host.v1.MembershipSpace coordinator = 6;
+  permguard.host.v1.MembershipSpace member = 7;
+  string selector = 8;
+  repeated MembershipTask tasks = 9;
+  string member_assurance = 10;
+  // Absent while pending.
+  LeasePolicy lease_policy = 11;
+  // The manifest in force, COSE_Sign1; absent while pending.
+  optional bytes manifest = 12;
+  string updated_at = 13;
+  // The coordinator's last session of any task, from its own clock (WP-4.4).
+  optional string last_session_at = 14;
+  // The assurance binding the manifest signs; absent when it signs none (WP-4.2).
+  AssuranceBinding assurance = 15;
+  // While the coordinator appraises the tasks' controls; absent otherwise (WP-4.2).
+  AppraisalState appraisal = 16;
+  // Held for review since a peer named this epoch, never issued; absent when not held (WP-4.3).
+  optional uint64 held_epoch = 17;
+  // Per task, the coordinator's last session and the member's last report (WP-4.4).
+  repeated TaskObserved task_progress = 18;
+  // The member record the manifest signs (WP-10.1); absent while pending.
+  optional string member_id = 19;
+  // The manifest's member name, or while pending the one requested.
+  optional string name = 20;
+  repeated string groups = 21;
+  // The forks of `audit.checkpoints`, removed with the task: `audit.ship` goes to the Audit Plane.
+  reserved 22;
+  reserved "audit_forks";
+  // `control`; absent for a membership of no kind (iteration 05).
+  optional string kind = 23;
+  // On a member, for a live `control` membership: `in_force` or `ignored` (iteration 05).
+  optional string control_state = 24;
+  // On a member, the address it dials its coordinator at (iteration 05).
+  optional string coordinator_address = 25;
+  // The other Host's Authority Plane, as the enrollment carried it (iteration 05).
+  MembershipAuthority authority = 26;
+  // The difference the last pass found between the two Authority Planes (iteration 05).
+  optional string authority_mismatch = 27;
+  // On a coordinator, where the member last said it is reached (iteration 05).
+  MemberEndpoints member_endpoints = 28;
+  // On a member, for a live membership, each task of its manifest as the last lease this
+  // incarnation kept for it stands (BUG-0437); empty on a coordinator.
+  repeated TaskLease task_leases = 29;
+  // The grant the membership was made under.
+  string grant_id = 30;
+}
+// Where one task of a member's membership stands, by the last lease this incarnation kept and the
+// offline grace the manifest signs (BUG-0437).
+message TaskLease {
+  string task_id = 1;
+  // `unleased`, `live`, `grace` or `offline`.
+  string state = 2;
+  // When the lease kept expires or expired, RFC 3339; absent while `unleased`.
+  optional string lease_expires_at = 3;
+  // When the offline grace ends or ended, RFC 3339; absent while `unleased`.
+  optional string grace_until = 4;
+}
+// Where a member said it is reached: informative, never dialed by the coordinator (iteration 05).
+message MemberEndpoints {
+  optional string admin = 1;
+  optional string telemetry = 2;
+  // When the coordinator received them, RFC 3339.
+  string reported_at = 3;
+}
+// What a coordinator observed of one task (WP-4.4).
+message TaskObserved {
+  string task_id = 1;
+  // The last session leased for the task, from the coordinator's clock.
+  optional string last_session_at = 2;
+  // The member's last report, member-reported; absent before the first.
+  MemberReported member_reported = 3;
+  // Past its session bound, or of another epoch.
+  bool stale = 4;
+  // The `zone.secrets` receipts, one per resource: versions received and confirmed, never a key
+  // (WP-4.7); empty before the first and for any other task.
+  repeated ZoneReceipt zone_receipts = 5;
+}
+// What a member confirmed it received of one `zone.secrets` task (WP-4.7).
+message ZoneReceipt {
+  uint64 manifest_epoch = 1;
+  // When the coordinator verified the confirmation, RFC 3339.
+  string confirmed_at = 2;
+  // `sha256:` hex of the transcript.
+  string transcript_digest = 3;
+  repeated ZoneKeyTuple keys = 4;
+  // The resource the keys were delivered over.
+  string resource = 5;
+  // Whether the keys confirmed are of an older version than the coordinator's root delivers at
+  // now: the member receives the new version at its next pass.
+  bool behind = 6;
+}
+// One key a member received: its coordinates, never its bytes (WP-4.7).
+message ZoneKeyTuple {
+  string purpose = 1;
+  string zone_id = 2;
+  string scope = 3;
+  uint64 version = 4;
+}
+// A member's last report of one task: what it says, not proof that it is reachable (WP-4.4).
+message MemberReported {
+  uint64 report_seq = 1;
+  uint64 manifest_epoch = 2;
+  // Hex.
+  string member_boot_id = 3;
+  // When the member says it reported.
+  string reported_at = 4;
+  // When the coordinator received it.
+  string received_at = 5;
+  repeated ProgressResource resources = 6;
+}
+// One resource of a member's report, as the member stated it (WP-4.4).
+message ProgressResource {
+  string resource = 1;
+  string state = 2;
+  optional string frontier = 3;
+  optional string checkpoint_digest = 4;
+  optional string verified_at = 5;
+  optional string reason = 6;
+}
+// An assurance binding, as an operator reads it (WP-4.2).
+message AssuranceBinding {
+  // `accepted` or `revoked`.
+  string verdict = 1;
+  // Whether it admits tasks now.
+  bool current = 2;
+  string policy_revision = 3;
+  repeated string task_ids = 4;
+  repeated AssuranceClaim claims = 5;
+  string appraised_by = 6;
+  string issued_at = 7;
+  string expires_at = 8;
+  // What a task admission answers it by.
+  string binding_digest = 9;
+}
+// One claim of a binding, without the record it cites.
+message AssuranceClaim {
+  string control = 1;
+  // `declared`, `operator-approved` or `attested`.
+  string class = 2;
+  // The declared profile, the approving principal or the verifier id.
+  string by = 3;
+}
+// The appraisal state of a membership whose tasks require controls.
+message AppraisalState {
+  string policy_revision = 1;
+  // The nonce evidence for this revision binds to.
+  bytes nonce = 2;
+  repeated AssuranceRequirement requirements = 3;
+}
+// One control the tasks require.
+message AssuranceRequirement {
+  string control = 1;
+  // The least class the policy wants; absent when it does not appraise the control.
+  optional string wants = 2;
+  // Whether the member's declaration meets it.
+  bool declared = 3;
+}
+// What an approval or an appraisal brings for the controls the tasks require (WP-4.2).
+message AssuranceOffer {
+  repeated OperatorApproval approvals = 1;
+  repeated AttestationEvidence evidence = 2;
+}
+// An operator's approval of one control; the principal is the caller's.
+message OperatorApproval {
+  string control = 1;
+  string reason = 2;
+  string expires_at = 3;
+}
+// One piece of evidence for a registered verifier; kept by its digest alone.
+message AttestationEvidence {
+  string verifier = 1;
+  bytes evidence = 2;
+}
+// The lease policy a manifest signs: each bound at least 1 and at most 9223372036854775807
+// (2^63 - 1), the largest a signed manifest carries; a value outside is refused as
+// `invalid_argument`.
+message LeasePolicy {
+  uint64 max_session_seconds = 1;
+  uint64 offline_grace_seconds = 2;
+  uint64 clock_skew_seconds = 3;
+  uint64 dormant_after_seconds = 4;
+  uint64 revoke_after_seconds = 5;
+}
+// A selector and tasks: an approval's narrowing, a join's request.
+message MembershipScope {
+  string selector = 1;
+  repeated MembershipTask tasks = 2;
+}
+// `POST /host/v1/members/{id}/approve` (WP-4.1), under `membership.admin`.
+message ApproveMemberRequest {
+  string membership_id = 1;
+  string idempotency_key = 2;
+  uint64 expected_revision = 3;
+  // A narrowing of the request, never wider.
+  MembershipScope narrow = 4;
+  LeasePolicy lease_policy = 5;
+  // What the tasks' controls are appraised with (WP-4.2).
+  AssuranceOffer assurance = 6;
+  // The name and groups of a new member (WP-10.1); a live member keeps its own.
+  optional string name = 7;
+  optional MemberGroups groups = 8;
+}
+message ApproveMemberResponse {
+  reserved 1;
+  reserved "receipt";
+  // How far the change went (Management APIs); its revision is the membership's.
+  ManagementAnswer answer = 5;
+  string status = 2;
+  uint64 epoch = 3;
+  // The manifest issued, COSE_Sign1.
+  bytes manifest = 4;
+}
+// `POST /host/v1/members/{id}/reject` (WP-4.1), under `membership.admin`.
+message RejectMemberRequest {
+  string membership_id = 1;
+  string idempotency_key = 2;
+  uint64 expected_revision = 3;
+  optional string reason = 4;
+}
+message RejectMemberResponse {
+  reserved 1;
+  reserved "receipt";
+  // How far the change went (Management APIs); its revision is the membership's.
+  ManagementAnswer answer = 5;
+  string status = 2;
+  uint64 epoch = 3;
+  bytes manifest = 4;
+}
+// `POST /host/v1/members/{id}/suspend` (WP-4.1), under `membership.admin`.
+message SuspendMemberRequest {
+  string membership_id = 1;
+  string idempotency_key = 2;
+  uint64 expected_revision = 3;
+  optional string reason = 4;
+}
+message SuspendMemberResponse {
+  reserved 1;
+  reserved "receipt";
+  // How far the change went (Management APIs); its revision is the membership's.
+  ManagementAnswer answer = 5;
+  string status = 2;
+  uint64 epoch = 3;
+  bytes manifest = 4;
+}
+// `POST /host/v1/members/{id}/resume` (WP-4.1), under `membership.admin`.
+message ResumeMemberRequest {
+  string membership_id = 1;
+  string idempotency_key = 2;
+  uint64 expected_revision = 3;
+  optional string reason = 4;
+}
+message ResumeMemberResponse {
+  reserved 1;
+  reserved "receipt";
+  // How far the change went (Management APIs); its revision is the membership's.
+  ManagementAnswer answer = 5;
+  string status = 2;
+  uint64 epoch = 3;
+  bytes manifest = 4;
+}
+// `POST /host/v1/members/{id}/fence` (WP-4.1), under `membership.admin`.
+message FenceMemberRequest {
+  string membership_id = 1;
+  string idempotency_key = 2;
+  uint64 expected_revision = 3;
+  optional string reason = 4;
+}
+message FenceMemberResponse {
+  reserved 1;
+  reserved "receipt";
+  // How far the change went (Management APIs); its revision is the membership's.
+  ManagementAnswer answer = 5;
+  string status = 2;
+  uint64 epoch = 3;
+  bytes manifest = 4;
+}
+// `POST /host/v1/imports/gaps/accept` (BUG-0128).
+message AcceptImportGapsRequest {
+  string idempotency_key = 1;
+  // `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/ledger/<ledger id>`.
+  string resource = 2;
+  // The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.
+  string origin = 3;
+  // The origin's run, 32 hex digits.
+  string run = 4;
+  string reason = 5;
+}
+message AcceptImportGapsResponse {
+  permguard.host.v1.Receipt receipt = 1;
+  uint64 accepted = 2;
+}
+// `POST /host/v1/members/{id}/record` (WP-10.3), under `membership.admin`: every live
+// membership of the member's Host revised in place.
+message ChangeMemberRecordRequest {
+  string membership_id = 1;
+  string idempotency_key = 2;
+  uint64 expected_revision = 3;
+  optional string name = 4;
+  optional MemberGroups groups = 5;
+}
+message ChangeMemberRecordResponse {
+  reserved 1;
+  reserved "receipt";
+  // How far the change went (Management APIs); its revision is the membership's.
+  ManagementAnswer answer = 5;
+  string status = 2;
+  uint64 epoch = 3;
+  bytes manifest = 4;
+}
+// `POST /host/v1/members/{id}/appraise` (WP-4.2), under `membership.admin`.
+message AppraiseMemberRequest {
+  string membership_id = 1;
+  string idempotency_key = 2;
+  uint64 expected_revision = 3;
+  repeated OperatorApproval approvals = 4;
+  repeated AttestationEvidence evidence = 5;
+  // Revokes the binding instead.
+  RevokeBinding revoke = 6;
+}
+// Why a binding is revoked.
+message RevokeBinding {
+  string reason = 1;
+}
+message AppraiseMemberResponse {
+  reserved 1;
+  reserved "receipt";
+  // How far the change went (Management APIs); its revision is the membership's.
+  ManagementAnswer answer = 5;
+  string status = 2;
+  uint64 epoch = 3;
+  bytes manifest = 4;
+}
+// `POST /host/v1/members/{id}/revoke/plan` (WP-4.1), under `members.revoke` on the membership's
+// selector at its coordinator, `membership.admin` on the Host at its member.
+message PlanMemberRevokeRequest {
+  string membership_id = 1;
+  string idempotency_key = 2;
+  string reason = 3;
+  optional uint64 expected_revision = 4;
+}
+message PlanMemberRevokeResponse {
+  string plan_id = 1;
+  string plan_digest = 2;
+  string expires = 3;
+  uint64 revision = 4;
+  // The receipt the run presents, COSE_Sign1 `permguard.operation.plan.v1` (WP-3.9).
+  bytes receipt = 5;
+  // How many principals other than the planner must approve it before it runs.
+  uint64 approvals_required = 6;
+}
+// `POST /host/v1/members/{id}/revoke/run` (WP-4.1), under `members.revoke` on the membership's
+// selector at its coordinator, `membership.admin` on the Host at its member.
+message RunMemberRevokeRequest {
+  reserved 3, 4;
+  string membership_id = 1;
+  string idempotency_key = 2;
+  // The receipt the plan step answered (WP-3.9).
+  bytes receipt = 5;
+}
+message RunMemberRevokeResponse {
+  reserved 1;
+  reserved "receipt";
+  // How far the change went (Management APIs); its revision is the membership's.
+  ManagementAnswer answer = 5;
+  string status = 2;
+  uint64 epoch = 3;
+  bytes manifest = 4;
+}
+// `GET /host/v1/members/{id}/sessions` (WP-4.3), under `membership.read`.
+message ListMemberSessionsRequest {
+  string membership_id = 1;
+}
+message ListMemberSessionsResponse {
+  repeated MemberSession sessions = 1;
+}
+// One open task session of a membership this Host coordinates.
+message MemberSession {
+  string task_id = 1;
+  uint64 epoch = 2;
+  // The member's incarnation, hex: two at once is a clone alarm.
+  string member_boot_id = 3;
+  string coordinator_boot_id = 4;
+  string opened_at = 5;
+  string expires_at = 6;
+}
+// `POST /host/v1/memberships/{id}/sync` (WP-4.1), under `membership.admin`.
+message SyncMembershipRequest {
+  string membership_id = 1;
+  string idempotency_key = 2;
+}
+message SyncMembershipResponse {
+  Member member = 1;
+}
+// `POST /host/v1/memberships/control/replace` (iteration 05, C10), under `membership.admin`.
+message ReplaceControlRequest {
+  string idempotency_key = 1;
+  // Why, recorded with each revocation.
+  string reason = 2;
+  // The invitation that named the new coordinator, removed with the invitations: the coordinator
+  // is the Control Plane `dataPlane.control` names, and the memberships its grants make.
+  reserved 3, 4, 5, 6, 7, 8;
+  reserved "coordinator", "invite_id", "token", "requested", "name", "groups";
+  // 60 unless given, at most 3600.
+  optional uint64 drain_timeout_seconds = 9;
+  bool abandon_unshipped = 10;
+  // The identifier of the space whose coordinator is replaced: wanted when several spaces of the
+  // Host follow a Control Plane, `invalid_argument` with their identifiers without it.
+  optional string space = 11;
+}
+message ReplaceControlResponse {
+  repeated ControlEnded ended = 1;
+  repeated StreamAbandoned abandoned = 2;
+  // The memberships joined with the new coordinator, one under each grant there that admits the
+  // space.
+  repeated Member joined = 3;
+}
+// `POST /host/v1/memberships/control/release` (iteration 05, C10), under `membership.admin`.
+message ReleaseControlRequest {
+  string idempotency_key = 1;
+  string reason = 2;
+}
+message ReleaseControlResponse {
+  repeated ControlEnded ended = 1;
+}
+// A `control` membership a replace or a release ended.
+message ControlEnded {
+  string membership_id = 1;
+  string coordinator = 2;
+  // `revoked` or `orphaned`.
+  string status = 3;
+  reserved 4;
+  reserved "receipt";
+  // How far its revocation went (Management APIs).
+  ManagementAnswer answer = 5;
+}
+// A stream a replace left behind its subscriptions.
+message StreamAbandoned {
+  string stream = 1;
+  string resource = 2;
+  uint64 tail = 3;
+  uint64 acknowledged_through = 4;
+}
+// `POST /host/v1/members/{id}/verify` (WP-4.8), under `membership.admin`.
+message VerifyMemberRequest {
+  string membership_id = 1;
+  string idempotency_key = 2;
+}
+message VerifyMemberResponse {
+  string membership_id = 1;
+  // `proved` or `scheduled`.
+  string status = 2;
+  optional string scheduled_at = 3;
+  Member member = 4;
+  permguard.host.v1.Receipt receipt = 5;
+}
+
+// One grant of a coordinating space (Grants and delegation).
+message Grant {
+  string grant_id = 1;
+  // The grant it was made under; absent for a grant with no parent, made inside the selector of
+  // its maker's `members.grant`.
+  optional string parent = 2;
+  // Whom it admits: an identifier prefix, whole segments ending with `/`, or one identifier, in
+  // canonical form; inside the parent's.
+  string prefix = 3;
+  // What its members may reach: a selector in the native form below the tenant, as
+  // `plane/control/tenant/<tenant>/profile/native/zone/<zone id>/*`; inside the parent's.
+  string selector = 4;
+  // The tasks its memberships run, each an operation the member's token must hold on its
+  // selector; none the parent lacks.
+  repeated MembershipTask tasks = 5;
+  // `automatic`, a join inside the grant approved at once, or `manual`; never weaker than the
+  // parent's.
+  string approval = 6;
+  // With `automatic`: the joins approved at once, shared by every grant under it; a join beyond
+  // waits for a manual approval and is audited.
+  optional uint64 auto_approve_limit = 7;
+  // When set, a join beyond it is refused outright; never above the parent's.
+  optional uint64 max_instances = 8;
+  // How many levels of grants may lie under it: 1 by default, no grant of a grant.
+  uint64 max_depth = 9;
+  // RFC 3339; required with `automatic`, never after the parent's.
+  optional string expires = 10;
+  // The least assurance a member's Host holds, read again at every lease renewal; never lower
+  // than the parent's.
+  optional string min_assurance = 11;
+  // `active`, `suspended`, `revoked` or `expired`.
+  string status = 12;
+  // What `expected_revision` names.
+  uint64 revision = 13;
+  // RFC 3339.
+  string created_at = 14;
+  // Who made it: its identifier, and the Authority Plane that vouched for it.
+  string created_by = 15;
+  optional string issuer = 16;
+}
+
+// `host members grants create`.
+message CreateGrantRequest {
+  optional string parent = 1;
+  string prefix = 2;
+  string selector = 3;
+  repeated MembershipTask tasks = 4;
+  string approval = 5;
+  optional uint64 auto_approve_limit = 6;
+  optional uint64 max_instances = 7;
+  // 1 when absent.
+  optional uint64 max_depth = 8;
+  optional string expires = 9;
+  optional string min_assurance = 10;
+  string idempotency_key = 11;
+}
+
+// `host members grants list`: the space's grants, each once.
+message ListGrantsRequest {
+  // `active`, `suspended`, `revoked` or `expired`; every status when empty.
+  string status = 1;
+  uint32 page_size = 2;
+  string page_token = 3;
+}
+
+message ListGrantsResponse {
+  repeated Grant grants = 1;
+  // Where the next page starts; empty on the last.
+  string next_page_token = 2;
+}
+
+// `host members grants get`.
+message GetGrantRequest {
+  string grant_id = 1;
+}
+
+message GetGrantResponse {
+  Grant grant = 1;
+}
+
+// `host members grants suspend`, `resume` or `revoke`.
+message GrantChangeRequest {
+  string grant_id = 1;
+  // The grant's revision the caller read; the change is refused when another came first
+  // (`revision_conflict`).
+  optional uint64 expected_revision = 2;
+  string idempotency_key = 3;
+}
+
+// What a change of a grant answers.
+message GrantResponse {
+  ManagementAnswer answer = 1;
+  Grant grant = 2;
+  // The grants and memberships under it the change suspended, resumed or revoked, this one
+  // excluded; none for a create.
+  uint64 grants_affected = 3;
+  uint64 memberships_affected = 4;
+}
+
+// What every change of a management API answers (Management APIs): how far it went.
+message ManagementAnswer {
+  // A UUID that correlates the answer with the audit and the logs.
+  string operation_id = 1;
+  // `committed` once the change is durable, `dry_run` when nothing was applied.
+  string state = 2;
+  // The revision the change raised; the one held, for a dry run.
+  uint64 revision = 3;
+  // The tokens the change revoked, or would revoke for a dry run.
+  uint64 tokens_revoked = 4;
+  // What is proved of the change's reach, never inferred from time passed: `complete` at commit
+  // for a grant and a membership, which take effect where they are committed.
+  string propagation = 5;
+  // RFC 3339, with `bounded` only.
+  optional string bounded_at = 6;
+  // Whether the Audit Plane acknowledged the change, on another Host than the space's.
+  bool witnessed = 7;
+}

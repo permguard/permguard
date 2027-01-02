@@ -45,6 +45,15 @@ fn test_common_wire_types_match_their_schemas() {
     for denial in &denials {
         doc.check("WireDenial", denial);
     }
+    // The refusal of the Operations API: a conflict's carries the revision it met.
+    for refusal in [
+        serde_json::json!({"class": "not_found", "code": common::NOT_FOUND, "message": "m"}),
+        serde_json::json!({
+            "class": "conflict", "code": common::CONFLICT, "message": "m", "revision": 7
+        }),
+    ] {
+        doc.check_json("HostWireError", &refusal);
+    }
     // A denial is not a refusal: it has no `class`, and the schemas keep them apart.
     assert!(!doc.accepts_json(
         "WireDenial",

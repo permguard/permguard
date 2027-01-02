@@ -46,8 +46,8 @@ permguard-host-core.workspace = true
 permguard-std = { workspace = true, features = ["audit", "keys", "metrics", "provision", "storage"] }
 permguard-telemetry.workspace = true
 permguard-transport.workspace = true
-# The Operations API's gRPC half, `permguard.host.v1`, compiled by `build.rs` from `contracts/proto`.
-# The contracts this package speaks, generated once for the workspace.
+# The contracts this package speaks, the Operations API's gRPC half among them, generated once for
+# the workspace.
 permguard-contracts = { workspace = true, features = ["host-server", "health-client", "health-server"] }
 prost.workspace = true
 tonic.workspace = true

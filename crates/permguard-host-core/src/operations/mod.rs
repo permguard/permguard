@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What is asked of the Operations API and what it answers, as both its transports and every client
-//! read it: plain values, each field as the contract spells it (`contracts/openapi/host.json`).
+//! read it: plain values, each field as the contract spells it (`host.json`, `membership.json`
+//! and `streams.json` of `contracts/openapi`).
 //!
 //! | Module         | What it holds                                                      |
 //! | -------------- | ------------------------------------------------------------------ |

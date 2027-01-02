@@ -37,7 +37,7 @@ use permguard_conformance::schema::Document;
 use serde_json::{Map, Value};
 
 /// The documents of the surfaces served on both bindings, and the ones described for REST only.
-const MAPPED: [&str; 15] = [
+const MAPPED: [&str; 17] = [
     "audit.json",
     "authority.json",
     "catalog.json",
@@ -48,11 +48,13 @@ const MAPPED: [&str; 15] = [
     "health.json",
     "host.json",
     "inventory.json",
+    "membership.json",
     "notp.json",
     "pdp-native-v1.json",
     "pdp-temporal-v1alpha1.json",
     "platform.json",
     "stream-common.json",
+    "streams.json",
 ];
 
 const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
@@ -600,6 +602,8 @@ fn test_the_descriptor_set_holds_every_package() {
         "permguard.control.v1",
         "permguard.data.v1",
         "permguard.host.v1",
+        "permguard.membership.v1",
+        "permguard.stream.v1",
         "permguard.authority.v1",
         "permguard.audit.v1",
         "permguard.inventory.v1",

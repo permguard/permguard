@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt as _;
-use permguard_conformance::contracts::host_v1;
+use permguard_conformance::contracts::{host_v1, membership_v1, stream_v1};
 use permguard_conformance::parity::{Outcome, assert_parity, serve};
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{
@@ -866,6 +866,17 @@ impl Transport {
         .expect("the gRPC endpoint answers")
     }
 
+    async fn streams(
+        &self,
+    ) -> stream_v1::stream_service_client::StreamServiceClient<tonic::transport::Channel> {
+        stream_v1::stream_service_client::StreamServiceClient::connect(format!(
+            "http://{}",
+            self.grpc_url()
+        ))
+        .await
+        .expect("the gRPC endpoint answers")
+    }
+
     /// A stream read `what` of `plane/stream_type` on `resource`; `query` adds the REST query
     /// members of `records` (WP-5.7a).
     async fn stream_read(
@@ -897,7 +908,7 @@ impl Transport {
                 self.rest("GET", &path, who, None).await
             }
             Self::Grpc(_) => {
-                let mut client = self.evidence().await;
+                let mut client = self.streams().await;
                 let (plane, stream_type, resource) = (
                     plane.to_owned(),
                     stream_type.to_owned(),
@@ -906,14 +917,14 @@ impl Transport {
                 match what {
                     "list" => reduced_grpc(
                         client
-                            .list_streams(Self::grpc_request(who, host_v1::ListStreamsRequest {}))
+                            .list_streams(Self::grpc_request(who, stream_v1::ListStreamsRequest {}))
                             .await,
                     ),
                     "frontier" => reduced_grpc(
                         client
                             .get_stream_frontier(Self::grpc_request(
                                 who,
-                                host_v1::GetStreamFrontierRequest {
+                                stream_v1::GetStreamFrontierRequest {
                                     plane,
                                     stream_type,
                                     resource,
@@ -925,7 +936,7 @@ impl Transport {
                         client
                             .list_stream_records(Self::grpc_request(
                                 who,
-                                host_v1::ListStreamRecordsRequest {
+                                stream_v1::ListStreamRecordsRequest {
                                     plane,
                                     stream_type,
                                     resource,
@@ -940,7 +951,7 @@ impl Transport {
                         client
                             .list_stream_signers(Self::grpc_request(
                                 who,
-                                host_v1::ListStreamSignersRequest {
+                                stream_v1::ListStreamSignersRequest {
                                     plane,
                                     stream_type,
                                     resource,
@@ -952,7 +963,7 @@ impl Transport {
                         client
                             .list_stream_subscriptions(Self::grpc_request(
                                 who,
-                                host_v1::ListStreamSubscriptionsRequest {
+                                stream_v1::ListStreamSubscriptionsRequest {
                                     plane,
                                     stream_type,
                                     resource,
@@ -964,7 +975,7 @@ impl Transport {
                         client
                             .list_stream_gaps(Self::grpc_request(
                                 who,
-                                host_v1::ListStreamGapsRequest {
+                                stream_v1::ListStreamGapsRequest {
                                     plane,
                                     stream_type,
                                     resource,
@@ -976,7 +987,7 @@ impl Transport {
                         client
                             .list_stream_anchors(Self::grpc_request(
                                 who,
-                                host_v1::ListStreamAnchorsRequest {
+                                stream_v1::ListStreamAnchorsRequest {
                                     plane,
                                     stream_type,
                                     resource,
@@ -1106,9 +1117,9 @@ impl Transport {
 
     async fn memberships(
         &self,
-    ) -> host_v1::membership_service_client::MembershipServiceClient<tonic::transport::Channel>
+    ) -> membership_v1::membership_service_client::MembershipServiceClient<tonic::transport::Channel>
     {
-        host_v1::membership_service_client::MembershipServiceClient::connect(format!(
+        membership_v1::membership_service_client::MembershipServiceClient::connect(format!(
             "http://{}",
             self.grpc_url()
         ))
@@ -1116,8 +1127,8 @@ impl Transport {
         .expect("the gRPC endpoint answers")
     }
 
-    fn task() -> (Value, host_v1::MembershipTask) {
-        let limits = host_v1::TaskLimits {
+    fn task() -> (Value, membership_v1::MembershipTask) {
+        let limits = membership_v1::TaskLimits {
             max_body_bytes: 1 << 20,
             max_concurrency: 4,
             max_rate_per_minute: 600,
@@ -1139,7 +1150,7 @@ impl Transport {
                     "retention_seconds": limits.retention_seconds,
                 },
             }),
-            host_v1::MembershipTask {
+            membership_v1::MembershipTask {
                 task_id: "decisions".to_owned(),
                 r#type: "decisions.ship".to_owned(),
                 selector: "plane/data/*".to_owned(),
@@ -1153,8 +1164,8 @@ impl Transport {
 
     async fn grants(
         &self,
-    ) -> host_v1::grant_service_client::GrantServiceClient<tonic::transport::Channel> {
-        host_v1::grant_service_client::GrantServiceClient::connect(format!(
+    ) -> membership_v1::grant_service_client::GrantServiceClient<tonic::transport::Channel> {
+        membership_v1::grant_service_client::GrantServiceClient::connect(format!(
             "http://{}",
             self.grpc_url()
         ))
@@ -1185,7 +1196,7 @@ impl Transport {
                     .await
                     .create_grant(Self::grpc_request(
                         who,
-                        host_v1::CreateGrantRequest {
+                        membership_v1::CreateGrantRequest {
                             idempotency_key: request_id.to_owned(),
                             prefix: "permguard://cluster.local/global/local-region/platform/data-plane/"
                                 .to_owned(),
@@ -1209,7 +1220,7 @@ impl Transport {
                     .await
                     .list_grants(Self::grpc_request(
                         who,
-                        host_v1::ListGrantsRequest::default(),
+                        membership_v1::ListGrantsRequest::default(),
                     ))
                     .await,
             ),
@@ -1233,7 +1244,7 @@ impl Transport {
                     .await
                     .revoke_grant(Self::grpc_request(
                         who,
-                        host_v1::GrantChangeRequest {
+                        membership_v1::GrantChangeRequest {
                             grant_id: id.to_owned(),
                             idempotency_key: request_id.to_owned(),
                             expected_revision: None,
@@ -1258,7 +1269,7 @@ impl Transport {
                     .await
                     .list_members(Self::grpc_request(
                         who,
-                        host_v1::ListMembersRequest {
+                        membership_v1::ListMembersRequest {
                             status: status.unwrap_or_default().to_owned(),
                             ..Default::default()
                         },
@@ -1279,7 +1290,7 @@ impl Transport {
                     .await
                     .get_member(Self::grpc_request(
                         who,
-                        host_v1::GetMemberRequest {
+                        membership_v1::GetMemberRequest {
                             membership_id: id.to_owned(),
                         },
                     ))
@@ -1305,7 +1316,7 @@ impl Transport {
                     .await
                     .suspend_member(Self::grpc_request(
                         who,
-                        host_v1::SuspendMemberRequest {
+                        membership_v1::SuspendMemberRequest {
                             membership_id: id.to_owned(),
                             idempotency_key: request_id.to_owned(),
                             expected_revision: 1,
@@ -1329,7 +1340,7 @@ impl Transport {
                     .await
                     .list_member_sessions(Self::grpc_request(
                         who,
-                        host_v1::ListMemberSessionsRequest {
+                        membership_v1::ListMemberSessionsRequest {
                             membership_id: id.to_owned(),
                         },
                     ))
@@ -1375,19 +1386,19 @@ impl Transport {
                     .await
                     .approve_member(Self::grpc_request(
                         who,
-                        host_v1::ApproveMemberRequest {
+                        membership_v1::ApproveMemberRequest {
                             membership_id: id.to_owned(),
                             idempotency_key: request_id.to_owned(),
                             expected_revision: 1,
                             narrow: None,
                             lease_policy: None,
-                            assurance: Some(host_v1::AssuranceOffer {
-                                approvals: vec![host_v1::OperatorApproval {
+                            assurance: Some(membership_v1::AssuranceOffer {
+                                approvals: vec![membership_v1::OperatorApproval {
                                     control: control.to_owned(),
                                     reason: "dual control witnessed".to_owned(),
                                     expires_at: "2099-01-01T00:00:00Z".to_owned(),
                                 }],
-                                evidence: vec![host_v1::AttestationEvidence {
+                                evidence: vec![membership_v1::AttestationEvidence {
                                     verifier: "tpm-quote".to_owned(),
                                     evidence,
                                 }],
@@ -1432,11 +1443,11 @@ impl Transport {
                     .await
                     .appraise_member(Self::grpc_request(
                         who,
-                        host_v1::AppraiseMemberRequest {
+                        membership_v1::AppraiseMemberRequest {
                             membership_id: id.to_owned(),
                             idempotency_key: request_id.to_owned(),
                             expected_revision: 1,
-                            approvals: vec![host_v1::OperatorApproval {
+                            approvals: vec![membership_v1::OperatorApproval {
                                 control: control.to_owned(),
                                 reason: reason.to_owned(),
                                 expires_at: expires_at.to_owned(),
@@ -2463,10 +2474,12 @@ async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations()
     let memberships = host_api::grpc::ServedMemberships::new(served.clone(), api);
     // The server halves are the server crate's own; the client halves below are the
     // conformance crate's, generated from the same proto, as any caller's would be.
+    use permguard_server::host_api::membership_v1 as served_membership_v1;
+    use permguard_server::host_api::stream_v1 as served_stream_v1;
     use permguard_server::host_api::v1 as served_v1;
     grpc.add_service(
         served_v1::identity_service_server::IdentityServiceServer::with_interceptor(
-            host_api::grpc::ServedIdentity::new(served.clone(), Some(memberships.clone())),
+            served.clone(),
             bearer_interceptor,
         ),
     );
@@ -2477,14 +2490,20 @@ async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations()
         ),
     );
     grpc.add_service(
-        served_v1::membership_service_server::MembershipServiceServer::with_interceptor(
+        served_membership_v1::membership_service_server::MembershipServiceServer::with_interceptor(
             memberships.clone(),
             bearer_interceptor,
         ),
     );
     grpc.add_service(
-        served_v1::grant_service_server::GrantServiceServer::with_interceptor(
+        served_membership_v1::grant_service_server::GrantServiceServer::with_interceptor(
             memberships,
+            bearer_interceptor,
+        ),
+    );
+    grpc.add_service(
+        served_stream_v1::stream_service_server::StreamServiceServer::with_interceptor(
+            served.clone(),
             bearer_interceptor,
         ),
     );
@@ -2522,7 +2541,11 @@ fn by_revision(outcome: Outcome) -> Outcome {
     Outcome::Answered(value)
 }
 
-/// The schema of `host.json` each answered step of the script conforms to.
+/// The documents of the Operations API's operations: the Host's own, its memberships' and its
+/// streams'.
+const DOCUMENTS: [&str; 3] = ["host.json", "membership.json", "streams.json"];
+
+/// The schema of [`DOCUMENTS`] each answered step of the script conforms to.
 fn schema_of(case: &str) -> &'static str {
     match case {
         "list the key rings" | "list the key rings as nobody" => "KeyRings",
@@ -2566,7 +2589,7 @@ fn schema_of(case: &str) -> &'static str {
     }
 }
 
-/// Every REST answer of the script is an instance of its schema in `host.json`, and every REST
+/// Every REST answer of the script is an instance of its schema in [`DOCUMENTS`], and every REST
 /// refusal is a `HostWireError` or a `WireDenial`: the document describes the wire, not a wish.
 #[tokio::test]
 async fn every_rest_answer_conforms_to_the_operations_api_document() {
@@ -2581,12 +2604,18 @@ async fn every_rest_answer_conforms_to_the_operations_api_document() {
         .into_router()
         .layer(ActorLayer::new(Arc::new(Bearers))),
     );
-    let document = Document::load("host.json");
+    let documents = DOCUMENTS.map(Document::load);
+    let document = &documents[0];
     let common = Document::load("common.json");
     let mut answered = 0;
     for (case, outcome) in script(&rest).await {
         if let Outcome::Answered(value) = &outcome {
-            document.check_json(schema_of(case), value);
+            let schema = schema_of(case);
+            documents
+                .iter()
+                .find(|document| document.value()["components"]["schemas"][schema].is_object())
+                .unwrap_or_else(|| panic!("no document states `{schema}`"))
+                .check_json(schema, value);
             answered += 1;
         }
     }
@@ -2650,7 +2679,7 @@ async fn every_rest_answer_conforms_to_the_operations_api_document() {
         stale["revision"], 1,
         "the current revision travels beside the conflict: {stale}"
     );
-    document.check_json("HostWireError", &stale);
+    common.check_json("HostWireError", &stale);
     let rotated = raw(
         "POST",
         "/host/v1/identity/rotate",
@@ -3240,6 +3269,17 @@ fn chrono_like(text: &str) -> bool {
 /// What one call of the walk answered: the HTTP status, or the gRPC status code.
 type Answered = (u16, String);
 
+/// The paths of `documents` with their operations, each with the document its schemas are in.
+fn operations_of(documents: &[Value]) -> impl Iterator<Item = (&Value, &String, &Value)> {
+    documents.iter().flat_map(|document| {
+        document["paths"]
+            .as_object()
+            .expect("paths")
+            .iter()
+            .map(move |(path, operations)| (document, path, operations))
+    })
+}
+
 /// A body for `schema`, every required member filled with a value of its type: the walk asks
 /// whether a route authorizes, not whether the body is meaningful, so a refusal for the body
 /// would hide the answer. `seed` keeps request ids distinct.
@@ -3263,7 +3303,8 @@ fn walk_body(document: &Value, schema: &Value, seed: usize) -> Value {
         return first.clone();
     }
     match kinds.first().copied().unwrap_or("object") {
-        "string" => json!(format!("walk-{seed}")),
+        // Of a width that decodes as base64url too, which a member of bytes is read as.
+        "string" => json!(format!("walk-{seed:03}")),
         "integer" | "number" => json!(0),
         "boolean" => json!(false),
         "array" => {
@@ -3406,7 +3447,7 @@ enum Open {
 }
 
 /// The routes a caller reaches without a grant of its own, each with why. Everything else in
-/// `host.json` and `host.proto` is behind the Host's grants.
+/// [`DOCUMENTS`] and [`PROTOS`] is behind the Host's grants.
 const OPEN_ROUTES: &[(&str, Open, &str)] = &[
     (
         "POST /host/v1/sessions/hello",
@@ -3429,7 +3470,7 @@ const OPEN_ROUTES: &[(&str, Open, &str)] = &[
         "a task session runs inside a proven peer session (WP-4.3)",
     ),
     (
-        "permguard.host.v1.IdentityService/PeerChannel",
+        "permguard.membership.v1.PeerSessionService/PeerChannel",
         Open::RefusedToEveryone,
         "the peer channel proves the peer Host itself, on a listener that serves it (WP-2.3)",
     ),
@@ -3545,6 +3586,19 @@ const SHIPPING_IS_NO_OPERATORS: &str =
 const REGISTRATION_IS_NO_OPERATORS: &str =
     "Key registration is made with a token toward a Control Plane of the Host, never the Host's";
 
+/// The contracts of the Operations API's gRPC half, each with its package.
+const PROTOS: [(&str, &str); 3] = [
+    ("permguard.host.v1", "proto/permguard/host/v1/host.proto"),
+    (
+        "permguard.membership.v1",
+        "proto/permguard/membership/v1/membership.proto",
+    ),
+    (
+        "permguard.stream.v1",
+        "proto/permguard/stream/v1/stream.proto",
+    ),
+];
+
 /// The services `host.proto` states that the Peer API alone serves (`req1-iam-community.md`
 /// APIs): walked on its router, not the Operations API's.
 const PEER_API_SERVICES: [&str; 2] = ["RegistrationService", "SharedPlaneService"];
@@ -3574,8 +3628,8 @@ fn open_offence(
     (!fine).then(|| format!("{route} ({open:?}): answered {nobody:?}, {stranger:?}, {admin:?}"))
 }
 
-/// G5 (WP-8.1): every route of the Operations API, REST from `host.json` and gRPC from
-/// `host.proto`, served on one router behind the authentication boundary as the server serves it.
+/// G5 (WP-8.1): every route of the Operations API, REST from [`DOCUMENTS`] and gRPC from
+/// [`PROTOS`], served on one router behind the authentication boundary as the server serves it.
 /// Nobody is refused `401` (`UNAUTHENTICATED`), a principal without a grant `403`
 /// (`PERMISSION_DENIED`), and the administrator is never refused for who it is. A route added
 /// without authorizing fails here, unless `OPEN_ROUTES` says why it is open.
@@ -3597,10 +3651,12 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
     .into_router()
     .layer(ActorLayer::new(Arc::new(Bearers)));
     let root = permguard_conformance::contracts::root();
-    let document: Value = serde_json::from_slice(
-        &std::fs::read(root.join("openapi/host.json")).expect("host.json reads"),
-    )
-    .expect("host.json is JSON");
+    let documents = DOCUMENTS.map(|name| -> Value {
+        serde_json::from_slice(
+            &std::fs::read(root.join("openapi").join(name)).expect("the document reads"),
+        )
+        .expect("the document is JSON")
+    });
     let open = |route: &str| {
         OPEN_ROUTES
             .iter()
@@ -3611,7 +3667,7 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
     let mut offences = Vec::new();
     let mut walked = 0;
     let mut seed = 0;
-    for (path, operations) in document["paths"].as_object().expect("paths") {
+    for (document, path, operations) in operations_of(&documents) {
         for (method, operation) in operations.as_object().expect("operations") {
             if !["get", "post", "put", "patch", "delete"].contains(&method.as_str()) {
                 continue;
@@ -3665,7 +3721,7 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
             let schema = &operation["requestBody"]["content"]["application/json"]["schema"];
             let body = |seed: &mut usize| {
                 *seed += 1;
-                (!schema.is_null()).then(|| walk_body(&document, schema, *seed))
+                (!schema.is_null()).then(|| walk_body(document, schema, *seed))
             };
             walked += 1;
             let router = if operation["x-permguard-endpoint"]["category"] == "peer"
@@ -3722,13 +3778,19 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
     }
     assert!(walked >= 50, "{walked} REST routes walked");
 
-    let proto = std::fs::read_to_string(root.join("proto/permguard/host/v1/host.proto"))
-        .expect("host.proto reads");
+    let protos = PROTOS.map(|(package, path)| {
+        let proto = std::fs::read_to_string(root.join(path)).expect("the proto reads");
+        (package, proto)
+    });
     // The messages' scalar fields, `type name = number;`, by message.
     let mut messages: std::collections::HashMap<String, Vec<(String, String, u32)>> =
         std::collections::HashMap::new();
     let mut current = None;
-    for line in proto.lines().map(str::trim) {
+    for line in protos
+        .iter()
+        .flat_map(|(_, proto)| proto.lines())
+        .map(str::trim)
+    {
         if let Some(name) = line.strip_prefix("message ") {
             current = Some(name.trim_end_matches('{').trim().to_owned());
             continue;
@@ -3749,7 +3811,7 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
         }
     }
     let mut rpcs = 0;
-    for (package, proto) in [("permguard.host.v1", &proto)] {
+    for (package, proto) in &protos {
         let mut service = String::new();
         for line in proto.lines().map(str::trim) {
             if let Some(name) = line.strip_prefix("service ") {
@@ -3766,8 +3828,7 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
                 .and_then(|input| input.split(')').next())
                 .expect("an input")
                 .trim_start_matches("stream ")
-                .trim()
-                .trim_start_matches("permguard.host.v1.");
+                .trim();
             let message = walk_message(messages.get(input).map_or(&[][..], Vec::as_slice));
             let rpc = format!("{package}.{service}/{method}");
             rpcs += 1;
@@ -3926,14 +3987,14 @@ async fn a_call_a_token_allowed_names_its_jti_in_the_access_trail() {
 /// carries one.
 #[test]
 fn every_rest_mutation_takes_its_idempotency_key_as_a_header() {
-    let document: Value = serde_json::from_slice(
-        &std::fs::read(permguard_conformance::contracts::root().join("openapi/host.json"))
-            .expect("host.json reads"),
-    )
-    .expect("host.json is JSON");
+    let root = permguard_conformance::contracts::root().join("openapi");
+    let documents = DOCUMENTS.map(|name| -> Value {
+        serde_json::from_slice(&std::fs::read(root.join(name)).expect("the document reads"))
+            .expect("the document is JSON")
+    });
     let mut offences = Vec::new();
     let mut walked = 0;
-    for (path, operations) in document["paths"].as_object().expect("paths") {
+    for (_, path, operations) in operations_of(&documents) {
         for (method, operation) in operations.as_object().expect("operations") {
             let Some(rpc) = operation["x-grpc-rpc"].as_str() else {
                 continue;
@@ -3957,10 +4018,11 @@ fn every_rest_mutation_takes_its_idempotency_key_as_a_header() {
             }
         }
     }
-    for (name, schema) in document["components"]["schemas"]
-        .as_object()
-        .expect("schemas")
-    {
+    for (name, schema) in documents.iter().flat_map(|document| {
+        document["components"]["schemas"]
+            .as_object()
+            .expect("schemas")
+    }) {
         if schema["properties"]["request_id"].is_object()
             || schema["properties"]["idempotency_key"].is_object()
         {
@@ -4051,26 +4113,8 @@ async fn a_malformed_query_is_invalid_to_the_admitted_and_denied_to_everyone_els
 /// One gRPC call of `method` on the Host's identity service, through `router`, with an empty
 /// message: the `grpc-status` it answers.
 async fn grpc_status(router: axum::Router, method: &str) -> Option<String> {
-    let request = Request::builder()
-        .method("POST")
-        .uri(format!(
-            "/{}/{method}",
-            permguard_core::domains::grpc::HOST_IDENTITY_SERVICE
-        ))
-        .header("content-type", "application/grpc")
-        .header("te", "trailers")
-        .body(axum::body::Body::from(vec![0u8, 0, 0, 0, 0]))
-        .expect("a request");
-    let response = router.oneshot(request).await.expect("answered");
-    if let Some(status) = response.headers().get("grpc-status") {
-        return status.to_str().ok().map(str::to_owned);
-    }
-    let collected = response.into_body().collect().await.expect("the body");
-    collected
-        .trailers()
-        .and_then(|trailers| trailers.get("grpc-status"))
-        .and_then(|status| status.to_str().ok())
-        .map(str::to_owned)
+    let service = permguard_core::domains::grpc::HOST_IDENTITY_SERVICE;
+    grpc_status_at(router, &format!("/{service}/{method}")).await
 }
 
 /// The Host's two APIs (`req1-iam-community.md` APIs): the PeerChannel, on which membership
@@ -4098,10 +4142,8 @@ async fn the_peer_channel_is_the_peer_apis_and_the_operations_are_not() {
         .into_router()
         .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
     };
-    assert_eq!(
-        grpc_status(operations(), "PeerChannel").await,
-        unimplemented
-    );
+    let channel = &host_api::peer::channel_path();
+    assert_eq!(grpc_status_at(operations(), channel).await, unimplemented);
     for method in ["RotateIdentity", "ListRingBindings", "ListCredentials"] {
         assert_eq!(grpc_status(peer(), method).await, unimplemented, "{method}");
         assert_ne!(
@@ -4113,7 +4155,10 @@ async fn the_peer_channel_is_the_peer_apis_and_the_operations_are_not() {
     // The Host identity's document is read on both: a peer reads whom the channel proves.
     assert_ne!(grpc_status(peer(), "GetIdentity").await, unimplemented);
     // The PeerChannel answers on the Peer API: its handshake asks a peer session of it.
-    assert_ne!(grpc_status(peer(), "PeerChannel").await, unimplemented);
+    assert_ne!(grpc_status_at(peer(), channel).await, unimplemented);
+    // Where the service of the Host's identity had it, up to 0.4.4, there is none: a member of that
+    // release asks it there.
+    assert_eq!(grpc_status(peer(), "PeerChannel").await, unimplemented);
     let rest = peer()
         .oneshot(
             Request::builder()
@@ -4467,10 +4512,10 @@ async fn the_host_api_serves_what_the_parts_of_the_host_bring() {
         }
         // And over gRPC.
         for (method, expected) in [
-            ("OperationsService/GetStatus", Some("0")),
-            ("IdentityService/GetIdentity", Some("0")),
+            ("host.v1.OperationsService/GetStatus", Some("0")),
+            ("host.v1.IdentityService/GetIdentity", Some("0")),
             (
-                "MembershipService/ListMembers",
+                "membership.v1.MembershipService/ListMembers",
                 if memberships {
                     Some("0")
                 } else {
@@ -4478,19 +4523,22 @@ async fn the_host_api_serves_what_the_parts_of_the_host_bring() {
                 },
             ),
             (
-                "EvidenceService/ListStreams",
+                "stream.v1.StreamService/ListStreams",
                 if streams { Some("0") } else { Some("14") },
             ),
             // The Peer API's, whatever the Host has.
-            ("IdentityService/PeerChannel", unimplemented),
+            (
+                "membership.v1.PeerSessionService/PeerChannel",
+                unimplemented,
+            ),
         ] {
-            let path = format!("/permguard.host.v1.{method}");
+            let path = format!("/permguard.{method}");
             let answered = grpc_status_as(operations.clone(), &path, Some(ADMIN)).await;
             assert_eq!(answered.as_deref(), expected, "{method}, {parts:?}");
         }
         let grants = grpc_status_as(
             operations.clone(),
-            "/permguard.host.v1.GrantService/ListGrants",
+            "/permguard.membership.v1.GrantService/ListGrants",
             Some(ADMIN),
         )
         .await;
@@ -4519,7 +4567,7 @@ async fn the_host_api_serves_what_the_parts_of_the_host_bring() {
         );
         let channel = grpc_status_as(
             peer.clone(),
-            "/permguard.host.v1.IdentityService/PeerChannel",
+            "/permguard.membership.v1.PeerSessionService/PeerChannel",
             None,
         )
         .await;
@@ -4532,7 +4580,7 @@ async fn the_host_api_serves_what_the_parts_of_the_host_bring() {
 }
 
 /// D-040: without the memberships no operation of theirs is there, whichever it is: what the Host's
-/// API serves only with them is every route below their resources and their two gRPC services, and
+/// API serves only with them is every route below their resources and the services of their gRPC package, and
 /// each of those is answered as one that does not exist, to the administrator.
 #[tokio::test]
 async fn a_host_without_the_memberships_serves_no_operation_of_theirs() {
@@ -4558,9 +4606,7 @@ async fn a_host_without_the_memberships_serves_no_operation_of_theirs() {
             .is_some_and(|resource| {
                 ["members", "memberships", "imports", "tasks", "sessions"].contains(&resource)
             }),
-        Served::Service(name) => {
-            name.ends_with(".MembershipService") || name.ends_with(".GrantService")
-        }
+        Served::Service(name) => name.starts_with("permguard.membership.v1."),
     };
     let (with, without) = (served_with(true), served_with(false));
     let left: Vec<&Served> = without
@@ -4616,11 +4662,13 @@ async fn a_host_without_the_memberships_serves_no_operation_of_theirs() {
     assert_eq!(
         services,
         [
-            "permguard.host.v1.GrantService",
-            "permguard.host.v1.MembershipService"
+            "permguard.membership.v1.GrantService",
+            "permguard.membership.v1.MembershipService",
+            "permguard.membership.v1.PeerSessionService"
         ]
     );
-    let contract = include_str!("../../../contracts/proto/permguard/host/v1/host.proto");
+    let contract =
+        include_str!("../../../contracts/proto/permguard/membership/v1/membership.proto");
     for service in services {
         let name = service.rsplit('.').next().expect("its name");
         let (_, stated) = contract

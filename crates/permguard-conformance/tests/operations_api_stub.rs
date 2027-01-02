@@ -7,7 +7,9 @@
 
 use std::collections::BTreeSet;
 
-use permguard_conformance::contracts::{authority_v1, host_v1};
+use permguard_conformance::contracts::{
+    authority_v1, descriptors, host_v1, membership_v1, stream_v1,
+};
 
 /// Naming a generated server proves the service exists; a missing or renamed one fails to compile.
 fn served<T>() -> &'static str {
@@ -15,15 +17,63 @@ fn served<T>() -> &'static str {
 }
 
 #[test]
-fn test_the_operations_api_declares_the_five_services_of_every_host() {
+fn test_the_operations_api_declares_the_four_services_of_every_host() {
     let services = [
         served::<host_v1::identity_service_server::IdentityServiceServer<()>>(),
-        served::<host_v1::membership_service_server::MembershipServiceServer<()>>(),
         served::<host_v1::key_service_server::KeyServiceServer<()>>(),
         served::<host_v1::evidence_service_server::EvidenceServiceServer<()>>(),
         served::<host_v1::operations_service_server::OperationsServiceServer<()>>(),
     ];
-    assert_eq!(services.len(), 5);
+    assert_eq!(services.len(), 4);
+}
+
+/// The services a Host has with its memberships and with its streams, each in the package of its
+/// own.
+#[test]
+fn test_the_memberships_and_the_streams_declare_theirs() {
+    let services = [
+        served::<membership_v1::membership_service_server::MembershipServiceServer<()>>(),
+        served::<membership_v1::grant_service_server::GrantServiceServer<()>>(),
+        served::<membership_v1::peer_session_service_server::PeerSessionServiceServer<()>>(),
+        served::<stream_v1::stream_service_server::StreamServiceServer<()>>(),
+    ];
+    assert_eq!(services.len(), 4);
+}
+
+/// D-044: what only a Host with memberships or with streams answers is in no contract every Host
+/// serves: `permguard.host.v1` states neither, and no message that is theirs alone.
+#[test]
+fn the_hosts_contract_states_nothing_of_the_memberships_or_the_streams() {
+    let methods: BTreeSet<String> = descriptors()
+        .file
+        .iter()
+        .flat_map(|file| {
+            file.service.iter().flat_map(move |service| {
+                service.method.iter().map(move |method| {
+                    format!("{}.{}/{}", file.package(), service.name(), method.name())
+                })
+            })
+        })
+        .collect();
+    for theirs in [
+        "permguard.membership.v1.PeerSessionService/PeerChannel",
+        "permguard.membership.v1.MembershipService/ListMembers",
+        "permguard.membership.v1.MembershipService/VerifyIdentity",
+        "permguard.membership.v1.GrantService/ListGrants",
+        "permguard.stream.v1.StreamService/ListStreams",
+    ] {
+        assert!(methods.contains(theirs), "{theirs}");
+    }
+    let left: Vec<&String> = methods
+        .iter()
+        .filter(|method| method.starts_with("permguard.host.v1."))
+        .filter(|method| {
+            ["PeerChannel", "Member", "Grant", "Stream", "VerifyIdentity"]
+                .iter()
+                .any(|word| method.contains(word))
+        })
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// The Authority Plane's services in `permguard.authority.v1`: its clients, which a caller drives.
@@ -240,7 +290,7 @@ const SHAPED: &[&str] = &[
     // Where a member's task stands by its lease and offline grace (BUG-0437).
     "TaskLease",
     // The grants (`req1-iam-community.md`, Grants and delegation): shaped from the specification
-    // ahead of their handlers, listed unmapped in `host.json` until WP-24 serves them.
+    // ahead of their handlers, listed unmapped in `membership.json` until WP-24 serves them.
     "Grant",
     "CreateGrantRequest",
     "ListGrantsRequest",
@@ -268,10 +318,17 @@ const SHAPED: &[&str] = &[
 /// Every message outside [`SHAPED`] is empty: no field number is assigned ahead of the contract.
 #[test]
 fn test_no_unserved_operations_api_message_assigns_a_field_number_yet() {
-    let source = std::fs::read_to_string(
-        permguard_conformance::contracts::root().join("proto/permguard/host/v1/host.proto"),
-    )
-    .expect("the proto is checked in");
+    let source: String = [
+        "host/v1/common.proto",
+        "host/v1/host.proto",
+        "membership/v1/membership.proto",
+        "stream/v1/stream.proto",
+    ]
+    .map(|file| {
+        let root = permguard_conformance::contracts::root().join("proto/permguard");
+        std::fs::read_to_string(root.join(file)).expect("the proto is checked in")
+    })
+    .concat();
     let shaped: BTreeSet<&str> = SHAPED.iter().copied().collect();
     let mut current: Option<String> = None;
     let mut offences = Vec::new();

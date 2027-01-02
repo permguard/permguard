@@ -4836,6 +4836,7 @@ sections:
       - crates/permguard-host/src/session/mod.rs
       - crates/permguard-host/src/membership/appraisal.rs
       - contracts/proto/permguard/host/v1/host.proto
+      - contracts/proto/permguard/membership/v1/membership.proto
     tests:
       - crates/permguard-server/tests/peer_session.rs::a_proof_answers_only_the_challenge_of_the_session_it_was_given_on
       - crates/permguard-server/tests/peer_session.rs::sec_047_a_member_refuses_a_coordinator_whose_credential_or_proof_names_another_identifier
@@ -4905,7 +4906,7 @@ sections:
       - crates/permguard-server/tests/operations_api.rs::the_listener_binds_admin_addr_over_tls_and_serves_the_public_ring
       - crates/permguard-server/tests/operations_api.rs::the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without_tls_or_facade
       - crates/permguard-telemetry/tests/probes.rs::test_the_keys_route_redirects_to_the_host_listener_once_one_is_named
-      - crates/permguard-conformance/tests/operations_api_stub.rs::test_the_operations_api_declares_the_five_services_of_every_host
+      - crates/permguard-conformance/tests/operations_api_stub.rs::test_the_operations_api_declares_the_four_services_of_every_host
       - crates/permguard-host/src/api/keys/tests.rs::the_ring_is_public_with_its_epoch_digest_and_binding_and_the_list_is_gated
   "7-contracts/8-contract-operations-peer-apis.md#identities-and-tokens":
     informative: "a pointer to 2-security/5, stating no rule of its own"

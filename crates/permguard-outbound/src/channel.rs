@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The PeerChannel between two Hosts, `permguard.host.v1.IdentityService/PeerChannel`, as both of
+//! The PeerChannel between two Hosts, `permguard.membership.v1.PeerSessionService/PeerChannel`, as both of
 //! its halves speak it: its path, its limits, and its frames between the session and the wire. Who
 //! dials is `permguard_membership::dial`; who answers is the server.
 
@@ -11,8 +11,8 @@ use permguard_host::refusal::Refusal;
 use permguard_host::session::Frame;
 use tokio::sync::mpsc;
 
-use permguard_contracts::host::v1;
-use permguard_contracts::host::v1::peer_frame::Frame as Wire;
+use permguard_contracts::membership::v1;
+use permguard_contracts::membership::v1::peer_frame::Frame as Wire;
 
 /// How long the opening may take: the connection, the `open` and the `proved` that answers it.
 pub const HANDSHAKE: Duration = Duration::from_secs(60);
@@ -27,7 +27,7 @@ pub const MAX_MESSAGE_BYTES: usize = permguard_host::session::record::MAX_FRAME_
 pub fn channel_path() -> String {
     format!(
         "/{}/PeerChannel",
-        permguard_core::domains::grpc::HOST_IDENTITY_SERVICE
+        permguard_core::domains::grpc::PEER_SESSION_SERVICE
     )
 }
 /// How many frames wait to be sent on one channel.
@@ -82,12 +82,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_channel_path_names_the_identity_service_method() {
+    fn the_channel_path_names_the_peer_session_service_method() {
         assert_eq!(
             channel_path(),
             format!(
                 "/{}/PeerChannel",
-                permguard_core::domains::grpc::HOST_IDENTITY_SERVICE
+                permguard_core::domains::grpc::PEER_SESSION_SERVICE
             )
         );
         const { assert!(MAX_MESSAGE_BYTES > permguard_host::session::record::MAX_FRAME_BYTES) };

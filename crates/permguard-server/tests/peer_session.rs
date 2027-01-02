@@ -593,6 +593,68 @@ async fn a_listener_that_serves_no_peer_sessions_refuses_the_channel() {
     listener.stop(Duration::from_secs(5)).await.expect("stops");
 }
 
+/// A Peer API that does not hold the service of the sessions, a Host without the memberships or
+/// of another version, whose contract names it otherwise, answers a member `UNIMPLEMENTED` and
+/// not a word more: the member says what is missing and what an operator does about it.
+#[tokio::test]
+async fn a_server_without_the_service_of_the_sessions_is_named_for_what_it_lacks() {
+    let root = scratch("another-version");
+    let trusted = Trusted::new();
+    let coordinator = side(
+        &root.join("coordinator"),
+        &trusted,
+        "coordinator",
+        "host.operations",
+        contracts(),
+        None,
+    )
+    .await;
+    let listener = members::peer_listener(
+        permguard_server::host_api::peer_routes(
+            Arc::clone(coordinator.api.host()),
+            None,
+            permguard_core::Disclosure::Full,
+            permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi),
+        ),
+        &trusted,
+        &coordinator.control_credential,
+        "127.0.0.1:0",
+    )
+    .await;
+    let member = side(
+        &root.join("member"),
+        &trusted,
+        "member",
+        permguard_host::keys::ring::testing::DATA_ATTEST,
+        contracts(),
+        Some(&coordinator),
+    )
+    .await;
+    let refused = member
+        .peer_connector()
+        .prove(Target {
+            address: format!("https://localhost:{}", listener.address().port()),
+            ..coordinator.target(None)
+        })
+        .await
+        .expect_err("no service of the sessions");
+    assert_eq!(
+        refused.code,
+        codes::host::PEER_SESSIONS_UNSERVEABLE,
+        "{}",
+        refused.reason
+    );
+    for said in [
+        "did not prove the coordinator",
+        "`permguard.membership.v1.PeerSessionService`",
+        "another version of Permguard",
+        "a member and its coordinator are updated together",
+    ] {
+        assert!(refused.reason.contains(said), "{said}: {}", refused.reason);
+    }
+    listener.stop(Duration::from_secs(5)).await.expect("stops");
+}
+
 /// The channel is long-lived: the listener's cumulative body limit (1 MiB by default) does not
 /// end it, each frame being bounded on its own: a frame past the body limit reaches the
 /// established session, which answers it.

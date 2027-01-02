@@ -190,8 +190,8 @@ working_dir: /var/lib/permguard/control-plane
 # time:
 #   max_clock_skew: "30s"              # the default
 
-# The Host's Operations API: `/host/v1` and `permguard.host.v1`, for operators on a private
-# network only, every route deciding by the caller's token for the space or for `…/host/<host_id>`;
+# The Host's Operations API: `/host/v1`, and `permguard.host.v1`, `permguard.membership.v1` and
+# `permguard.stream.v1` over gRPC, for operators on a private network only, every route deciding by the caller's token for the space or for `…/host/<host_id>`;
 # `5444` by convention, never reached by other Hosts, which use the Peer API. None unless stated.
 # admin:
 #   addr: 0.0.0.0:5444

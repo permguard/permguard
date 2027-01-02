@@ -46,6 +46,10 @@ use crate::grpc::{GrpcChannel, id_of};
 use crate::host_proto as map;
 #[cfg(feature = "grpc")]
 use crate::host_v1 as proto;
+#[cfg(feature = "grpc")]
+use crate::membership_v1 as membership_proto;
+#[cfg(feature = "grpc")]
+use crate::stream_v1 as stream_proto;
 pub use ops::Operations;
 use permguard_peer_client::endpoint::Endpoint;
 #[cfg(feature = "http")]
@@ -86,23 +90,23 @@ pub trait Host: Operations {
     /// `GET /host/v1/status`, `OperationsService.GetStatus`.
     fn status(&self) -> Result<StatusView, Failure>;
 
-    /// `GET /host/v1/streams`, `EvidenceService.ListStreams` (WP-5.7b).
+    /// `GET /host/v1/streams`, `StreamService.ListStreams` (WP-5.7b).
     fn streams(&self) -> Result<StreamList, Failure>;
-    /// `GET /host/v1/streams/{plane}/{type}/frontier`, `EvidenceService.GetStreamFrontier`.
+    /// `GET /host/v1/streams/{plane}/{type}/frontier`, `StreamService.GetStreamFrontier`.
     fn stream_frontier(&self, stream: &StreamName<'_>) -> Result<Frontier, Failure>;
-    /// `GET …/signers`, `EvidenceService.ListStreamSigners`.
+    /// `GET …/signers`, `StreamService.ListStreamSigners`.
     fn stream_signers(&self, stream: &StreamName<'_>) -> Result<SignerList, Failure>;
-    /// `GET …/subscriptions`, `EvidenceService.ListStreamSubscriptions`.
+    /// `GET …/subscriptions`, `StreamService.ListStreamSubscriptions`.
     fn stream_subscriptions(&self, stream: &StreamName<'_>) -> Result<SubscriptionList, Failure>;
-    /// `GET …/gaps`, `EvidenceService.ListStreamGaps`.
+    /// `GET …/gaps`, `StreamService.ListStreamGaps`.
     fn stream_gaps(&self, stream: &StreamName<'_>) -> Result<GapList, Failure>;
-    /// `GET …/anchors`, `EvidenceService.ListStreamAnchors`.
+    /// `GET …/anchors`, `StreamService.ListStreamAnchors`.
     fn stream_anchors(&self, stream: &StreamName<'_>) -> Result<AnchorList, Failure>;
     /// `GET /host/v1/identity`, `IdentityService.GetIdentity`.
     fn identity(&self) -> Result<IdentityView, Failure>;
     /// `GET /host/v1/credentials`, `IdentityService.ListCredentials`.
     fn credentials(&self) -> Result<CredentialsView, Failure>;
-    /// `POST /host/v1/identity/verify`, `IdentityService.VerifyIdentity`.
+    /// `POST /host/v1/identity/verify`, `MembershipService.VerifyIdentity`.
     fn verify_identity(&self, request: &VerifyIdentity) -> Result<IdentityVerified, Failure>;
     /// `POST /host/v1/identity/rotate`, `IdentityService.RotateIdentity`.
     fn rotate_identity(&self, request: &RotateIdentity) -> Result<IdentityRotated, Failure>;
@@ -614,8 +618,8 @@ impl Host for GrpcHost {
             .0
             .run(
                 "ListStreams",
-                self.evidence_client()
-                    .list_streams(proto::ListStreamsRequest {}),
+                self.streams_client()
+                    .list_streams(stream_proto::ListStreamsRequest {}),
             )
             .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(StreamList {
@@ -650,8 +654,8 @@ impl Host for GrpcHost {
             .0
             .run(
                 "GetStreamFrontier",
-                self.evidence_client()
-                    .get_stream_frontier(proto::GetStreamFrontierRequest {
+                self.streams_client()
+                    .get_stream_frontier(stream_proto::GetStreamFrontierRequest {
                         plane: stream.plane.to_owned(),
                         stream_type: stream.stream_type.to_owned(),
                         resource: stream.resource.to_owned(),
@@ -693,8 +697,8 @@ impl Host for GrpcHost {
             .0
             .run(
                 "ListStreamSigners",
-                self.evidence_client()
-                    .list_stream_signers(proto::ListStreamSignersRequest {
+                self.streams_client()
+                    .list_stream_signers(stream_proto::ListStreamSignersRequest {
                         plane: stream.plane.to_owned(),
                         stream_type: stream.stream_type.to_owned(),
                         resource: stream.resource.to_owned(),
@@ -731,8 +735,8 @@ impl Host for GrpcHost {
             .0
             .run(
                 "ListStreamSubscriptions",
-                self.evidence_client().list_stream_subscriptions(
-                    proto::ListStreamSubscriptionsRequest {
+                self.streams_client().list_stream_subscriptions(
+                    stream_proto::ListStreamSubscriptionsRequest {
                         plane: stream.plane.to_owned(),
                         stream_type: stream.stream_type.to_owned(),
                         resource: stream.resource.to_owned(),
@@ -769,8 +773,8 @@ impl Host for GrpcHost {
             .0
             .run(
                 "ListStreamGaps",
-                self.evidence_client()
-                    .list_stream_gaps(proto::ListStreamGapsRequest {
+                self.streams_client()
+                    .list_stream_gaps(stream_proto::ListStreamGapsRequest {
                         plane: stream.plane.to_owned(),
                         stream_type: stream.stream_type.to_owned(),
                         resource: stream.resource.to_owned(),
@@ -799,8 +803,8 @@ impl Host for GrpcHost {
             .0
             .run(
                 "ListStreamAnchors",
-                self.evidence_client()
-                    .list_stream_anchors(proto::ListStreamAnchorsRequest {
+                self.streams_client()
+                    .list_stream_anchors(stream_proto::ListStreamAnchorsRequest {
                         plane: stream.plane.to_owned(),
                         stream_type: stream.stream_type.to_owned(),
                         resource: stream.resource.to_owned(),
@@ -893,16 +897,15 @@ impl Host for GrpcHost {
     }
 
     fn verify_identity(&self, request: &VerifyIdentity) -> Result<IdentityVerified, Failure> {
-        let mut client =
-            proto::identity_service_client::IdentityServiceClient::new(self.0.channel());
         let answer = self
             .0
             .run(
                 "VerifyIdentity",
-                client.verify_identity(proto::VerifyIdentityRequest {
-                    address: request.address.clone(),
-                    identifier: request.identifier.clone(),
-                }),
+                self.members_client()
+                    .verify_identity(membership_proto::VerifyIdentityRequest {
+                        address: request.address.clone(),
+                        identifier: request.identifier.clone(),
+                    }),
             )
             .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(IdentityVerified {
@@ -988,7 +991,7 @@ impl Host for GrpcHost {
             .run(
                 "CreateGrant",
                 self.grants_client()
-                    .create_grant(proto::CreateGrantRequest {
+                    .create_grant(membership_proto::CreateGrantRequest {
                         parent: request.parent.clone(),
                         prefix: request.prefix.clone(),
                         selector: request.selector.clone(),
@@ -1016,11 +1019,12 @@ impl Host for GrpcHost {
             .0
             .run(
                 "ListGrants",
-                self.grants_client().list_grants(proto::ListGrantsRequest {
-                    status: status.unwrap_or_default().to_owned(),
-                    page_size: page_size.unwrap_or_default(),
-                    page_token: page_token.unwrap_or_default().to_owned(),
-                }),
+                self.grants_client()
+                    .list_grants(membership_proto::ListGrantsRequest {
+                        status: status.unwrap_or_default().to_owned(),
+                        page_size: page_size.unwrap_or_default(),
+                        page_token: page_token.unwrap_or_default().to_owned(),
+                    }),
             )
             .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(Grants {
@@ -1034,9 +1038,10 @@ impl Host for GrpcHost {
             .0
             .run(
                 "GetGrant",
-                self.grants_client().get_grant(proto::GetGrantRequest {
-                    grant_id: grant_id.to_owned(),
-                }),
+                self.grants_client()
+                    .get_grant(membership_proto::GetGrantRequest {
+                        grant_id: grant_id.to_owned(),
+                    }),
             )
             .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(grant_in(answer.grant.unwrap_or_default()))
@@ -1048,7 +1053,7 @@ impl Host for GrpcHost {
         change: GrantChangeKind,
         request: &ChangeGrant,
     ) -> Result<GrantChanged, Failure> {
-        let asked = proto::GrantChangeRequest {
+        let asked = membership_proto::GrantChangeRequest {
             grant_id: grant_id.to_owned(),
             expected_revision: request.expected_revision,
             idempotency_key: request.idempotency.given().to_owned(),
@@ -1074,7 +1079,7 @@ impl Host for GrpcHost {
             .run(
                 "ListMembers",
                 self.members_client()
-                    .list_members(proto::ListMembersRequest {
+                    .list_members(membership_proto::ListMembersRequest {
                         status: status.unwrap_or_default().to_owned(),
                         page_size: page_size.unwrap_or_default(),
                         page_token: page_token.unwrap_or_default().to_owned(),
@@ -1096,9 +1101,10 @@ impl Host for GrpcHost {
             .0
             .run(
                 "GetMember",
-                self.members_client().get_member(proto::GetMemberRequest {
-                    membership_id: membership_id.to_owned(),
-                }),
+                self.members_client()
+                    .get_member(membership_proto::GetMemberRequest {
+                        membership_id: membership_id.to_owned(),
+                    }),
             )
             .map_err(permguard_peer_client::grpc::failure_of)?;
         map::member_in(answer.member.unwrap_or_default())
@@ -1113,11 +1119,11 @@ impl Host for GrpcHost {
             .assurance
             .as_ref()
             .map(|offer| {
-                Ok::<_, Failure>(proto::AssuranceOffer {
+                Ok::<_, Failure>(membership_proto::AssuranceOffer {
                     approvals: offer
                         .approvals
                         .iter()
-                        .map(|approval| proto::OperatorApproval {
+                        .map(|approval| membership_proto::OperatorApproval {
                             control: approval.control.clone(),
                             reason: approval.reason.clone(),
                             expires_at: approval.expires_at.clone(),
@@ -1127,7 +1133,7 @@ impl Host for GrpcHost {
                         .evidence
                         .iter()
                         .map(|item| {
-                            Ok(proto::AttestationEvidence {
+                            Ok(membership_proto::AttestationEvidence {
                                 verifier: item.verifier.clone(),
                                 evidence: map::raw(&item.evidence).map_err(Failure::usage)?,
                             })
@@ -1141,7 +1147,7 @@ impl Host for GrpcHost {
             .run(
                 "ApproveMember",
                 self.members_client()
-                    .approve_member(proto::ApproveMemberRequest {
+                    .approve_member(membership_proto::ApproveMemberRequest {
                         membership_id: membership_id.to_owned(),
                         idempotency_key: request.idempotency.given().to_owned(),
                         expected_revision: request.expected_revision,
@@ -1152,7 +1158,7 @@ impl Host for GrpcHost {
                         groups: request
                             .groups
                             .clone()
-                            .map(|names| proto::MemberGroups { names }),
+                            .map(|names| membership_proto::MemberGroups { names }),
                     }),
             )
             .map_err(permguard_peer_client::grpc::failure_of)?;
@@ -1182,7 +1188,7 @@ impl Host for GrpcHost {
                 .0
                 .run(
                     "RejectMember",
-                    client.reject_member(proto::RejectMemberRequest {
+                    client.reject_member(membership_proto::RejectMemberRequest {
                         membership_id: id,
                         idempotency_key,
                         expected_revision: revision,
@@ -1194,7 +1200,7 @@ impl Host for GrpcHost {
                 .0
                 .run(
                     "SuspendMember",
-                    client.suspend_member(proto::SuspendMemberRequest {
+                    client.suspend_member(membership_proto::SuspendMemberRequest {
                         membership_id: id,
                         idempotency_key,
                         expected_revision: revision,
@@ -1206,7 +1212,7 @@ impl Host for GrpcHost {
                 .0
                 .run(
                     "ResumeMember",
-                    client.resume_member(proto::ResumeMemberRequest {
+                    client.resume_member(membership_proto::ResumeMemberRequest {
                         membership_id: id,
                         idempotency_key,
                         expected_revision: revision,
@@ -1218,7 +1224,7 @@ impl Host for GrpcHost {
                 .0
                 .run(
                     "FenceMember",
-                    client.fence_member(proto::FenceMemberRequest {
+                    client.fence_member(membership_proto::FenceMemberRequest {
                         membership_id: id,
                         idempotency_key,
                         expected_revision: revision,
@@ -1240,8 +1246,8 @@ impl Host for GrpcHost {
             .0
             .run(
                 "ChangeMemberRecord",
-                self.members_client()
-                    .change_member_record(proto::ChangeMemberRecordRequest {
+                self.members_client().change_member_record(
+                    membership_proto::ChangeMemberRecordRequest {
                         membership_id: membership_id.to_owned(),
                         idempotency_key: request.idempotency.given().to_owned(),
                         expected_revision: request.expected_revision,
@@ -1249,8 +1255,9 @@ impl Host for GrpcHost {
                         groups: request
                             .groups
                             .clone()
-                            .map(|names| proto::MemberGroups { names }),
-                    }),
+                            .map(|names| membership_proto::MemberGroups { names }),
+                    },
+                ),
             )
             .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(map::changed(
@@ -1269,14 +1276,15 @@ impl Host for GrpcHost {
             .0
             .run(
                 "AcceptImportGaps",
-                self.members_client()
-                    .accept_import_gaps(proto::AcceptImportGapsRequest {
+                self.members_client().accept_import_gaps(
+                    membership_proto::AcceptImportGapsRequest {
                         idempotency_key: request.idempotency.given().to_owned(),
                         resource: request.resource.clone(),
                         origin: request.origin.clone(),
                         run: request.run.clone(),
                         reason: request.reason.clone(),
-                    }),
+                    },
+                ),
             )
             .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(
@@ -1296,13 +1304,14 @@ impl Host for GrpcHost {
             .0
             .run(
                 "PlanMemberRevoke",
-                self.members_client()
-                    .plan_member_revoke(proto::PlanMemberRevokeRequest {
+                self.members_client().plan_member_revoke(
+                    membership_proto::PlanMemberRevokeRequest {
                         membership_id: membership_id.to_owned(),
                         idempotency_key: request.idempotency.given().to_owned(),
                         reason: request.reason.clone(),
                         expected_revision: request.expected_revision,
-                    }),
+                    },
+                ),
             )
             .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(map::planned(
@@ -1326,7 +1335,7 @@ impl Host for GrpcHost {
             .run(
                 "RunMemberRevoke",
                 self.members_client()
-                    .run_member_revoke(proto::RunMemberRevokeRequest {
+                    .run_member_revoke(membership_proto::RunMemberRevokeRequest {
                         membership_id: membership_id.to_owned(),
                         idempotency_key: request.idempotency.given().to_owned(),
                         receipt,
@@ -1346,10 +1355,11 @@ impl Host for GrpcHost {
             .0
             .run(
                 "ListMemberSessions",
-                self.members_client()
-                    .list_member_sessions(proto::ListMemberSessionsRequest {
+                self.members_client().list_member_sessions(
+                    membership_proto::ListMemberSessionsRequest {
                         membership_id: membership_id.to_owned(),
-                    }),
+                    },
+                ),
             )
             .map_err(permguard_peer_client::grpc::failure_of)?;
         Ok(MemberSessions {
@@ -1363,7 +1373,7 @@ impl Host for GrpcHost {
             .run(
                 "ReplaceControl",
                 self.members_client()
-                    .replace_control(proto::ReplaceControlRequest {
+                    .replace_control(membership_proto::ReplaceControlRequest {
                         idempotency_key: request.idempotency.given().to_owned(),
                         reason: request.reason.clone(),
                         drain_timeout_seconds: request.drain_timeout_seconds,
@@ -1402,7 +1412,7 @@ impl Host for GrpcHost {
             .run(
                 "ReleaseControl",
                 self.members_client()
-                    .release_control(proto::ReleaseControlRequest {
+                    .release_control(membership_proto::ReleaseControlRequest {
                         idempotency_key: request.idempotency.given().to_owned(),
                         reason: request.reason.clone(),
                     }),
@@ -1427,7 +1437,7 @@ impl Host for GrpcHost {
             .run(
                 "SyncMembership",
                 self.members_client()
-                    .sync_membership(proto::SyncMembershipRequest {
+                    .sync_membership(membership_proto::SyncMembershipRequest {
                         membership_id: membership_id.to_owned(),
                         idempotency_key: request.idempotency.given().to_owned(),
                     }),
@@ -1446,7 +1456,7 @@ impl Host for GrpcHost {
             .run(
                 "VerifyMember",
                 self.members_client()
-                    .verify_member(proto::VerifyMemberRequest {
+                    .verify_member(membership_proto::VerifyMemberRequest {
                         membership_id: membership_id.to_owned(),
                         idempotency_key: request.idempotency.given().to_owned(),
                     }),
@@ -1466,17 +1476,26 @@ impl Host for GrpcHost {
 impl GrpcHost {
     fn members_client(
         &self,
-    ) -> proto::membership_service_client::MembershipServiceClient<
+    ) -> membership_proto::membership_service_client::MembershipServiceClient<
         permguard_peer_client::grpc::AuthChannel,
     > {
-        proto::membership_service_client::MembershipServiceClient::new(self.0.channel())
+        membership_proto::membership_service_client::MembershipServiceClient::new(self.0.channel())
     }
 
     fn grants_client(
         &self,
-    ) -> proto::grant_service_client::GrantServiceClient<permguard_peer_client::grpc::AuthChannel>
-    {
-        proto::grant_service_client::GrantServiceClient::new(self.0.channel())
+    ) -> membership_proto::grant_service_client::GrantServiceClient<
+        permguard_peer_client::grpc::AuthChannel,
+    > {
+        membership_proto::grant_service_client::GrantServiceClient::new(self.0.channel())
+    }
+
+    fn streams_client(
+        &self,
+    ) -> stream_proto::stream_service_client::StreamServiceClient<
+        permguard_peer_client::grpc::AuthChannel,
+    > {
+        stream_proto::stream_service_client::StreamServiceClient::new(self.0.channel())
     }
 
     fn evidence_client(
@@ -1575,7 +1594,7 @@ impl GrantChangeKind {
 }
 
 #[cfg(feature = "grpc")]
-fn grant_in(grant: proto::Grant) -> GrantView {
+fn grant_in(grant: membership_proto::Grant) -> GrantView {
     GrantView {
         grant_id: grant.grant_id,
         parent: grant.parent,
@@ -1618,7 +1637,7 @@ pub fn every_member(host: &dyn Host, status: Option<&str>) -> Result<Members, Fa
 }
 
 #[cfg(feature = "grpc")]
-fn grant_changed_in(answer: proto::GrantResponse) -> GrantChanged {
+fn grant_changed_in(answer: membership_proto::GrantResponse) -> GrantChanged {
     GrantChanged {
         answer: map::answer_in(answer.answer),
         grant: grant_in(answer.grant.unwrap_or_default()),

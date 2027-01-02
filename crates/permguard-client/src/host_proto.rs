@@ -1,7 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Operations API's views from and to `permguard.host.v1`, field for field (WP-4.8): what the
+//! The Operations API's views from and to `permguard.host.v1` and
+//! `permguard.membership.v1`, field for field (WP-4.8): what the
 //! server's gRPC binding maps one way, mapped back, so a command reads the same view over gRPC as
 //! over REST. Bytes the views spell base64url travel raw on gRPC; an empty string is an absent
 //! member, as everywhere on gRPC.
@@ -19,6 +20,7 @@ use permguard_host_core::operations::membership::{
 
 use crate::grpc::id_of;
 use crate::host_v1 as proto;
+use crate::membership_v1 as membership_proto;
 use permguard_peer_client::failure::Failure;
 
 /// Bytes as the views spell them.
@@ -52,8 +54,8 @@ pub(crate) fn receipt(receipt: Option<proto::Receipt>) -> Receipt {
     }
 }
 
-pub(crate) fn task_out(task: &TaskView) -> proto::MembershipTask {
-    proto::MembershipTask {
+pub(crate) fn task_out(task: &TaskView) -> membership_proto::MembershipTask {
+    membership_proto::MembershipTask {
         task_id: task.task_id.clone(),
         r#type: task.task_type.clone(),
         provider_role: task.provider_role.clone().unwrap_or_default(),
@@ -61,7 +63,7 @@ pub(crate) fn task_out(task: &TaskView) -> proto::MembershipTask {
         selector: task.selector.clone(),
         resource_types: task.resource_types.clone(),
         required: task.required,
-        limits: Some(proto::TaskLimits {
+        limits: Some(membership_proto::TaskLimits {
             max_body_bytes: task.limits.max_body_bytes,
             max_concurrency: task.limits.max_concurrency,
             max_rate_per_minute: task.limits.max_rate_per_minute,
@@ -73,7 +75,7 @@ pub(crate) fn task_out(task: &TaskView) -> proto::MembershipTask {
     }
 }
 
-pub(crate) fn task_in(task: proto::MembershipTask) -> TaskView {
+pub(crate) fn task_in(task: membership_proto::MembershipTask) -> TaskView {
     let limits = task.limits.unwrap_or_default();
     TaskView {
         task_id: task.task_id,
@@ -95,8 +97,8 @@ pub(crate) fn task_in(task: proto::MembershipTask) -> TaskView {
     }
 }
 
-pub(crate) fn scope_out(scope: &NarrowView) -> proto::MembershipScope {
-    proto::MembershipScope {
+pub(crate) fn scope_out(scope: &NarrowView) -> membership_proto::MembershipScope {
+    membership_proto::MembershipScope {
         selector: scope.selector.clone(),
         tasks: scope.tasks.iter().map(task_out).collect(),
     }
@@ -113,8 +115,8 @@ fn space_in(space: Option<proto::MembershipSpace>) -> Result<SpaceView, Failure>
     })
 }
 
-pub(crate) fn lease_out(policy: &LeasePolicyView) -> proto::LeasePolicy {
-    proto::LeasePolicy {
+pub(crate) fn lease_out(policy: &LeasePolicyView) -> membership_proto::LeasePolicy {
+    membership_proto::LeasePolicy {
         max_session_seconds: policy.max_session_seconds,
         offline_grace_seconds: policy.offline_grace_seconds,
         clock_skew_seconds: policy.clock_skew_seconds,
@@ -123,7 +125,7 @@ pub(crate) fn lease_out(policy: &LeasePolicyView) -> proto::LeasePolicy {
     }
 }
 
-fn lease_in(policy: proto::LeasePolicy) -> LeasePolicyView {
+fn lease_in(policy: membership_proto::LeasePolicy) -> LeasePolicyView {
     LeasePolicyView {
         max_session_seconds: policy.max_session_seconds,
         offline_grace_seconds: policy.offline_grace_seconds,
@@ -133,7 +135,7 @@ fn lease_in(policy: proto::LeasePolicy) -> LeasePolicyView {
     }
 }
 
-fn assurance_in(binding: proto::AssuranceBinding) -> AssuranceView {
+fn assurance_in(binding: membership_proto::AssuranceBinding) -> AssuranceView {
     AssuranceView {
         verdict: binding.verdict,
         current: binding.current,
@@ -155,7 +157,7 @@ fn assurance_in(binding: proto::AssuranceBinding) -> AssuranceView {
     }
 }
 
-pub(crate) fn member_in(member: proto::Member) -> Result<MemberView, Failure> {
+pub(crate) fn member_in(member: membership_proto::Member) -> Result<MemberView, Failure> {
     Ok(MemberView {
         membership_id: member.membership_id,
         grant_id: member.grant_id,
@@ -291,7 +293,7 @@ pub(crate) fn member_in(member: proto::Member) -> Result<MemberView, Failure> {
 /// What every transition answers.
 /// A `control` membership a replace or a release ended, as the facade answers it.
 pub(crate) fn ended_in(
-    ended: proto::ControlEnded,
+    ended: membership_proto::ControlEnded,
 ) -> Result<permguard_host_core::operations::membership::ControlEnded, Failure> {
     Ok(permguard_host_core::operations::membership::ControlEnded {
         membership_id: ended.membership_id,
@@ -306,7 +308,7 @@ pub(crate) fn ended_in(
 }
 
 /// How far a change went, as every management change answers it.
-pub(crate) fn answer_in(answer: Option<proto::ManagementAnswer>) -> ManagementAnswer {
+pub(crate) fn answer_in(answer: Option<membership_proto::ManagementAnswer>) -> ManagementAnswer {
     let answer = answer.unwrap_or_default();
     ManagementAnswer {
         operation_id: answer.operation_id,
@@ -320,7 +322,7 @@ pub(crate) fn answer_in(answer: Option<proto::ManagementAnswer>) -> ManagementAn
 }
 
 pub(crate) fn changed(
-    answer: Option<proto::ManagementAnswer>,
+    answer: Option<membership_proto::ManagementAnswer>,
     status: String,
     epoch: u64,
     manifest: &[u8],
@@ -333,7 +335,7 @@ pub(crate) fn changed(
     }
 }
 
-pub(crate) fn session_in(session: proto::MemberSession) -> SessionView {
+pub(crate) fn session_in(session: membership_proto::MemberSession) -> SessionView {
     SessionView {
         task_id: session.task_id,
         epoch: session.epoch,

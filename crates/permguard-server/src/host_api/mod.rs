@@ -8,7 +8,7 @@
 //!
 //! | API            | Listener                          | Serves                                    |
 //! | -------------- | --------------------------------- | ----------------------------------------- |
-//! | Operations API | `admin`, `5444`: [`OperationsApiService`] | REST under `/host/v1`, gRPC in `permguard.host.v1`, for operators |
+//! | Operations API | `admin`, `5444`: [`OperationsApiService`] | REST under `/host/v1`, gRPC in `permguard.host.v1`, `permguard.membership.v1` and `permguard.stream.v1`, for operators |
 //! | Peer API       | `peer`, `5445`: [`PeerApiService`]  | The PeerChannel: membership requests, joins, task sessions; Key registration at a Control, Audit or Inventory Plane: `RegistrationService`, `/host/v1/registrations/…`; `audit.ship` and `inventory.report`: `SharedPlaneService`, `/host/v1/audit-ship`, `/host/v1/inventory-report` |
 //!
 //! The Operations API is the `admin` section of the configuration: `admin.addr` and `admin.tls`
@@ -28,6 +28,18 @@ pub mod service;
 #[allow(clippy::all, missing_docs)]
 pub mod v1 {
     pub use permguard_contracts::host::v1::*;
+}
+
+/// The generated server half of `permguard.membership.v1`.
+#[allow(clippy::all, missing_docs)]
+pub mod membership_v1 {
+    pub use permguard_contracts::membership::v1::*;
+}
+
+/// The generated server half of `permguard.stream.v1`.
+#[allow(clippy::all, missing_docs)]
+pub mod stream_v1 {
+    pub use permguard_contracts::stream::v1::*;
 }
 
 use std::sync::Arc;
@@ -97,15 +109,16 @@ pub fn peer_routes(
     let mut routes = GrpcServices::default();
     let peer_served =
         grpc::Served::new(Arc::clone(&api), disclosure, pool.clone()).on_the_peer_api();
-    let identity = grpc::ServedIdentity::new(
+    routes.add_service(v1::identity_service_server::IdentityServiceServer::new(
         peer_served.clone(),
-        memberships
-            .map(|memberships| grpc::ServedMemberships::new(peer_served.clone(), memberships)),
-    );
-    routes.add_service(
-        v1::identity_service_server::IdentityServiceServer::new(identity)
-            .max_decoding_message_size(peer::MAX_MESSAGE_BYTES),
-    );
+    ));
+    let channel = memberships.as_ref().map(|_| peer::channel_path());
+    if let Some(memberships) = memberships {
+        routes.add_service(peer_sessions(grpc::ServedMemberships::new(
+            peer_served.clone(),
+            memberships,
+        )));
+    }
     routes.add_service(
         v1::registration_service_server::RegistrationServiceServer::new(peer_served.clone()),
     );
@@ -121,8 +134,7 @@ pub fn peer_routes(
         "/{}",
         <v1::shared_plane_service_server::SharedPlaneServiceServer<grpc::Served> as tonic::server::NamedService>::NAME
     );
-    let served = [
-        peer::channel_path(),
+    let mut served = vec![
         format!(
             "/{}/GetIdentity",
             permguard_core::domains::grpc::HOST_IDENTITY_SERVICE
@@ -135,6 +147,7 @@ pub fn peer_routes(
         format!("{shared}/Report"),
         format!("{shared}/ReportHeartbeat"),
     ];
+    served.extend(channel);
     let grpc = routes.routes().layer(axum::middleware::from_fn(
         move |request: axum::extract::Request, next: axum::middleware::Next| {
             let answered = served.iter().any(|path| request.uri().path() == path);
@@ -154,6 +167,14 @@ pub fn peer_routes(
     crate::plane::shared_port(http::peer_routes(api, disclosure, pool), grpc)
 }
 
+/// The service of the PeerChannel over `memberships`, each message within a peer session's frame.
+fn peer_sessions(
+    memberships: grpc::ServedMemberships,
+) -> membership_v1::peer_session_service_server::PeerSessionServiceServer<grpc::ServedMemberships> {
+    membership_v1::peer_session_service_server::PeerSessionServiceServer::new(memberships)
+        .max_decoding_message_size(peer::MAX_MESSAGE_BYTES)
+}
+
 /// The gRPC services of the Operations API, for a composition that serves them on their own.
 pub fn grpc_routes(
     api: Arc<HostApi>,
@@ -165,24 +186,25 @@ pub fn grpc_routes(
     let served = grpc::Served::new(api, disclosure, pool);
     let memberships =
         memberships.map(|memberships| grpc::ServedMemberships::new(served.clone(), memberships));
-    routes.add_service(
-        v1::identity_service_server::IdentityServiceServer::new(grpc::ServedIdentity::new(
-            served.clone(),
-            memberships.clone(),
-        ))
-        .max_decoding_message_size(peer::MAX_MESSAGE_BYTES),
-    );
+    routes.add_service(v1::identity_service_server::IdentityServiceServer::new(
+        served.clone(),
+    ));
     routes.add_service(v1::key_service_server::KeyServiceServer::new(
         served.clone(),
     ));
     if let Some(memberships) = memberships {
-        routes.add_service(v1::membership_service_server::MembershipServiceServer::new(
-            memberships.clone(),
-        ));
-        routes.add_service(v1::grant_service_server::GrantServiceServer::new(
-            memberships,
-        ));
+        routes.add_service(
+            membership_v1::membership_service_server::MembershipServiceServer::new(
+                memberships.clone(),
+            ),
+        );
+        routes.add_service(peer_sessions(memberships.clone()));
+        routes
+            .add_service(membership_v1::grant_service_server::GrantServiceServer::new(memberships));
     }
+    routes.add_service(stream_v1::stream_service_server::StreamServiceServer::new(
+        served.clone(),
+    ));
     routes.add_service(v1::evidence_service_server::EvidenceServiceServer::new(
         served.clone(),
     ));

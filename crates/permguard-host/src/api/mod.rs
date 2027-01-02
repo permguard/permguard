@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The facade of the Host's two APIs (WP-2.5, `req1-iam-community.md` APIs): every operation of
-//! `/host/v1` and `permguard.host.v1` defined once, behind the common envelope of the Operations
+//! `/host/v1` and its gRPC packages defined once, behind the common envelope of the Operations
 //! API contract; the Operations API serves them to operators, and the Peer API the few operations
 //! another Host calls. The transports own decoding, the authenticated context and response
 //! mapping, and nothing else.

@@ -9,6 +9,8 @@
 //! | [`control::v1`]      | `permguard.control.v1`   | `control`, `control-client`, `control-server`    |
 //! | [`data::v1`]         | `permguard.data.v1`      | `data`, `data-client`, `data-server`             |
 //! | [`host::v1`]         | `permguard.host.v1`      | `host`, `host-client`, `host-server`             |
+//! | [`membership::v1`]   | `permguard.membership.v1` | `host`, `host-client`, `host-server`            |
+//! | [`stream::v1`]       | `permguard.stream.v1`    | `host`, `host-client`, `host-server`             |
 //! | [`authority::v1`]    | `permguard.authority.v1` | `authority`, `authority-client`, `authority-server` |
 //! | [`audit::v1`]        | `permguard.audit.v1`     | `audit`, `audit-client`, `audit-server`          |
 //! | [`inventory::v1`]    | `permguard.inventory.v1` | `inventory`, `inventory-client`, `inventory-server` |
@@ -36,12 +38,30 @@ pub mod data {
     }
 }
 
-/// `permguard.host.v1`: the Operations API.
+/// `permguard.host.v1`: the Host's own part of the Operations API.
 #[cfg(feature = "host")]
 pub mod host {
     #[allow(clippy::all, clippy::pedantic, missing_docs)]
     pub mod v1 {
         tonic::include_proto!("permguard.host.v1");
+    }
+}
+
+/// `permguard.membership.v1`: the memberships of a Host, and the channel between two of them.
+#[cfg(feature = "host")]
+pub mod membership {
+    #[allow(clippy::all, clippy::pedantic, missing_docs)]
+    pub mod v1 {
+        tonic::include_proto!("permguard.membership.v1");
+    }
+}
+
+/// `permguard.stream.v1`: the reads of a Host's streams.
+#[cfg(feature = "host")]
+pub mod stream {
+    #[allow(clippy::all, clippy::pedantic, missing_docs)]
+    pub mod v1 {
+        tonic::include_proto!("permguard.stream.v1");
     }
 }
 

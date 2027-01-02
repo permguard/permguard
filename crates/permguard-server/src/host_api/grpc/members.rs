@@ -1,8 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! `permguard.host.v1.MembershipService` (WP-4.1) and `GrantService`: the memberships and the
-//! grants, each rpc one call into the facade the REST routes call. Bytes the facade answers base64url travel raw; an empty string is
+//! `permguard.membership.v1.MembershipService` (WP-4.1) and `GrantService`: the memberships, the
+//! peer identity verified under their trust, and the grants, each rpc one call into the facade the REST routes call. Bytes the facade answers base64url travel raw; an empty string is
 //! an absent member, as it is everywhere on gRPC.
 
 use base64::Engine as _;
@@ -19,13 +19,13 @@ use permguard_host_core::operations::membership::{
     SyncMembership, TaskView, VerifyMember,
 };
 
-use super::super::v1;
-use super::super::v1::grant_service_server::GrantService;
-use super::super::v1::membership_service_server::MembershipService;
+use super::super::membership_v1::grant_service_server::GrantService;
+use super::super::membership_v1::membership_service_server::MembershipService;
+use super::super::{membership_v1, v1};
 use super::{Answer, ServedMemberships, blank, raw, receipt};
 use permguard_core::idempotency::Idempotency;
 
-fn task_in(task: v1::MembershipTask) -> TaskView {
+fn task_in(task: membership_v1::MembershipTask) -> TaskView {
     let limits = task.limits.unwrap_or_default();
     TaskView {
         task_id: task.task_id,
@@ -47,8 +47,8 @@ fn task_in(task: v1::MembershipTask) -> TaskView {
     }
 }
 
-fn task_out(task: TaskView) -> v1::MembershipTask {
-    v1::MembershipTask {
+fn task_out(task: TaskView) -> membership_v1::MembershipTask {
+    membership_v1::MembershipTask {
         task_id: task.task_id,
         r#type: task.task_type,
         provider_role: task.provider_role.unwrap_or_default(),
@@ -56,7 +56,7 @@ fn task_out(task: TaskView) -> v1::MembershipTask {
         selector: task.selector,
         resource_types: task.resource_types,
         required: task.required,
-        limits: Some(v1::TaskLimits {
+        limits: Some(membership_v1::TaskLimits {
             max_body_bytes: task.limits.max_body_bytes,
             max_concurrency: task.limits.max_concurrency,
             max_rate_per_minute: task.limits.max_rate_per_minute,
@@ -68,14 +68,14 @@ fn task_out(task: TaskView) -> v1::MembershipTask {
     }
 }
 
-fn scope_in(scope: v1::MembershipScope) -> NarrowView {
+fn scope_in(scope: membership_v1::MembershipScope) -> NarrowView {
     NarrowView {
         selector: scope.selector,
         tasks: scope.tasks.into_iter().map(task_in).collect(),
     }
 }
 
-fn lease_in(policy: v1::LeasePolicy) -> LeasePolicyView {
+fn lease_in(policy: membership_v1::LeasePolicy) -> LeasePolicyView {
     LeasePolicyView {
         max_session_seconds: policy.max_session_seconds,
         offline_grace_seconds: policy.offline_grace_seconds,
@@ -85,8 +85,8 @@ fn lease_in(policy: v1::LeasePolicy) -> LeasePolicyView {
     }
 }
 
-fn lease_out(policy: LeasePolicyView) -> v1::LeasePolicy {
-    v1::LeasePolicy {
+fn lease_out(policy: LeasePolicyView) -> membership_v1::LeasePolicy {
+    membership_v1::LeasePolicy {
         max_session_seconds: policy.max_session_seconds,
         offline_grace_seconds: policy.offline_grace_seconds,
         clock_skew_seconds: policy.clock_skew_seconds,
@@ -107,7 +107,7 @@ pub(super) fn space_out(
     }
 }
 
-fn approvals_in(approvals: Vec<v1::OperatorApproval>) -> Vec<ApprovalView> {
+fn approvals_in(approvals: Vec<membership_v1::OperatorApproval>) -> Vec<ApprovalView> {
     approvals
         .into_iter()
         .map(|approval| ApprovalView {
@@ -119,7 +119,7 @@ fn approvals_in(approvals: Vec<v1::OperatorApproval>) -> Vec<ApprovalView> {
 }
 
 /// The evidence travels raw on gRPC and base64url to the facade, as every byte member does.
-fn evidence_in(evidence: Vec<v1::AttestationEvidence>) -> Vec<EvidenceView> {
+fn evidence_in(evidence: Vec<membership_v1::AttestationEvidence>) -> Vec<EvidenceView> {
     evidence
         .into_iter()
         .map(|item| EvidenceView {
@@ -129,8 +129,8 @@ fn evidence_in(evidence: Vec<v1::AttestationEvidence>) -> Vec<EvidenceView> {
         .collect()
 }
 
-fn assurance_out(view: AssuranceView) -> v1::AssuranceBinding {
-    v1::AssuranceBinding {
+fn assurance_out(view: AssuranceView) -> membership_v1::AssuranceBinding {
+    membership_v1::AssuranceBinding {
         verdict: view.verdict,
         current: view.current,
         policy_revision: view.policy_revision,
@@ -138,7 +138,7 @@ fn assurance_out(view: AssuranceView) -> v1::AssuranceBinding {
         claims: view
             .claims
             .into_iter()
-            .map(|claim| v1::AssuranceClaim {
+            .map(|claim| membership_v1::AssuranceClaim {
                 control: claim.control,
                 class: claim.class,
                 by: claim.by,
@@ -151,8 +151,8 @@ fn assurance_out(view: AssuranceView) -> v1::AssuranceBinding {
     }
 }
 
-fn member_out(view: MemberView) -> Result<v1::Member, Status> {
-    Ok(v1::Member {
+fn member_out(view: MemberView) -> Result<membership_v1::Member, Status> {
+    Ok(membership_v1::Member {
         membership_id: view.membership_id,
         grant_id: view.grant_id,
         role: view.role,
@@ -176,19 +176,23 @@ fn member_out(view: MemberView) -> Result<v1::Member, Status> {
         kind: view.kind,
         control_state: view.control_state,
         coordinator_address: view.coordinator_address,
-        authority: view.authority.map(|authority| v1::MembershipAuthority {
-            issuer: authority.issuer,
-        }),
+        authority: view
+            .authority
+            .map(|authority| membership_v1::MembershipAuthority {
+                issuer: authority.issuer,
+            }),
         authority_mismatch: view.authority_mismatch,
-        member_endpoints: view.member_endpoints.map(|endpoints| v1::MemberEndpoints {
-            admin: endpoints.admin,
-            telemetry: endpoints.telemetry,
-            reported_at: endpoints.reported_at,
-        }),
+        member_endpoints: view
+            .member_endpoints
+            .map(|endpoints| membership_v1::MemberEndpoints {
+                admin: endpoints.admin,
+                telemetry: endpoints.telemetry,
+                reported_at: endpoints.reported_at,
+            }),
         task_leases: view
             .task_leases
             .into_iter()
-            .map(|lease| v1::TaskLease {
+            .map(|lease| membership_v1::TaskLease {
                 task_id: lease.task_id,
                 state: lease.state,
                 lease_expires_at: lease.lease_expires_at,
@@ -198,11 +202,11 @@ fn member_out(view: MemberView) -> Result<v1::Member, Status> {
         task_progress: view
             .task_progress
             .into_iter()
-            .map(|task| v1::TaskObserved {
+            .map(|task| membership_v1::TaskObserved {
                 zone_receipts: task
                     .zone_receipts
                     .into_iter()
-                    .map(|receipt| v1::ZoneReceipt {
+                    .map(|receipt| membership_v1::ZoneReceipt {
                         behind: receipt.behind,
                         resource: receipt.resource,
                         manifest_epoch: receipt.manifest_epoch,
@@ -211,7 +215,7 @@ fn member_out(view: MemberView) -> Result<v1::Member, Status> {
                         keys: receipt
                             .keys
                             .into_iter()
-                            .map(|key| v1::ZoneKeyTuple {
+                            .map(|key| membership_v1::ZoneKeyTuple {
                                 purpose: key.purpose,
                                 zone_id: key.zone_id.to_string(),
                                 scope: key.scope.to_string(),
@@ -222,38 +226,40 @@ fn member_out(view: MemberView) -> Result<v1::Member, Status> {
                     .collect(),
                 task_id: task.task_id,
                 last_session_at: task.last_session_at,
-                member_reported: task.member_reported.map(|report| v1::MemberReported {
-                    report_seq: report.report_seq,
-                    manifest_epoch: report.manifest_epoch,
-                    member_boot_id: report.member_boot_id,
-                    reported_at: report.reported_at,
-                    received_at: report.received_at,
-                    resources: report
-                        .resources
-                        .into_iter()
-                        .map(|resource| v1::ProgressResource {
-                            resource: resource.resource,
-                            state: resource.state,
-                            frontier: resource.frontier,
-                            checkpoint_digest: resource.checkpoint_digest,
-                            verified_at: resource.verified_at,
-                            reason: resource.reason,
-                        })
-                        .collect(),
-                }),
+                member_reported: task
+                    .member_reported
+                    .map(|report| membership_v1::MemberReported {
+                        report_seq: report.report_seq,
+                        manifest_epoch: report.manifest_epoch,
+                        member_boot_id: report.member_boot_id,
+                        reported_at: report.reported_at,
+                        received_at: report.received_at,
+                        resources: report
+                            .resources
+                            .into_iter()
+                            .map(|resource| membership_v1::ProgressResource {
+                                resource: resource.resource,
+                                state: resource.state,
+                                frontier: resource.frontier,
+                                checkpoint_digest: resource.checkpoint_digest,
+                                verified_at: resource.verified_at,
+                                reason: resource.reason,
+                            })
+                            .collect(),
+                    }),
                 stale: task.stale,
             })
             .collect(),
         appraisal: view
             .appraisal
             .map(|appraisal| {
-                Ok::<_, Status>(v1::AppraisalState {
+                Ok::<_, Status>(membership_v1::AppraisalState {
                     policy_revision: appraisal.policy_revision,
                     nonce: raw(&appraisal.nonce)?,
                     requirements: appraisal
                         .requirements
                         .into_iter()
-                        .map(|requirement| v1::AssuranceRequirement {
+                        .map(|requirement| membership_v1::AssuranceRequirement {
                             control: requirement.control,
                             wants: requirement.wants,
                             declared: requirement.declared,
@@ -283,14 +289,14 @@ fn change_in(
 
 /// The members every transition answers: how far it went, status, epoch and the manifest's bytes.
 struct Changed {
-    answer: Option<v1::ManagementAnswer>,
+    answer: Option<membership_v1::ManagementAnswer>,
     status: String,
     epoch: u64,
     manifest: Vec<u8>,
 }
 
-fn ended_out(ended: ControlEnded) -> v1::ControlEnded {
-    v1::ControlEnded {
+fn ended_out(ended: ControlEnded) -> membership_v1::ControlEnded {
+    membership_v1::ControlEnded {
         membership_id: ended.membership_id,
         coordinator: ended.coordinator.hyphenated(),
         status: ended.status,
@@ -311,8 +317,8 @@ fn changed(changed: MemberChanged) -> Result<Changed, Status> {
 impl MembershipService for ServedMemberships {
     async fn list_members(
         &self,
-        request: Request<v1::ListMembersRequest>,
-    ) -> Answer<v1::ListMembersResponse> {
+        request: Request<membership_v1::ListMembersRequest>,
+    ) -> Answer<membership_v1::ListMembersResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let listed = self
@@ -325,7 +331,7 @@ impl MembershipService for ServedMemberships {
                 )
             })
             .await?;
-        Ok(Response::new(v1::ListMembersResponse {
+        Ok(Response::new(membership_v1::ListMembersResponse {
             members: listed
                 .members
                 .into_iter()
@@ -337,22 +343,51 @@ impl MembershipService for ServedMemberships {
 
     async fn get_member(
         &self,
-        request: Request<v1::GetMemberRequest>,
-    ) -> Answer<v1::GetMemberResponse> {
+        request: Request<membership_v1::GetMemberRequest>,
+    ) -> Answer<membership_v1::GetMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let view = self
             .on_memberships(move |api| api.member(&actor, &asked.membership_id))
             .await?;
-        Ok(Response::new(v1::GetMemberResponse {
+        Ok(Response::new(membership_v1::GetMemberResponse {
             member: Some(member_out(view)?),
+        }))
+    }
+
+    async fn verify_identity(
+        &self,
+        request: Request<membership_v1::VerifyIdentityRequest>,
+    ) -> Answer<membership_v1::VerifyIdentityResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let proved = self
+            .host
+            .awaited(move |api| async move {
+                api.verify_identity(
+                    &actor,
+                    permguard_host_core::operations::host::VerifyIdentity {
+                        address: asked.address,
+                        identifier: asked.identifier,
+                    },
+                )
+                .await
+            })
+            .await?;
+        Ok(Response::new(membership_v1::VerifyIdentityResponse {
+            identifier: proved.identifier,
+            host_id: proved.host_id.hyphenated(),
+            epoch: proved.epoch,
+            fingerprint: proved.fingerprint,
+            first_fingerprint: proved.first_fingerprint,
+            verified: proved.verified,
         }))
     }
 
     async fn approve_member(
         &self,
-        request: Request<v1::ApproveMemberRequest>,
-    ) -> Answer<v1::ApproveMemberResponse> {
+        request: Request<membership_v1::ApproveMemberRequest>,
+    ) -> Answer<membership_v1::ApproveMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -386,7 +421,7 @@ impl MembershipService for ServedMemberships {
             epoch,
             manifest,
         } = changed(answer)?;
-        Ok(Response::new(v1::ApproveMemberResponse {
+        Ok(Response::new(membership_v1::ApproveMemberResponse {
             answer,
             status,
             epoch,
@@ -396,8 +431,8 @@ impl MembershipService for ServedMemberships {
 
     async fn reject_member(
         &self,
-        request: Request<v1::RejectMemberRequest>,
-    ) -> Answer<v1::RejectMemberResponse> {
+        request: Request<membership_v1::RejectMemberRequest>,
+    ) -> Answer<membership_v1::RejectMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -421,7 +456,7 @@ impl MembershipService for ServedMemberships {
             epoch,
             manifest,
         } = changed(answer)?;
-        Ok(Response::new(v1::RejectMemberResponse {
+        Ok(Response::new(membership_v1::RejectMemberResponse {
             answer,
             status,
             epoch,
@@ -431,8 +466,8 @@ impl MembershipService for ServedMemberships {
 
     async fn suspend_member(
         &self,
-        request: Request<v1::SuspendMemberRequest>,
-    ) -> Answer<v1::SuspendMemberResponse> {
+        request: Request<membership_v1::SuspendMemberRequest>,
+    ) -> Answer<membership_v1::SuspendMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -456,7 +491,7 @@ impl MembershipService for ServedMemberships {
             epoch,
             manifest,
         } = changed(answer)?;
-        Ok(Response::new(v1::SuspendMemberResponse {
+        Ok(Response::new(membership_v1::SuspendMemberResponse {
             answer,
             status,
             epoch,
@@ -466,8 +501,8 @@ impl MembershipService for ServedMemberships {
 
     async fn resume_member(
         &self,
-        request: Request<v1::ResumeMemberRequest>,
-    ) -> Answer<v1::ResumeMemberResponse> {
+        request: Request<membership_v1::ResumeMemberRequest>,
+    ) -> Answer<membership_v1::ResumeMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -491,7 +526,7 @@ impl MembershipService for ServedMemberships {
             epoch,
             manifest,
         } = changed(answer)?;
-        Ok(Response::new(v1::ResumeMemberResponse {
+        Ok(Response::new(membership_v1::ResumeMemberResponse {
             answer,
             status,
             epoch,
@@ -501,8 +536,8 @@ impl MembershipService for ServedMemberships {
 
     async fn fence_member(
         &self,
-        request: Request<v1::FenceMemberRequest>,
-    ) -> Answer<v1::FenceMemberResponse> {
+        request: Request<membership_v1::FenceMemberRequest>,
+    ) -> Answer<membership_v1::FenceMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -526,7 +561,7 @@ impl MembershipService for ServedMemberships {
             epoch,
             manifest,
         } = changed(answer)?;
-        Ok(Response::new(v1::FenceMemberResponse {
+        Ok(Response::new(membership_v1::FenceMemberResponse {
             answer,
             status,
             epoch,
@@ -536,8 +571,8 @@ impl MembershipService for ServedMemberships {
 
     async fn accept_import_gaps(
         &self,
-        request: Request<v1::AcceptImportGapsRequest>,
-    ) -> Answer<v1::AcceptImportGapsResponse> {
+        request: Request<membership_v1::AcceptImportGapsRequest>,
+    ) -> Answer<membership_v1::AcceptImportGapsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -559,7 +594,7 @@ impl MembershipService for ServedMemberships {
                 .await
             })
             .await?;
-        Ok(Response::new(v1::AcceptImportGapsResponse {
+        Ok(Response::new(membership_v1::AcceptImportGapsResponse {
             receipt: Some(receipt(answer.receipt)),
             accepted: answer.accepted,
         }))
@@ -567,8 +602,8 @@ impl MembershipService for ServedMemberships {
 
     async fn change_member_record(
         &self,
-        request: Request<v1::ChangeMemberRecordRequest>,
-    ) -> Answer<v1::ChangeMemberRecordResponse> {
+        request: Request<membership_v1::ChangeMemberRecordRequest>,
+    ) -> Answer<membership_v1::ChangeMemberRecordResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -596,7 +631,7 @@ impl MembershipService for ServedMemberships {
             epoch,
             manifest,
         } = changed(answer)?;
-        Ok(Response::new(v1::ChangeMemberRecordResponse {
+        Ok(Response::new(membership_v1::ChangeMemberRecordResponse {
             answer,
             status,
             epoch,
@@ -606,8 +641,8 @@ impl MembershipService for ServedMemberships {
 
     async fn appraise_member(
         &self,
-        request: Request<v1::AppraiseMemberRequest>,
-    ) -> Answer<v1::AppraiseMemberResponse> {
+        request: Request<membership_v1::AppraiseMemberRequest>,
+    ) -> Answer<membership_v1::AppraiseMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -638,7 +673,7 @@ impl MembershipService for ServedMemberships {
             epoch,
             manifest,
         } = changed(answer)?;
-        Ok(Response::new(v1::AppraiseMemberResponse {
+        Ok(Response::new(membership_v1::AppraiseMemberResponse {
             answer,
             status,
             epoch,
@@ -648,8 +683,8 @@ impl MembershipService for ServedMemberships {
 
     async fn plan_member_revoke(
         &self,
-        request: Request<v1::PlanMemberRevokeRequest>,
-    ) -> Answer<v1::PlanMemberRevokeResponse> {
+        request: Request<membership_v1::PlanMemberRevokeRequest>,
+    ) -> Answer<membership_v1::PlanMemberRevokeResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -670,7 +705,7 @@ impl MembershipService for ServedMemberships {
                 .await
             })
             .await?;
-        Ok(Response::new(v1::PlanMemberRevokeResponse {
+        Ok(Response::new(membership_v1::PlanMemberRevokeResponse {
             plan_id: planned.plan_id,
             plan_digest: planned.plan_digest,
             expires: planned.expires,
@@ -682,8 +717,8 @@ impl MembershipService for ServedMemberships {
 
     async fn run_member_revoke(
         &self,
-        request: Request<v1::RunMemberRevokeRequest>,
-    ) -> Answer<v1::RunMemberRevokeResponse> {
+        request: Request<membership_v1::RunMemberRevokeRequest>,
+    ) -> Answer<membership_v1::RunMemberRevokeResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -709,7 +744,7 @@ impl MembershipService for ServedMemberships {
             epoch,
             manifest,
         } = changed(answer)?;
-        Ok(Response::new(v1::RunMemberRevokeResponse {
+        Ok(Response::new(membership_v1::RunMemberRevokeResponse {
             answer,
             status,
             epoch,
@@ -719,18 +754,18 @@ impl MembershipService for ServedMemberships {
 
     async fn list_member_sessions(
         &self,
-        request: Request<v1::ListMemberSessionsRequest>,
-    ) -> Answer<v1::ListMemberSessionsResponse> {
+        request: Request<membership_v1::ListMemberSessionsRequest>,
+    ) -> Answer<membership_v1::ListMemberSessionsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let listed = self
             .on_memberships(move |api| api.member_sessions(&actor, &asked.membership_id))
             .await?;
-        Ok(Response::new(v1::ListMemberSessionsResponse {
+        Ok(Response::new(membership_v1::ListMemberSessionsResponse {
             sessions: listed
                 .sessions
                 .into_iter()
-                .map(|session| v1::MemberSession {
+                .map(|session| membership_v1::MemberSession {
                     task_id: session.task_id,
                     epoch: session.epoch,
                     member_boot_id: session.member_boot_id,
@@ -744,8 +779,8 @@ impl MembershipService for ServedMemberships {
 
     async fn replace_control(
         &self,
-        request: Request<v1::ReplaceControlRequest>,
-    ) -> Answer<v1::ReplaceControlResponse> {
+        request: Request<membership_v1::ReplaceControlRequest>,
+    ) -> Answer<membership_v1::ReplaceControlResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -767,12 +802,12 @@ impl MembershipService for ServedMemberships {
                 .await
             })
             .await?;
-        Ok(Response::new(v1::ReplaceControlResponse {
+        Ok(Response::new(membership_v1::ReplaceControlResponse {
             ended: replaced.ended.into_iter().map(ended_out).collect(),
             abandoned: replaced
                 .abandoned
                 .into_iter()
-                .map(|stream| v1::StreamAbandoned {
+                .map(|stream| membership_v1::StreamAbandoned {
                     stream: stream.stream,
                     resource: stream.resource,
                     tail: stream.tail,
@@ -789,8 +824,8 @@ impl MembershipService for ServedMemberships {
 
     async fn release_control(
         &self,
-        request: Request<v1::ReleaseControlRequest>,
-    ) -> Answer<v1::ReleaseControlResponse> {
+        request: Request<membership_v1::ReleaseControlRequest>,
+    ) -> Answer<membership_v1::ReleaseControlResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -809,15 +844,15 @@ impl MembershipService for ServedMemberships {
                 .await
             })
             .await?;
-        Ok(Response::new(v1::ReleaseControlResponse {
+        Ok(Response::new(membership_v1::ReleaseControlResponse {
             ended: released.ended.into_iter().map(ended_out).collect(),
         }))
     }
 
     async fn sync_membership(
         &self,
-        request: Request<v1::SyncMembershipRequest>,
-    ) -> Answer<v1::SyncMembershipResponse> {
+        request: Request<membership_v1::SyncMembershipRequest>,
+    ) -> Answer<membership_v1::SyncMembershipResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -830,15 +865,15 @@ impl MembershipService for ServedMemberships {
                     .await
             })
             .await?;
-        Ok(Response::new(v1::SyncMembershipResponse {
+        Ok(Response::new(membership_v1::SyncMembershipResponse {
             member: Some(member_out(view)?),
         }))
     }
 
     async fn verify_member(
         &self,
-        request: Request<v1::VerifyMemberRequest>,
-    ) -> Answer<v1::VerifyMemberResponse> {
+        request: Request<membership_v1::VerifyMemberRequest>,
+    ) -> Answer<membership_v1::VerifyMemberResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -851,7 +886,7 @@ impl MembershipService for ServedMemberships {
                     .await
             })
             .await?;
-        Ok(Response::new(v1::VerifyMemberResponse {
+        Ok(Response::new(membership_v1::VerifyMemberResponse {
             membership_id: verified.membership_id,
             status: verified.status,
             scheduled_at: verified.scheduled_at,
@@ -861,8 +896,8 @@ impl MembershipService for ServedMemberships {
     }
 }
 
-fn grant_out(grant: GrantView) -> v1::Grant {
-    v1::Grant {
+fn grant_out(grant: GrantView) -> membership_v1::Grant {
+    membership_v1::Grant {
         grant_id: grant.grant_id,
         parent: grant.parent,
         prefix: grant.prefix,
@@ -883,8 +918,8 @@ fn grant_out(grant: GrantView) -> v1::Grant {
 }
 
 /// How far a change went, as every management change answers it.
-fn management_answer(answer: ManagementAnswer) -> v1::ManagementAnswer {
-    v1::ManagementAnswer {
+fn management_answer(answer: ManagementAnswer) -> membership_v1::ManagementAnswer {
+    membership_v1::ManagementAnswer {
         operation_id: answer.operation_id,
         state: answer.state,
         revision: answer.revision,
@@ -895,8 +930,8 @@ fn management_answer(answer: ManagementAnswer) -> v1::ManagementAnswer {
     }
 }
 
-fn grant_changed(changed: GrantChanged) -> v1::GrantResponse {
-    v1::GrantResponse {
+fn grant_changed(changed: GrantChanged) -> membership_v1::GrantResponse {
+    membership_v1::GrantResponse {
         answer: Some(management_answer(changed.answer)),
         grant: Some(grant_out(changed.grant)),
         grants_affected: changed.grants_affected,
@@ -907,9 +942,9 @@ fn grant_changed(changed: GrantChanged) -> v1::GrantResponse {
 impl ServedMemberships {
     async fn change_grant(
         &self,
-        request: Request<v1::GrantChangeRequest>,
+        request: Request<membership_v1::GrantChangeRequest>,
         change: GrantChange,
-    ) -> Answer<v1::GrantResponse> {
+    ) -> Answer<membership_v1::GrantResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -934,14 +969,14 @@ impl ServedMemberships {
     }
 }
 
-/// `permguard.host.v1.GrantService` (Grants and delegation): each rpc one call into the facade
+/// `permguard.membership.v1.GrantService` (Grants and delegation): each rpc one call into the facade
 /// the REST routes call.
 #[tonic::async_trait]
 impl GrantService for ServedMemberships {
     async fn create_grant(
         &self,
-        request: Request<v1::CreateGrantRequest>,
-    ) -> Answer<v1::GrantResponse> {
+        request: Request<membership_v1::CreateGrantRequest>,
+    ) -> Answer<membership_v1::GrantResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let idempotency = permguard_transport::idempotency_in(
             request.extensions(),
@@ -974,8 +1009,8 @@ impl GrantService for ServedMemberships {
 
     async fn list_grants(
         &self,
-        request: Request<v1::ListGrantsRequest>,
-    ) -> Answer<v1::ListGrantsResponse> {
+        request: Request<membership_v1::ListGrantsRequest>,
+    ) -> Answer<membership_v1::ListGrantsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
         let listed = self
@@ -988,7 +1023,7 @@ impl GrantService for ServedMemberships {
                 )
             })
             .await?;
-        Ok(Response::new(v1::ListGrantsResponse {
+        Ok(Response::new(membership_v1::ListGrantsResponse {
             grants: listed.grants.into_iter().map(grant_out).collect(),
             next_page_token: listed.next_page_token,
         }))
@@ -996,35 +1031,35 @@ impl GrantService for ServedMemberships {
 
     async fn get_grant(
         &self,
-        request: Request<v1::GetGrantRequest>,
-    ) -> Answer<v1::GetGrantResponse> {
+        request: Request<membership_v1::GetGrantRequest>,
+    ) -> Answer<membership_v1::GetGrantResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let grant = self
             .on_memberships(move |api| api.grant(&actor, &request.get_ref().grant_id))
             .await?;
-        Ok(Response::new(v1::GetGrantResponse {
+        Ok(Response::new(membership_v1::GetGrantResponse {
             grant: Some(grant_out(grant)),
         }))
     }
 
     async fn suspend_grant(
         &self,
-        request: Request<v1::GrantChangeRequest>,
-    ) -> Answer<v1::GrantResponse> {
+        request: Request<membership_v1::GrantChangeRequest>,
+    ) -> Answer<membership_v1::GrantResponse> {
         self.change_grant(request, GrantChange::Suspend).await
     }
 
     async fn resume_grant(
         &self,
-        request: Request<v1::GrantChangeRequest>,
-    ) -> Answer<v1::GrantResponse> {
+        request: Request<membership_v1::GrantChangeRequest>,
+    ) -> Answer<membership_v1::GrantResponse> {
         self.change_grant(request, GrantChange::Resume).await
     }
 
     async fn revoke_grant(
         &self,
-        request: Request<v1::GrantChangeRequest>,
-    ) -> Answer<v1::GrantResponse> {
+        request: Request<membership_v1::GrantChangeRequest>,
+    ) -> Answer<membership_v1::GrantResponse> {
         self.change_grant(request, GrantChange::Revoke).await
     }
 }
@@ -1044,7 +1079,7 @@ mod tests {
     /// the appraisal state come back field for field, the nonce as raw bytes.
     #[test]
     fn the_assurance_members_map_field_for_field_and_bytes_raw() {
-        let evidence = evidence_in(vec![v1::AttestationEvidence {
+        let evidence = evidence_in(vec![membership_v1::AttestationEvidence {
             verifier: "tpm-quote".to_owned(),
             evidence: vec![0xEE, 0x00, 0xFF],
         }]);
@@ -1055,7 +1090,7 @@ mod tests {
                 .expect("base64url"),
             [0xEE, 0x00, 0xFF]
         );
-        let approvals = approvals_in(vec![v1::OperatorApproval {
+        let approvals = approvals_in(vec![membership_v1::OperatorApproval {
             control: permguard_core::domains::assurance::OPERATIONS_DUAL_CONTROL.to_owned(),
             reason: "witnessed".to_owned(),
             expires_at: "2099-01-01T00:00:00Z".to_owned(),
@@ -1165,13 +1200,13 @@ mod tests {
         assert_eq!(
             member.task_leases,
             [
-                v1::TaskLease {
+                membership_v1::TaskLease {
                     task_id: "policy-mirror".to_owned(),
                     state: "grace".to_owned(),
                     lease_expires_at: Some("2027-01-01T00:00:30Z".to_owned()),
                     grace_until: Some("2027-01-01T00:01:00Z".to_owned()),
                 },
-                v1::TaskLease {
+                membership_v1::TaskLease {
                     task_id: "decisions".to_owned(),
                     state: "unleased".to_owned(),
                     lease_expires_at: None,

@@ -1,0 +1,34 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+// What the Host's own contract and its memberships' say with the same message: the receipt of a
+// change, where the audit trail recorded it, and a space as a party of a membership.
+
+syntax = "proto3";
+
+package permguard.host.v1;
+
+// A membership's party: a space, by its identifier and plane id, on its Host.
+message MembershipSpace {
+  string host_id = 1;
+  uint64 epoch = 2;
+  // The fingerprint of the Host identity's first key.
+  string fingerprint = 3;
+  string identifier = 4;
+  string plane_id = 5;
+}
+// The common envelope's receipt: `{operation_id, revision, audit}`.
+message Receipt {
+  string operation_id = 1;
+  uint64 revision = 2;
+  AuditReference audit = 3;
+}
+
+// Where the audit trail recorded a mutation: the trail as the audit routes name it
+// (`security:host`), and the seq and digest of the operation's intent record; seq and digest are
+// absent only for an operation reconciled after a restart.
+message AuditReference {
+  string trail = 1;
+  optional uint64 seq = 2;
+  optional string digest = 3;
+}

@@ -75,7 +75,7 @@
     {
       "name": "Host API",
       "pattern": "\\bHost APIs?\\b",
-      "now": "the Operations API, `admin`, `/host/v1` and `permguard.host.v1`; the Peer API, `peer`, for what other Hosts reach (`req1-iam-community.md` APIs)"
+      "now": "the Operations API, `admin`, `/host/v1`, `permguard.host.v1`, `permguard.membership.v1` and `permguard.stream.v1`; the Peer API, `peer`, for what other Hosts reach (`req1-iam-community.md` APIs)"
     },
     {
       "name": "old tenants",
@@ -226,8 +226,8 @@
         "crates/permguard-client/src/host.rs",
         "crates/permguard-cli/tests/host_membership_lifecycle.rs",
         "crates/permguard-conformance/tests/operations_api_stub.rs",
-        "contracts/proto/permguard/host/v1/host.proto",
-        "contracts/openapi/host.json",
+        "contracts/proto/permguard/membership/v1/membership.proto",
+        "contracts/openapi/membership.json",
         "contracts/cbor/session.json"
       ],
       "line": "(?i:evidence|verifier|control|approv|attestation\\(|_attestation|golden-attestation|(not|never) attestation|attestation (of|satisfies|stands)|accepted attestation)",

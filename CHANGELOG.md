@@ -146,6 +146,18 @@ is cut.
   A membership that ended, and one of a Host with itself, refuse nothing.
   A part says that it reads them with `HostPart::reads_sides`; on a backend of your own, `permguard_host::standing::SharedEntries` among `backend::Shared::host_handles` hands over what its spaces keep.
   Every server of this release whose spaces keep memberships reads them, so nothing changes for it.
+- **The memberships and the streams of a Host have contracts of their own.**
+  Over gRPC the memberships, their grants, `VerifyIdentity` and the channel between two Hosts are in `permguard.membership.v1`, and the reads of the streams in `permguard.stream.v1`, as `StreamService`; before, each was in `permguard.host.v1`.
+  A gRPC client of them takes its stubs again from `contracts/proto/permguard/membership/v1/membership.proto` and `contracts/proto/permguard/stream/v1/stream.proto`, and the former names answer `UNIMPLEMENTED`.
+  Over REST nothing changes, neither a path nor a field: `contracts/openapi/membership.json` and `streams.json` state what `host.json` stated.
+- **A member and its coordinator are updated together.**
+  The channel between them has another name, so a Data Plane of one version opens no session with a Control Plane of the other, whichever of the two is updated first.
+  The member says it, in `host.join_refused`, `sync.server_refused` and `host.membership.ship_failed`, each time it asks; the coordinator logs nothing, for it answers a call it does not know.
+  A member of this version is told `peer_sessions_unserveable`: ``the endpoint `https://…` did not prove the coordinator `permguard://…`, and a session moves to the next endpoint only when one cannot connect: it serves no `permguard.membership.v1.PeerSessionService`: it holds no memberships, or it runs another version of Permguard, and a member and its coordinator are updated together``.
+  A member of 0.4.4 says `internal`: ``the endpoint `https://…` did not prove the Control Plane `permguard://…`, and a session moves to the next endpoint only when one cannot connect: ``, with nothing after it.
+  Update the coordinator first: a member that keeps running decides from the copies it holds, as it does while its coordinator is away.
+  One that is updated first starts again without its coordinator's latest fences, and answers every decision `unavailable` until the coordinator is updated too.
+  Once both are of this version a member opens its sessions again by itself: no membership is joined, approved or granted anew, and what it recorded meanwhile is shipped.
 - **The Authority, Audit, Inventory and Platform Plane's servers hold no memberships.**
   Their spaces follow no Control Plane and admit no member: the routes and the services of the memberships are not there, nor is the PeerChannel on their Peer API.
   `host identity verify`, asked of one of them, is refused with `peer_client_unconfigured`: it answers on a Host that follows a Control Plane or coordinates members.

@@ -64,8 +64,12 @@ pub mod http {
 pub mod authority_v1;
 #[cfg(all(feature = "grpc", feature = "host"))]
 pub mod host_v1;
+#[cfg(all(feature = "grpc", feature = "host"))]
+pub mod membership_v1;
 #[cfg(all(feature = "grpc", feature = "data"))]
 pub mod pdp_v1;
+#[cfg(all(feature = "grpc", feature = "host"))]
+pub mod stream_v1;
 #[cfg(all(feature = "grpc", feature = "control"))]
 pub mod v1;
 

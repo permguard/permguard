@@ -62,13 +62,13 @@ const SERVICES: [(&str, &str, &[&str]); 9] = [
         ],
     ),
     ("permguard.control.v1", "TenantFenceService", &[]),
-    ("permguard.host.v1", "GrantService", &[]),
+    ("permguard.membership.v1", "GrantService", &[]),
     // The memberships a space coordinates; the member's own calls the same service carries
     // (verification, sync, the `control` coordinator's replace and release, import gaps, the
     // sessions' view) and the plan of a revocation, whose run is the change, are no management
     // API.
     (
-        "permguard.host.v1",
+        "permguard.membership.v1",
         "MembershipService",
         &[
             "ListMembers",
@@ -101,9 +101,9 @@ const REVISED: [&str; 16] = [
     "permguard.authority.v1.IdentityService/AttachPermission",
     "permguard.authority.v1.IdentityService/DetachPermission",
     "permguard.control.v1.TenantFenceService/SetFence",
-    "permguard.host.v1.GrantService/SuspendGrant",
-    "permguard.host.v1.GrantService/ResumeGrant",
-    "permguard.host.v1.GrantService/RevokeGrant",
+    "permguard.membership.v1.GrantService/SuspendGrant",
+    "permguard.membership.v1.GrantService/ResumeGrant",
+    "permguard.membership.v1.GrantService/RevokeGrant",
 ];
 
 /// The changes that always name the revision they read: a zone's rename and deletion, and every
@@ -111,13 +111,13 @@ const REVISED: [&str; 16] = [
 const ALWAYS_REVISED: [&str; 9] = [
     "permguard.control.v1.ZoneCatalog/RenameZone",
     "permguard.control.v1.ZoneCatalog/DeleteZone",
-    "permguard.host.v1.MembershipService/ApproveMember",
-    "permguard.host.v1.MembershipService/RejectMember",
-    "permguard.host.v1.MembershipService/SuspendMember",
-    "permguard.host.v1.MembershipService/ResumeMember",
-    "permguard.host.v1.MembershipService/FenceMember",
-    "permguard.host.v1.MembershipService/ChangeMemberRecord",
-    "permguard.host.v1.MembershipService/AppraiseMember",
+    "permguard.membership.v1.MembershipService/ApproveMember",
+    "permguard.membership.v1.MembershipService/RejectMember",
+    "permguard.membership.v1.MembershipService/SuspendMember",
+    "permguard.membership.v1.MembershipService/ResumeMember",
+    "permguard.membership.v1.MembershipService/FenceMember",
+    "permguard.membership.v1.MembershipService/ChangeMemberRecord",
+    "permguard.membership.v1.MembershipService/AppraiseMember",
 ];
 
 /// The one list that is not a collection: an identity's assignments are a member of the identity,
@@ -315,7 +315,7 @@ fn the_grants_contract_carries_every_flag_of_host_members_grants() {
     let methods: BTreeSet<String> = methods(&set)
         .into_iter()
         .filter_map(|(rpc, ..)| {
-            rpc.strip_prefix("permguard.host.v1.GrantService/")
+            rpc.strip_prefix("permguard.membership.v1.GrantService/")
                 .map(str::to_owned)
         })
         .collect();
@@ -335,7 +335,7 @@ fn the_grants_contract_carries_every_flag_of_host_members_grants() {
     // `--prefix`, `--selector`, `--tasks`, `--approval`, `--auto-approve-limit`,
     // `--max-instances`, `--max-depth`, `--expires`, `--min-assurance`; `--space` is the token's
     // `aud`, never a field.
-    let create = message(&set, "permguard.host.v1.CreateGrantRequest");
+    let create = message(&set, "permguard.membership.v1.CreateGrantRequest");
     for (member, kind) in [
         ("prefix", Type::String),
         ("selector", Type::String),
@@ -356,7 +356,7 @@ fn the_grants_contract_carries_every_flag_of_host_members_grants() {
         Label::Repeated
     );
     assert!(field(create, "space").is_none(), "the space is the token's");
-    let grant = message(&set, "permguard.host.v1.Grant");
+    let grant = message(&set, "permguard.membership.v1.Grant");
     for member in [
         "grant_id",
         "parent",
@@ -374,7 +374,7 @@ fn the_grants_contract_carries_every_flag_of_host_members_grants() {
     ] {
         assert!(field(grant, member).is_some(), "Grant.{member}");
     }
-    let answer = message(&set, "permguard.host.v1.GrantResponse");
+    let answer = message(&set, "permguard.membership.v1.GrantResponse");
     for member in ["grants_affected", "memberships_affected"] {
         assert_eq!(
             field(answer, member)

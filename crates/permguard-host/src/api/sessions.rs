@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Membership sessions on the Peer API (`req1-iam-community.md` APIs, Memberships, Transport): the
-//! `IdentityService.PeerChannel` stream gets a [`Responder`] here, or the reason this listener
+//! `PeerSessionService.PeerChannel` stream gets a [`Responder`] here, or the reason this listener
 //! serves none.
 //!
 //! The stream is authenticated by its access token, verified by the transport for the
@@ -176,7 +176,7 @@ impl MembershipsApi {
     /// A session is bound to one connection and runs on the `PeerChannel` stream only.
     pub fn session_over_rest(&self) -> Refusal {
         unserveable(
-            "peer sessions run on the `permguard.host.v1.IdentityService/PeerChannel` stream, \
+            "peer sessions run on the `permguard.membership.v1.PeerSessionService/PeerChannel` stream, \
              never as separate requests",
         )
     }

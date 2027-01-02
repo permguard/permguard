@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The membership session, the coordinator's half (`req1-iam-community.md` Memberships): the
-//! stream the Peer API listener serves for `permguard.host.v1.IdentityService/PeerChannel`. The
+//! stream the Peer API listener serves for `permguard.membership.v1.PeerSessionService/PeerChannel`. The
 //! frames the member sends go to a [`Responder`] and its answers go back, until the session is
 //! refused or the member closes.
 //!
@@ -32,12 +32,12 @@ use permguard_host::session::{Frame, Responder};
 pub use permguard_outbound::channel::{HANDSHAKE, IDLE, MAX_MESSAGE_BYTES, channel_path};
 use permguard_outbound::channel::{QUEUE, Receiving, frame_of, refused, wire_of};
 
-use super::v1;
+use super::membership_v1;
 
 /// The frames a stream of `receiver` yields, as a response body.
 fn stream_of(
-    receiver: mpsc::Receiver<Result<v1::PeerFrame, tonic::Status>>,
-) -> BoxStream<v1::PeerFrame> {
+    receiver: mpsc::Receiver<Result<membership_v1::PeerFrame, tonic::Status>>,
+) -> BoxStream<membership_v1::PeerFrame> {
     Box::pin(Receiving(receiver))
 }
 
@@ -60,7 +60,7 @@ async fn in_pool<T: Send + 'static>(
 
 /// The frame a channel the pool did not serve ends with: `unavailable`, logged as a shed, or
 /// `internal` when the work did not finish.
-fn shed(refused: Refused) -> v1::PeerFrame {
+fn shed(refused: Refused) -> membership_v1::PeerFrame {
     let error = refused.refusal(super::PEER_COMPONENT);
     wire_of(Frame::Refusal {
         code: error.code().to_owned(),
@@ -73,7 +73,7 @@ async fn aborted(
     pool: &Blocking,
     responder: &Shared,
     reason: &'static str,
-    sender: &mpsc::Sender<Result<v1::PeerFrame, tonic::Status>>,
+    sender: &mpsc::Sender<Result<membership_v1::PeerFrame, tonic::Status>>,
 ) {
     let frame = match in_pool(pool, responder, move |responder| responder.abort(reason)).await {
         Ok(refusal) => refused(&refusal),
@@ -87,9 +87,9 @@ async fn aborted(
 /// is sent as its code, then the stream ends.
 pub(crate) fn respond(
     responder: Responder,
-    mut inbound: Streaming<v1::PeerFrame>,
+    mut inbound: Streaming<membership_v1::PeerFrame>,
     pool: Blocking,
-) -> BoxStream<v1::PeerFrame> {
+) -> BoxStream<membership_v1::PeerFrame> {
     let (sender, receiver) = mpsc::channel(QUEUE);
     let responder: Shared = Arc::new(Mutex::new(responder));
     tokio::spawn(async move {
@@ -191,8 +191,8 @@ pub(crate) fn respond(
 /// the member sends, or its closing, ends the watch; a refusal is sent as its code.
 async fn serve_watch(
     mut watch: Box<dyn permguard_host::session::Watching>,
-    inbound: &mut Streaming<v1::PeerFrame>,
-    sender: &mpsc::Sender<Result<v1::PeerFrame, tonic::Status>>,
+    inbound: &mut Streaming<membership_v1::PeerFrame>,
+    sender: &mpsc::Sender<Result<membership_v1::PeerFrame, tonic::Status>>,
 ) {
     let notify = Arc::new(tokio::sync::Notify::new());
     let waker = Arc::clone(&notify);

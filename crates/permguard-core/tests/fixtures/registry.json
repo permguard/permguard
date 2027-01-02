@@ -122,6 +122,7 @@
     "grpc.HOST_IDENTITY_SERVICE": "permguard.host.v1.IdentityService",
     "grpc.HOST_KEY_SERVICE": "permguard.host.v1.KeyService",
     "grpc.HOST_OPERATIONS_SERVICE": "permguard.host.v1.OperationsService",
+    "grpc.PEER_SESSION_SERVICE": "permguard.membership.v1.PeerSessionService",
     "grpc.POLICY_DECISION_POINT": "permguard.data.v1.PolicyDecisionPoint",
     "grpc.TEMPORAL_POLICY_DECISION_POINT": "permguard.data.v1.TemporalPolicyDecisionPoint",
     "input.CEDAR_ENTITIES_V1": "permguard.cedar.entities.v1",

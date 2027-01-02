@@ -3,7 +3,7 @@
 
 //! The membership session, the member's half (`req1-iam-community.md` Memberships, Transport, Who
 //! the server is): how a member space reaches the Control Plane it follows over
-//! `permguard.host.v1.IdentityService/PeerChannel`, one bidirectional stream per session, on one
+//! `permguard.membership.v1.PeerSessionService/PeerChannel`, one bidirectional stream per session, on one
 //! TLS 1.3 connection.
 //!
 //! ```text
@@ -56,8 +56,8 @@ use permguard_host::session::record::Operation;
 use permguard_host::session::{Frame, ProvedRings, check_proved, open_frame};
 use permguard_host_core::published::Verified;
 
-use permguard_contracts::host::v1;
-use permguard_contracts::host::v1::identity_service_client::IdentityServiceClient;
+use permguard_contracts::membership::v1;
+use permguard_contracts::membership::v1::peer_session_service_client::PeerSessionServiceClient;
 use permguard_outbound::channel::{
     HANDSHAKE, MAX_MESSAGE_BYTES, QUEUE, Receiving, frame_of, wire_of,
 };
@@ -176,11 +176,14 @@ impl Connection {
                 .map_err(|_| transport("the token is not one printable word"))?;
             request.metadata_mut().insert("authorization", value);
         }
-        let inbound = IdentityServiceClient::new(channel)
+        let inbound = PeerSessionServiceClient::new(channel)
             .max_decoding_message_size(MAX_MESSAGE_BYTES)
             .peer_channel(request)
             .await
             .map_err(|status| {
+                if status.code() == tonic::Code::Unimplemented {
+                    return PeerError::Refused(without_the_service());
+                }
                 let failure = permguard_peer_client::grpc::failure_of(status);
                 PeerError::Refused(answered(&failure.reason, &failure.detail))
             })?
@@ -730,6 +733,20 @@ fn unproved(
             "the endpoint `{address}` did not prove the coordinator `{identifier}`, and a \
              session moves to the next endpoint only when one cannot connect: {}",
             refusal.reason
+        ),
+    }
+}
+
+/// The refusal of a server whose Peer API does not hold the service of the sessions: it answers
+/// `UNIMPLEMENTED` and says nothing else, whether its Host keeps no memberships or its version
+/// names the service otherwise.
+fn without_the_service() -> Refusal {
+    Refusal {
+        code: codes::host::PEER_SESSIONS_UNSERVEABLE,
+        reason: format!(
+            "it serves no `{}`: it holds no memberships, or it runs another version of Permguard, \
+             and a member and its coordinator are updated together",
+            permguard_core::domains::grpc::PEER_SESSION_SERVICE
         ),
     }
 }

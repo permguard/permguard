@@ -1,9 +1,10 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The gRPC binding of the Operations API: `permguard.host.v1`, each served rpc one call into the
-//! facade, the same facade the REST routes call. An rpc of the contract no package serves yet is
-//! `UNIMPLEMENTED`, the protocol's own word for it, where REST has no route.
+//! The gRPC binding of the Operations API: `permguard.host.v1`, `permguard.membership.v1` and
+//! `permguard.stream.v1`, each served rpc one call into the facade, the same facade the REST routes
+//! call. An rpc of a contract no package serves yet is `UNIMPLEMENTED`, the protocol's own word for
+//! it, where REST has no route.
 
 use std::sync::Arc;
 
@@ -15,6 +16,8 @@ use permguard_host::api::{self, HostApi};
 use permguard_host::blocking::Blocking;
 
 use super::WIRE;
+use super::membership_v1;
+use super::membership_v1::peer_session_service_server::PeerSessionService;
 use super::v1;
 use super::v1::identity_service_server::IdentityService;
 use super::v1::key_service_server::KeyService;
@@ -137,22 +140,6 @@ impl ServedMemberships {
             .call_to_end(self.host.component(), &self.memberships, call)
             .await
             .map_err(|refusal| self.host.refuse(refusal))
-    }
-}
-
-/// What the rpcs of the identity reach: the Host's, and the memberships whose sessions the
-/// PeerChannel carries.
-#[derive(Clone)]
-pub struct ServedIdentity {
-    host: Served,
-    /// `None` on a Host that has none: it serves no PeerChannel.
-    memberships: Option<ServedMemberships>,
-}
-
-impl ServedIdentity {
-    /// The identity of `host`, its PeerChannel over `memberships` when it has them.
-    pub fn new(host: Served, memberships: Option<ServedMemberships>) -> Self {
-        Self { host, memberships }
     }
 }
 
@@ -431,8 +418,8 @@ fn delivered(answered: &api::peer_planes::Delivered) -> Answer<v1::DeliveryAck> 
 }
 
 #[tonic::async_trait]
-impl IdentityService for ServedIdentity {
-    type PeerChannelStream = tonic::codegen::BoxStream<v1::PeerFrame>;
+impl PeerSessionService for ServedMemberships {
+    type PeerChannelStream = tonic::codegen::BoxStream<membership_v1::PeerFrame>;
 
     /// A membership session (`req1-iam-community.md` Memberships, Transport): the stream's
     /// `authorization`, verified by the listener on its mutual TLS connection into the actor, is
@@ -440,7 +427,7 @@ impl IdentityService for ServedIdentity {
     /// before any frame is read.
     async fn peer_channel(
         &self,
-        request: Request<tonic::Streaming<v1::PeerFrame>>,
+        request: Request<tonic::Streaming<membership_v1::PeerFrame>>,
     ) -> Answer<Self::PeerChannelStream> {
         // Membership requests, joins, key registration and task sessions are the Peer API's,
         // `peer` on its own listener; the Operations API is for operators only.
@@ -450,11 +437,6 @@ impl IdentityService for ServedIdentity {
                  Operations API",
             ));
         }
-        let Some(memberships) = &self.memberships else {
-            return Err(Status::unimplemented(
-                "this Host has no memberships, whose sessions the PeerChannel carries",
-            ));
-        };
         let peer = request
             .extensions()
             .get::<Arc<permguard_core::PeerIdentity>>()
@@ -464,7 +446,7 @@ impl IdentityService for ServedIdentity {
             .get::<Arc<permguard_core::ChannelBinding>>()
             .cloned();
         let actor = permguard_transport::actor_of(request.extensions());
-        let responder = memberships
+        let responder = self
             .on_memberships(move |api| {
                 api.peer_responder(&actor, peer.as_deref(), binding.as_deref())
             })
@@ -475,13 +457,16 @@ impl IdentityService for ServedIdentity {
             self.host.pool.clone(),
         )))
     }
+}
 
+#[tonic::async_trait]
+impl IdentityService for Served {
     async fn get_identity(
         &self,
         request: Request<v1::GetIdentityRequest>,
     ) -> Answer<v1::GetIdentityResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let view = self.host.blocking(move |api| api.identity(&actor)).await?;
+        let view = self.blocking(move |api| api.identity(&actor)).await?;
         Ok(Response::new(v1::GetIdentityResponse {
             document: raw(&view.document)?,
             successions: view
@@ -498,35 +483,6 @@ impl IdentityService for ServedIdentity {
         }))
     }
 
-    async fn verify_identity(
-        &self,
-        request: Request<v1::VerifyIdentityRequest>,
-    ) -> Answer<v1::VerifyIdentityResponse> {
-        let actor = permguard_transport::actor_of(request.extensions());
-        let asked = request.into_inner();
-        let proved = self
-            .host
-            .awaited(move |api| async move {
-                api.verify_identity(
-                    &actor,
-                    permguard_host_core::operations::host::VerifyIdentity {
-                        address: asked.address,
-                        identifier: asked.identifier,
-                    },
-                )
-                .await
-            })
-            .await?;
-        Ok(Response::new(v1::VerifyIdentityResponse {
-            identifier: proved.identifier,
-            host_id: proved.host_id.hyphenated(),
-            epoch: proved.epoch,
-            fingerprint: proved.fingerprint,
-            first_fingerprint: proved.first_fingerprint,
-            verified: proved.verified,
-        }))
-    }
-
     async fn rotate_identity(
         &self,
         request: Request<v1::RotateIdentityRequest>,
@@ -538,7 +494,6 @@ impl IdentityService for ServedIdentity {
         );
         let asked = request.into_inner();
         let rotated = self
-            .host
             .awaited(move |api| async move {
                 api.rotate_identity(
                     &actor,
@@ -567,7 +522,6 @@ impl IdentityService for ServedIdentity {
         );
         let asked = request.into_inner();
         let planned = self
-            .host
             .awaited(move |api| async move {
                 api.plan_identity_reset(
                     &actor,
@@ -614,7 +568,6 @@ impl IdentityService for ServedIdentity {
         );
         let asked = request.into_inner();
         let done = self
-            .host
             .awaited(move |api| async move {
                 api.run_identity_reset(
                     &actor,
@@ -669,7 +622,6 @@ impl IdentityService for ServedIdentity {
         );
         let asked = request.into_inner();
         let planned = self
-            .host
             .awaited(move |api| async move {
                 api.plan_authority_trust(
                     &actor,
@@ -703,7 +655,6 @@ impl IdentityService for ServedIdentity {
         );
         let asked = request.into_inner();
         let trusted = self
-            .host
             .awaited(move |api| async move {
                 api.run_authority_trust(
                     &actor,
@@ -727,10 +678,7 @@ impl IdentityService for ServedIdentity {
         request: Request<v1::ListCredentialsRequest>,
     ) -> Answer<v1::ListCredentialsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let listed = self
-            .host
-            .blocking(move |api| api.credentials(&actor))
-            .await?;
+        let listed = self.blocking(move |api| api.credentials(&actor)).await?;
         Ok(Response::new(v1::ListCredentialsResponse {
             credentials: listed
                 .credentials
@@ -754,10 +702,7 @@ impl IdentityService for ServedIdentity {
         request: Request<v1::ListRingBindingsRequest>,
     ) -> Answer<v1::ListRingBindingsResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let bindings = self
-            .host
-            .blocking(move |api| api.ring_bindings(&actor))
-            .await?;
+        let bindings = self.blocking(move |api| api.ring_bindings(&actor)).await?;
         Ok(Response::new(v1::ListRingBindingsResponse {
             bindings: bindings
                 .bindings

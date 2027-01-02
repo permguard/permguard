@@ -67,6 +67,52 @@
         "x-grpc-message": null,
         "x-grpc-note": "The access gate runs on the HTTP listener only; it has no gRPC body."
       },
+      "HostWireError": {
+        "type": "object",
+        "properties": {
+          "class": {
+            "type": "string",
+            "enum": [
+              "validation",
+              "conflict",
+              "not_found",
+              "unavailable",
+              "internal"
+            ],
+            "description": "Which kind of thing went wrong; fixes the HTTP status: 400, 409, 404, 503, 500.",
+            "x-grpc-field": null,
+            "x-grpc-note": "gRPC carries the class as the `permguard-error-class` metadata of the status."
+          },
+          "code": {
+            "type": "string",
+            "description": "The stable name of the exact condition; the Operations API's own codes are owned by 7-contracts/8-contract-operations-peer-apis.md.",
+            "x-grpc-field": null,
+            "x-grpc-note": "gRPC carries the code as the `permguard-error-code` metadata of the status."
+          },
+          "message": {
+            "type": "string",
+            "description": "One sentence for a person.",
+            "x-grpc-field": null,
+            "x-grpc-note": "The gRPC status message."
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Beside a `conflict`: the current revision, so the caller can read, decide and retry. Absent otherwise.",
+            "x-grpc-field": null,
+            "x-grpc-note": "gRPC carries it as the `permguard-revision` metadata of a `FAILED_PRECONDITION` status."
+          }
+        },
+        "required": [
+          "class",
+          "code",
+          "message"
+        ],
+        "additionalProperties": false,
+        "description": "A refusal of the Operations API: the shared `{class, code, message}`, and the current revision beside a conflict (the common envelope's *errors*).",
+        "x-grpc-message": null,
+        "x-grpc-note": "gRPC answers a refusal with a status whose metadata carries `permguard-error-class`, `permguard-error-code` and, beside a conflict, `permguard-revision`; no proto message carries the fields."
+      },
       "Jwk": {
         "type": "object",
         "properties": {
@@ -214,7 +260,7 @@
             }
           }
         ],
-        "description": "What every change of a management API answers (Management APIs): how far it went. `propagation` claims no reach it has not proved: `bounded_at` comes with `bounded`, and only with it. Every package that serves a management API declares the message, `permguard.authority.v1.ManagementAnswer` and `permguard.control.v1.ManagementAnswer`, with these fields.",
+        "description": "What every change of a management API answers (Management APIs): how far it went. `propagation` claims no reach it has not proved: `bounded_at` comes with `bounded`, and only with it. Every package that serves a management API declares the message, `permguard.authority.v1.ManagementAnswer`, `permguard.control.v1.ManagementAnswer` and `permguard.membership.v1.ManagementAnswer`, with these fields.",
         "x-grpc-message": null,
         "x-grpc-note": "one shape for every package: each declares its own `ManagementAnswer` with these fields, which the management API contract test holds equal"
       }

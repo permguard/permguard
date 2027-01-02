@@ -3034,7 +3034,7 @@ impl MembershipsApi {
             ErrorClass::Unavailable,
             codes::host::PEER_SESSIONS_UNSERVEABLE,
             "an enrollment runs inside a peer session, operation `enroll`, on the \
-             `permguard.host.v1.IdentityService/PeerChannel` stream, never as a request of its own",
+             `permguard.membership.v1.PeerSessionService/PeerChannel` stream, never as a request of its own",
         )
     }
 
@@ -3045,7 +3045,7 @@ impl MembershipsApi {
             ErrorClass::Unavailable,
             codes::host::PEER_SESSIONS_UNSERVEABLE,
             "a task session runs inside a peer session, operation `task`, on the \
-             `permguard.host.v1.IdentityService/PeerChannel` stream, opened by its lease request",
+             `permguard.membership.v1.PeerSessionService/PeerChannel` stream, opened by its lease request",
         )
     }
 

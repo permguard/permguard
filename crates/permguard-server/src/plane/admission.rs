@@ -39,8 +39,10 @@ use super::routes::{Routes, Served};
 
 /// The contracts of what the server itself serves, on the Host's own surfaces and on every
 /// Plane's: each Plane brings its own ([`PlaneModule::contracts`]).
-pub const CONTRACTS: [&str; 3] = [
+pub const CONTRACTS: [&str; 5] = [
     include_str!("../../../../contracts/openapi/host.json"),
+    include_str!("../../../../contracts/openapi/membership.json"),
+    include_str!("../../../../contracts/openapi/streams.json"),
     include_str!("../../../../contracts/openapi/health.json"),
     include_str!("../../../../contracts/openapi/discovery.json"),
 ];

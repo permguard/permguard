@@ -381,11 +381,12 @@ pub mod grpc {
     pub const POLICY_DECISION_POINT: &str = "permguard.data.v1.PolicyDecisionPoint";
     pub const TEMPORAL_POLICY_DECISION_POINT: &str =
         "permguard.data.v1.TemporalPolicyDecisionPoint";
-    /// The services the Operations API serves (WP-2.5); membership and evidence
-    /// arrive with their packages.
+    /// The services of every Host's Operations API (WP-2.5) named where no generated stub is linked.
     pub const HOST_IDENTITY_SERVICE: &str = "permguard.host.v1.IdentityService";
     pub const HOST_KEY_SERVICE: &str = "permguard.host.v1.KeyService";
     pub const HOST_OPERATIONS_SERVICE: &str = "permguard.host.v1.OperationsService";
+    /// The channel between two Hosts, on the Peer API: a membership's sessions.
+    pub const PEER_SESSION_SERVICE: &str = "permguard.membership.v1.PeerSessionService";
     /// The Authority Plane's services (`2-security/8`).
     pub const AUTHORITY_PLANE: &str = "permguard.authority.v1.AuthorityPlane";
     pub const AUTHORITY_TOKEN_SERVICE: &str = "permguard.authority.v1.TokenService";
@@ -803,6 +804,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
             "grpc.HOST_OPERATIONS_SERVICE",
             grpc::HOST_OPERATIONS_SERVICE,
         ),
+        ("grpc.PEER_SESSION_SERVICE", grpc::PEER_SESSION_SERVICE),
     ]
 }
 

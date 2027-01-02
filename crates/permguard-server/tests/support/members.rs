@@ -390,6 +390,28 @@ pub async fn peer_api_in(
     address: &str,
     pool: permguard_host::blocking::Blocking,
 ) -> Surface {
+    peer_listener(
+        permguard_server::host_api::peer_routes(
+            Arc::clone(api.host()),
+            Some(api),
+            Disclosure::Full,
+            pool,
+        ),
+        trusted,
+        credential,
+        address,
+    )
+    .await
+}
+
+/// A Peer API at `address` that answers `routes` and nothing else, showing `credential`, its
+/// tokens verified at `trusted`.
+pub async fn peer_listener(
+    routes: permguard_server::plane::Routes,
+    trusted: &Trusted,
+    credential: &WorkloadCredential,
+    address: &str,
+) -> Surface {
     let credentials = Arc::new(
         permguard_transport::Credentials::new(vec![ServedCredential {
             identifier: credential.identifier.clone(),
@@ -401,23 +423,13 @@ pub async fn peer_api_in(
         }])
         .expect("the credential is served"),
     );
-    Surface::listener(
-        "peer-api",
-        address,
-        permguard_server::host_api::peer_routes(
-            Arc::clone(api.host()),
-            Some(api),
-            Disclosure::Full,
-            pool,
-        )
-        .into_router(),
-    )
-    .credentials(credentials)
-    .authenticator(Some(trusted.authenticator()))
-    .streaming([permguard_server::host_api::peer::channel_path()])
-    .start()
-    .await
-    .expect("the Peer API binds")
+    Surface::listener("peer-api", address, routes.into_router())
+        .credentials(credentials)
+        .authenticator(Some(trusted.authenticator()))
+        .streaming([permguard_server::host_api::peer::channel_path()])
+        .start()
+        .await
+        .expect("the Peer API binds")
 }
 
 /// Enrolls the Host of `identity` at `registrations`, again once its identity rotated, and

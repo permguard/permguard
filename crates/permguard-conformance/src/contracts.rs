@@ -16,6 +16,19 @@ pub mod host_v1 {
     pub use permguard_contracts::host::v1::*;
 }
 
+/// The generated halves of the memberships, the grants and the channel between Hosts,
+/// `permguard.membership.v1`.
+#[allow(clippy::all, missing_docs)]
+pub mod membership_v1 {
+    pub use permguard_contracts::membership::v1::*;
+}
+
+/// The generated halves of the stream reads, `permguard.stream.v1`.
+#[allow(clippy::all, missing_docs)]
+pub mod stream_v1 {
+    pub use permguard_contracts::stream::v1::*;
+}
+
 /// The generated client half of the Authority Plane, `permguard.authority.v1`.
 #[allow(clippy::all, missing_docs)]
 pub mod authority_v1 {
