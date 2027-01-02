@@ -18,6 +18,10 @@
 //! `material.refused`, recorded as any change of it and shown by `get`, until a bundle is kept
 //! again.
 //!
+//! A CRL there is no room for, in the document every Host reads or in its source's audit record, is
+//! not kept either, and the source keeps why the same way; but it revokes what it lists: the key of
+//! each certificate given a token is denied, and its tokens end (Revocation, Certificate revoked).
+//!
 //! A fetch that fails, its answer refused, unreachable or past its bounds, or what it read not
 //! kept, is recorded on its source the same way, `material.fetch_failed` by the address it reads,
 //! with why and since when, once for each reason ([`Authority::keep_failed`]); the next fetch of
@@ -29,7 +33,7 @@
 
 use permguard_authority_contract::management::{IdentitySourceAnswer, Jwks};
 use permguard_core::idempotency::Idempotency;
-use permguard_host::operations::mutation::{Applied, Failure};
+use permguard_host::operations::mutation::{Applied, Applying, Failure};
 
 use super::Authority;
 use super::ChangeError;
@@ -42,6 +46,7 @@ use crate::identity_sources::settings::{
 };
 use crate::identity_sources::{DOMAIN, IdentitySource, OIDC, SourceState, actions};
 use crate::ports::IdentitySourcesChange;
+use crate::revocations::{Revoked, Standing};
 use permguard_host_core::x509;
 
 /// What storing a fetch did.
@@ -54,8 +59,9 @@ pub enum Kept {
     /// The source changed meanwhile, or is gone: what was read is of no use.
     Stale,
     /// A bundle whose roots another source holds, or of whose chain another tenant's holds a CA
-    /// (One CA, one source): the one held serves, and why is kept on the source, as a failing
-    /// fetch it is, its `refused` and its `fetch_failed` of that address.
+    /// (One CA, one source), or a CRL there is no room for, whose certificates are revoked all the
+    /// same: the one held serves, and why is kept on the source, as a failing fetch it is, its
+    /// `fetch_failed` of that address, and for a bundle its `refused`.
     Refused(String),
 }
 
@@ -233,6 +239,20 @@ pub fn merged(
     }
 }
 
+/// What was read and is not kept ([`Authority::refuse_read`]).
+struct Unkept<'a> {
+    /// The source as it stands.
+    before: &'a IdentitySource,
+    /// What the fetcher read for it before.
+    held: Material,
+    url: &'a str,
+    why: String,
+    /// Whether it is a bundle, which the source keeps as its `refused` too.
+    bundle: bool,
+    /// What it revokes all the same: the standing it gives, and the keys it denies.
+    revoking: Option<(Standing, Vec<Revoked>)>,
+}
+
 impl Authority {
     /// What follows `answer`, a create or an update of a source of `tenant` committed, for its
     /// JWKS: an `active` `oidc` source holding none, as a create leaves it and an update of its
@@ -345,8 +365,10 @@ impl Authority {
     /// or a CA of whose chain another tenant's holds, is refused, and why is recorded on the
     /// source the same way, once for each reason, the bundle held serving; the next bundle kept,
     /// or the one held read again, clears it. A failed fetch of `url` the source keeps is cleared
-    /// the same way, by what is read from `url` kept or read again unchanged (SEC-072). What is
-    /// not kept says whether the answer's checks refused it or the platform did not store it.
+    /// the same way, by what is read from `url` kept or read again unchanged (SEC-072). A CRL that
+    /// passes its checks and has no room is refused the same way, once what it lists is revoked.
+    /// What is not kept says whether the answer's checks refused it or the platform did not store
+    /// it.
     pub fn keep_fetched(
         &self,
         fetched_from: &IdentitySource,
@@ -440,67 +462,50 @@ impl Authority {
                     if matches!(read, Read::Bundle(_))
                         && let Err(why) = check::fetched_roots(&after, &all, &self.kinds)
                     {
-                        // Recorded as a refused bundle and as a failed fetch of its address, each
-                        // once for its reason.
-                        let refused = match &held_material.refused {
-                            Some(refused) if refused.reason == why => None,
-                            _ => Some(RefusedMaterial {
-                                at: now,
-                                reason: why.clone(),
-                            }),
-                        };
-                        let failed_reason = FailedFetch::reason_of(&why);
-                        let failed = match held_material.fetch_failed.get(url) {
-                            Some(failed) if failed.reason == failed_reason => None,
-                            _ => Some(FailedFetch {
-                                at: now,
-                                reason: failed_reason,
-                            }),
-                        };
-                        if refused.is_none() && failed.is_none() {
-                            return unchanged(Kept::Refused(why));
-                        }
-                        let mut marking = held_material;
-                        if let Some(refused) = refused {
-                            marking.refused = Some(refused);
-                        }
-                        if let Some(failed) = failed {
-                            marking.fetch_failed.insert(url.to_owned(), failed);
-                        }
-                        let marked = with(marking)?;
-                        self.record_sources(
+                        return self.refuse_read(
                             applying,
                             &principal,
-                            &[(Some(&before), &marked)],
-                            None,
-                            &[],
-                        )?;
-                        let revision = self
-                            .identity_sources
-                            .change(
-                                Some(applying),
-                                IdentitySourcesChange {
-                                    written: vec![marked],
-                                    removed: Vec::new(),
-                                },
-                                &principal,
-                                now,
-                            )
-                            .map_err(backend_failure)?;
-                        return Ok(Applied {
-                            revision,
-                            target: Some(key.clone()),
-                            value: Kept::Refused(why),
-                        });
+                            Unkept {
+                                before: &before,
+                                held: held_material,
+                                url,
+                                why,
+                                bundle: true,
+                                revoking: None,
+                            },
+                            now,
+                        );
                     }
-                    // Past what a Host reads, the material is refused and the last good one
-                    // serves, as for any failing fetch: its own source only.
+                    // Past what a Host reads, or what its record takes, the material is refused and
+                    // the last good one serves, as for any failing fetch: its own source only.
                     let identities = self.identities.all().map_err(|error| {
                         Failure::Refused(ChangeError::Unavailable(error.to_string()))
                     })?;
-                    self.fits_published((&held, &identities), (&all, &identities))
-                        .map_err(checked)?;
+                    let no_room = self
+                        .fits_published((&held, &identities), (&all, &identities))
+                        .and_then(|()| crate::identity_sources::fits_its_record(&after))
+                        .err();
+                    if let Some(why) = &no_room
+                        && !matches!(read, Read::Crl(_))
+                    {
+                        return Err(checked(why.clone()));
+                    }
                     let (standing, denied) = self.denials(&all, now)?;
+                    if let Some(why) = no_room {
+                        return self.refuse_read(
+                            applying,
+                            &principal,
+                            Unkept {
+                                before: &before,
+                                held: held_material,
+                                url,
+                                why,
+                                bundle: false,
+                                revoking: Some((standing, denied)),
+                            },
+                            now,
+                        );
+                    }
                     self.record_sources(
                         applying,
                         &principal,
@@ -551,6 +556,101 @@ impl Authority {
             self.follow_identity_sources();
         }
         Ok(kept)
+    }
+
+    /// Keeps of `unkept` why it is not kept, as a failed fetch of its address, and as its `refused`
+    /// for a bundle, each once for its reason, and what it revokes. Nothing is written when the
+    /// source says it already and nothing is left to revoke.
+    fn refuse_read(
+        &self,
+        applying: &Applying<'_>,
+        principal: &str,
+        unkept: Unkept<'_>,
+        now: u64,
+    ) -> Result<Applied<Kept>, Failure<ChangeError>> {
+        let Unkept {
+            before,
+            held: mut marking,
+            url,
+            why,
+            bundle,
+            revoking,
+        } = unkept;
+        let mut marked = false;
+        if bundle
+            && marking
+                .refused
+                .as_ref()
+                .is_none_or(|refused| refused.reason != why)
+        {
+            marking.refused = Some(RefusedMaterial {
+                at: now,
+                reason: why.clone(),
+            });
+            marked = true;
+        }
+        let reason = FailedFetch::reason_of(&why);
+        if marking
+            .fetch_failed
+            .get(url)
+            .is_none_or(|failed| failed.reason != reason)
+        {
+            marking
+                .fetch_failed
+                .insert(url.to_owned(), FailedFetch { at: now, reason });
+            marked = true;
+        }
+        let after = IdentitySource {
+            material: marking
+                .kept()
+                .map_err(|why| Failure::Refused(ChangeError::Invalid(why)))?,
+            ..before.clone()
+        };
+        // A source whose record has no room for why keeps what it says, and what is revoked is
+        // revoked all the same: the log tells why.
+        let written: Vec<IdentitySource> = (marked
+            && crate::identity_sources::fits_its_record(&after).is_ok())
+        .then_some(after)
+        .into_iter()
+        .collect();
+        let (standing, denied) = revoking.unzip();
+        let denied = denied.unwrap_or_default();
+        if !written.is_empty() || !denied.is_empty() {
+            let changes: Vec<_> = written.iter().map(|after| (Some(before), after)).collect();
+            self.record_sources(applying, principal, &changes, None, &denied)?;
+            self.deny_keys(applying, &denied, principal, now)?;
+        }
+        if !written.is_empty() {
+            self.identity_sources
+                .change(
+                    Some(applying),
+                    IdentitySourcesChange {
+                        written,
+                        removed: Vec::new(),
+                    },
+                    principal,
+                    now,
+                )
+                .map_err(backend_failure)?;
+        }
+        if let Some(standing) = standing {
+            let revoked = self.revoke_standing(&standing, principal, now)?;
+            if revoked.count > 0 || !denied.is_empty() {
+                tracing::info!(
+                    event.name = "authority.crl_unkept_revokes",
+                    component = crate::COMPONENT,
+                    identity_source = %before.reference(),
+                    keys_denied = denied.len(),
+                    tokens_revoked = revoked.count,
+                    "a CRL there is no room for is not kept, and what it lists is revoked"
+                );
+            }
+        }
+        Ok(Applied {
+            revision: self.identity_sources.revision().map_err(backend_failure)?,
+            target: Some(before.reference().key()),
+            value: Kept::Refused(why),
+        })
     }
 
     /// Records on `fetched_from`, the source as it stood when the fetch was planned, that its fetch

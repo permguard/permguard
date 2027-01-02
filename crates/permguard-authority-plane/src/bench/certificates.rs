@@ -11,7 +11,7 @@
 
 use super::revocations::{fact_uint, replayed};
 use super::*;
-use crate::identity_sources::settings::MAX_CRL_BYTES;
+use crate::identity_sources::settings::{MAX_CRL_BYTES, Material};
 use crate::revocations::Revoked;
 use crate::tokens::{Listed, SeenCertificate};
 use permguard_host_core::x509;
@@ -425,6 +425,150 @@ fn sec_008_a_crl_read_at_its_address_denies_the_key_of_a_certificate_whose_token
         &bench.ca.issue_key(DP, &key),
         "a new certificate of the denied key",
     );
+}
+
+/// D-053: a fetched CRL the published document has no room for is not kept, and its source says so,
+/// but what it lists is revoked: the key of each certificate that got a token is denied and its
+/// tokens end. Read again it writes nothing more, until a certificate it lists gets a token under
+/// the CRL held; the next CRL that fits is kept, and a serial it no longer lists stays denied.
+#[test]
+fn sec_008_a_crl_past_what_a_host_reads_denies_the_keys_it_lists_and_is_not_kept() {
+    const URL: &str = "https://pki.acme.com/acme-ca.crl";
+
+    let bench = bench("crl-past-what-a-host-reads");
+    bench.seed(identity(
+        DP,
+        &[(CP, &["data-plane-member@plane/control/*"])],
+    ));
+    // What the Hosts' identity admits is published: two long CRLs leave no room for a third.
+    let filling = Ca::new("filling CA", None);
+    let crl = serde_json::json!({ "pem": filling.crl_pem_listing(11_000) });
+    bench
+        .authority
+        .create_identity_source(
+            &operator(),
+            "platform",
+            write(source_body(
+                "filling",
+                "x509",
+                serde_json::json!({ "anchor": { "pem": filling.pem() }, "crl": vec![crl; 2] }),
+            )),
+        )
+        .expect("within what a Host reads");
+    bench.admits_hosts(&["acme-ca", "filling"]);
+    let mut fetched = x509_source(Tenant::Platform, "acme-ca", &bench.ca);
+    fetched
+        .settings
+        .insert("crl".to_owned(), serde_json::json!([{ "url": URL }]));
+    bench.trust(&fetched);
+    let held = || {
+        bench
+            .authority
+            .identity_sources()
+            .get(&SourceRef {
+                tenant: Tenant::Platform,
+                name: "acme-ca".to_owned(),
+            })
+            .expect("read")
+            .expect("held")
+    };
+    let material = || Material::of(&held()).expect("its material");
+    let listing = |revoked: &[&[u8]], issued: i32| {
+        x509::pem_crl(&bench.ca.crl_pem_between(revoked, issued, 9999)).expect("a CRL")
+    };
+    let keep = |crl: &[u8]| {
+        bench
+            .authority
+            .keep_fetched(&held(), URL, crate::fetcher::Read::Crl(crl.to_vec()))
+            .expect("judged")
+    };
+    let written = || {
+        let records: usize = ["plane/authority", "plane/authority/tenant/platform"]
+            .iter()
+            .flat_map(|resource| {
+                [
+                    crate::identity_sources::actions::RECORDED,
+                    crate::authority::actions::REVOCATION_RECORDED,
+                ]
+                .map(|action| bench.recorded(resource, action).len())
+            })
+            .sum();
+        (
+            bench.authority.identity_sources().revision().expect("read"),
+            bench.authority.revocations().revision().expect("read"),
+            records,
+        )
+    };
+    let valid = || {
+        let live = bench.tokens.live_tokens(now()).expect("read");
+        live.iter()
+            .filter(|token| token.status == crate::tokens::status::VALID)
+            .count()
+    };
+
+    let first = listing(&[], 2021);
+    assert_eq!(keep(&first), crate::authority::Kept::Stored { revoked: 0 });
+    let (seen, seen_key) = bench.ca.issue(DP);
+    let (unseen, unseen_key) = bench.ca.issue(DP);
+    bench.issue(&presenting(&seen)).expect("a token");
+    assert_eq!(valid(), 1);
+
+    // Enough entries to pass what is left, and two certificates in all.
+    let entries: Vec<&[u8]> = [seen.as_slice(), unseen.as_slice()]
+        .into_iter()
+        .cycle()
+        .take(5_000)
+        .collect();
+    let long = listing(&entries, 2022);
+    let crate::authority::Kept::Refused(why) = keep(&long) else {
+        panic!("the published document has no room for it");
+    };
+    assert!(why.contains("past what a Host reads"), "{why}");
+    let key_of = |certificate: &[u8]| proof_of(certificate, &bench.ca).key.expect("a key");
+    let denied_keys =
+        || -> Vec<String> { denied(&bench).into_iter().map(|(key, ..)| key).collect() };
+    assert_eq!(denied_keys(), [key_of(&seen)]);
+    assert_eq!(valid(), 0, "the token of the certificate it lists ended");
+    refused(
+        &bench,
+        &bench.ca.issue_key(DP, &seen_key),
+        "a new certificate of the denied key",
+    );
+    let pem = |der: &[u8]| crate::identity_sources::settings::crl_pem(der);
+    assert_eq!(material().crls[URL], pem(&first), "the one held stays");
+    assert_eq!(
+        material().fetch_failed[URL].reason,
+        crate::identity_sources::settings::FailedFetch::reason_of(&why),
+        "its source says why it was not taken"
+    );
+
+    // Read again, as at every fetch: nothing is written.
+    let before = written();
+    assert_eq!(keep(&long), crate::authority::Kept::Refused(why.clone()));
+    assert_eq!(written(), before);
+
+    // A certificate never seen is judged by the CRL held; the CRL read denies it once it was seen.
+    bench.issue(&presenting(&unseen)).expect("a token");
+    assert_eq!(keep(&long), crate::authority::Kept::Refused(why));
+    let mut both = vec![key_of(&seen), key_of(&unseen)];
+    both.sort();
+    let mut keys = denied_keys();
+    keys.sort();
+    assert_eq!(keys, both);
+    assert_eq!(valid(), 0);
+
+    // One that fits is kept, and what it no longer lists stays denied.
+    let short = listing(&[], 2023);
+    assert_eq!(keep(&short), crate::authority::Kept::Stored { revoked: 0 });
+    assert_eq!(material().crls[URL], pem(&short));
+    assert!(material().fetch_failed.is_empty());
+    for key in [&seen_key, &unseen_key] {
+        refused(
+            &bench,
+            &bench.ca.issue_key(DP, key),
+            "a new certificate of a denied key",
+        );
+    }
 }
 
 /// The same once every list is retired with its tokens, as a restore for disaster recovery does,
@@ -1243,6 +1387,15 @@ mod sec_042_on_postgresql {
         super::super::on_postgresql(
             "sec_008_a_certificate_given_a_token_is_recorded_and_an_svid_is_not_on_postgresql",
             super::sec_008_a_certificate_given_a_token_is_recorded_and_an_svid_is_not,
+        );
+    }
+
+    #[test]
+    fn sec_008_a_crl_past_what_a_host_reads_denies_the_keys_it_lists_and_is_not_kept_on_postgresql()
+    {
+        super::super::on_postgresql(
+            "sec_008_a_crl_past_what_a_host_reads_denies_the_keys_it_lists_and_is_not_kept_on_postgresql",
+            super::sec_008_a_crl_past_what_a_host_reads_denies_the_keys_it_lists_and_is_not_kept,
         );
     }
 

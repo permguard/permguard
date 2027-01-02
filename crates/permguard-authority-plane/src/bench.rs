@@ -1089,6 +1089,30 @@ impl Bench {
             .collect()
     }
 
+    /// Writes the identity of every Host of the deployment, which `sources` of `platform` prove: a
+    /// Host reads each of them in the published document.
+    fn admits_hosts(&self, sources: &[&str]) {
+        let mut hosts = administrator(
+            "permguard://acme.com/global/eu-west-1/platform/host/",
+            sources,
+        );
+        hosts.name = "hosts".to_owned();
+        hosts.subject = None;
+        hosts.assignments.clear();
+        self.authority
+            .identities()
+            .change(
+                None,
+                crate::ports::IdentitiesChange {
+                    written: vec![hosts],
+                    removed: Vec::new(),
+                },
+                "bench",
+                now(),
+            )
+            .expect("the hosts' identity");
+    }
+
     fn issue(&self, request: &TokenRequest) -> Result<serde_json::Value, TokenRefusal> {
         self.authority
             .issue_token(request, "192.0.2.1")
@@ -1746,26 +1770,7 @@ fn a_tenant_holds_a_bounded_number_of_sources() {
 #[test]
 fn a_change_that_would_publish_past_the_document_s_limit_is_refused_at_write() {
     let bench = bench("published-bound");
-    let mut hosts = administrator(
-        "permguard://acme.com/global/eu-west-1/platform/host/",
-        &["acme-ca"],
-    );
-    hosts.name = "hosts".to_owned();
-    hosts.subject = None;
-    hosts.assignments.clear();
-    bench
-        .authority
-        .identities()
-        .change(
-            None,
-            crate::ports::IdentitiesChange {
-                written: vec![hosts],
-                removed: Vec::new(),
-            },
-            "bench",
-            now(),
-        )
-        .expect("the hosts' identity");
+    bench.admits_hosts(&["acme-ca"]);
     let before = bench
         .authority
         .identity_sources_document()

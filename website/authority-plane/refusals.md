@@ -82,6 +82,8 @@ The document carries a CRL in base64 twice: a revoked certificate takes some 70 
 A change that would pass the limit is refused `invalid_argument`, `400`, and nothing of it is written: a source, or an identity that admits one.
 The refusal says how large the document would be, the limit and the way out.
 A CRL the Authority Plane fetches and that would pass it is not kept: the one held stays in force until its bound, and `permguard authority identity-sources get` shows why in `fetch_failed`.
+It revokes all the same: the key of each certificate it lists that got a token is denied, and the tokens of that certificate end.
+A certificate this Authority Plane never gave a token is judged by the CRL held, so one that only the new CRL lists may still get a first token: the next fetch of that CRL ends it and denies its key.
 A change that makes the document smaller is never refused for it.
 
 - **Give the Hosts and the Planes a CA of their own**, in a source of its own: its CRL lists their certificates alone.
