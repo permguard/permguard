@@ -849,12 +849,13 @@ impl TokenStore for PostgresTokens {
                     &[&row.get::<_, Vec<u8>>(0), &plane],
                 )?;
             }
-            // The JWTs' `jti`s past their end: refused at `/token` by their `exp` whatever is kept.
+            // The JWTs' `jti`s a clock skew past their end: an instance whose clock is behind this
+            // one's refuses the JWTs by their `exp` too, whatever is kept.
             unit.execute(
                 "DELETE FROM permguard_authority_assertions WHERE plane_id = $1 AND until <= $2",
-                &[&plane, &kept(now)?],
+                &[&plane, &kept(now.saturating_sub(CLOCK_SKEW))?],
             )?;
-            // The certificates past their end: refused at `/token` by their `notAfter`.
+            // The certificates past their end, which is a clock skew past their `notAfter`.
             unit.execute(
                 "DELETE FROM permguard_authority_certificates WHERE plane_id = $1 AND until <= $2",
                 &[&plane, &kept(now)?],

@@ -407,7 +407,7 @@ impl Assertion {
         })
     }
 
-    /// Until when its `jti` is kept spent: its `exp` and the leeway, past which it is refused at
+    /// Until when its `jti` counts as spent: its `exp` and the leeway, past which it is refused at
     /// step 7 whatever the cache holds.
     pub fn spent_until(&self) -> u64 {
         self.exp.saturating_add(LEEWAY)

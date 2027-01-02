@@ -1032,6 +1032,12 @@ impl Authority {
         })
     }
 
+    /// Where the tokens and what changes them take their turns.
+    #[cfg(test)]
+    pub(crate) fn issuing(&self) -> &Issuing {
+        &self.issuing
+    }
+
     pub(crate) fn now(&self) -> u64 {
         self.time.now_secs()
     }

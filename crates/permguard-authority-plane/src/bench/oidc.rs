@@ -870,6 +870,86 @@ fn sec_064_one_jwt_presented_twice_at_once_gets_one_token() {
     );
 }
 
+/// SEC-064: an issue judges by the time at which its turn came, not by the one at which it was
+/// asked. While a change holds the turn for 100 seconds of the clock, a JWT that ends meanwhile, its
+/// leeway too, is refused expired, and the token of one still in force is dated, and lives, from
+/// its turn.
+fn sec_064_an_issue_judges_by_the_time_of_its_turn() {
+    use permguard_core::time::{Clock, ManualClock};
+    use permguard_host::time::{ManualMonotonic, Monotonic};
+
+    const WAITED: u64 = 100;
+    let start = now();
+    let (wall, monotonic) = (
+        Arc::new(ManualClock::at(i64::try_from(start).expect("a time"))),
+        Arc::new(ManualMonotonic::default()),
+    );
+    let bench = bench_at(
+        "oidc-waited",
+        AssuranceProfile::Development,
+        Authorization::permissive(),
+        Arc::new(TimeGuard::new(
+            Arc::clone(&wall) as Arc<dyn Clock>,
+            Arc::clone(&monotonic) as Arc<dyn Monotonic>,
+            std::time::Duration::from_secs(30),
+        )),
+    );
+    let key = IssuerKey::new("k-2026-12", "ES256");
+    bench.trust(&corp_idp(&[&key], 60));
+    bench.seed(lucia());
+    let request = |jti: &str, lifetime: u64| {
+        let jwt = key.jwt("user/lucia", jti, start, lifetime);
+        Prover::new().proving(&bench, &asserting(&jwt, DP))
+    };
+    let (ending, lasting) = (request("j-ending", 30), request("j-lasting", 300));
+    let authority = &bench.authority;
+    let (ended, lasted) = std::thread::scope(|scope| {
+        let (ended, lasted) = bench.beside_a_change(|| {
+            let waiting = [&ending, &lasting]
+                .map(|request| scope.spawn(move || authority.issue_token(request, "192.0.2.1")));
+            // Long enough for both to have been asked, and to wait for their turn.
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            assert!(waiting.iter().all(|issue| !issue.is_finished()), "in turn");
+            wall.jump(i64::try_from(WAITED).expect("a time"));
+            monotonic.advance(std::time::Duration::from_secs(WAITED));
+            let [ended, lasted] = waiting;
+            (ended, lasted)
+        });
+        (
+            ended.join().expect("joined"),
+            lasted.join().expect("joined"),
+        )
+    });
+    refused_for(
+        &ended.expect_err("the JWT ended while its issue waited"),
+        codes::iam::ASSERTION_EXPIRED,
+    );
+    let lasted = lasted.expect("a token");
+    let token = claims_of(&lasted.answer.access_token);
+    assert_eq!(
+        (token["iat"].as_u64(), token["exp"].as_u64()),
+        (
+            Some(start + WAITED),
+            Some(start + WAITED + crate::authority::DEFAULT_LIFETIME)
+        ),
+        "dated at its turn"
+    );
+    assert_eq!(lasted.answer.expires_in, crate::authority::DEFAULT_LIFETIME);
+}
+
+#[test]
+fn sec_064_an_issue_judges_by_the_time_of_its_turn_on_a_volume() {
+    sec_064_an_issue_judges_by_the_time_of_its_turn();
+}
+
+#[test]
+fn sec_064_an_issue_judges_by_the_time_of_its_turn_on_postgresql() {
+    on_postgresql(
+        "sec_064_an_issue_judges_by_the_time_of_its_turn_on_postgresql",
+        sec_064_an_issue_judges_by_the_time_of_its_turn,
+    );
+}
+
 /// SEC-064 on `postgresql-s3`: a source holding 100 000 unexpired `jti`s is refused
 /// `rate_limited`, never admitted unchecked, while another source of the same issuer, another
 /// tenant's for another audience, is served (WP-20 security review 2).

@@ -19,6 +19,7 @@
 //! | `the_newest_token_reads_first`  | live tokens newest first; a key's last use                 |
 //! | `an_operation_is_found`         | a status changed in an operation is found by it            |
 //! | `a_jti_is_spent_once`           | a JWT's `jti` spent with its token, once a source, until its end |
+//! | `a_jti_is_kept_for_a_clock_behind` | forgotten a clock skew past its end, never before       |
 //! | `a_certificate_is_kept_once`    | a certificate recorded with its first token, once a source, past its tokens, found by its CA and its serial |
 //! | `a_certificate_is_forgotten_at_its_end` | and no earlier                                     |
 //! | `a_certificate_outlives_the_tenant_and_the_lists` | neither a tenant deleted nor the lists retired forget one |
@@ -116,6 +117,7 @@ pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'
     a_dr_retires_every_list(&*make());
     a_deleted_tenant_is_forgotten(&*make());
     a_jti_is_spent_once(&*make());
+    a_jti_is_kept_for_a_clock_behind(&*make());
     a_certificate_is_kept_once(&*make());
     a_certificate_is_forgotten_at_its_end(&*make());
     a_certificate_outlives_the_tenant_and_the_lists(&*make());
@@ -415,6 +417,47 @@ fn a_jti_is_spent_once<S: TokenStore + ?Sized>(store: &S) {
         store.issue(asserted(ours, corp, "j-1", NOW + 720), NOW + 361),
         Err(TokenError::Replayed)
     ));
+}
+
+/// SEC-064 where clocks differ: a `jti` is forgotten a clock skew past its end, never before, so an
+/// instance whose clock is behind, or an issue that read the time before another did, still refuses
+/// the JWT it would admit.
+fn a_jti_is_kept_for_a_clock_behind<S: TokenStore + ?Sized>(store: &S) {
+    let (source, corp) = ("platform/corp-idp", "https://idp.acme.com");
+    let end = NOW + 360;
+    let asserted = |jti: &str, until: u64| TokenDraft {
+        spent: Some(Spent {
+            source: source.to_owned(),
+            issuer: corp.to_owned(),
+            jti: jti.to_owned(),
+            until,
+        }),
+        ..draft("lucia")
+    };
+    store
+        .issue(asserted("j-1", end), NOW)
+        .expect("spent with its token");
+    // Everything that forgets, by a clock ahead: the periodic pass, and another issue.
+    let pass = |jti: &str, ahead: u64| {
+        store.retire_expired("t", ahead).expect("retired");
+        store
+            .issue(asserted(jti, ahead + 360), ahead)
+            .expect("another jti spends");
+    };
+    pass("j-2", end + CLOCK_SKEW - 1);
+    assert!(
+        matches!(
+            store.issue(asserted("j-1", end), end - 1),
+            Err(TokenError::Replayed)
+        ),
+        "a clock behind still admits the JWT, whose jti is kept"
+    );
+    pass("j-3", end + CLOCK_SKEW);
+    assert_eq!(
+        store.spending(source, corp, "j-1", NOW).expect("read"),
+        Spending::Unspent,
+        "then forgotten"
+    );
 }
 
 /// Tenants on the volume, deleting a tenant (D-885): a tenant's tokens are refused forgetting

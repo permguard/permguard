@@ -270,9 +270,12 @@ impl Authority {
         }
         // What costs is checked before the issue takes its turn, once.
         self.precheck(&presented, now)?;
-        let issued = self
+        let (issued, now) = self
             .issuing
             .share(|| {
+                // The time of the turn, not of the request: a credential that ended while it
+                // waited is refused, and the token lives from here.
+                let now = self.now();
                 let proved = self.prove(&presented, now)?;
                 let (proved, identity, tenant) = self.admit(proved)?;
                 self.record_token(
@@ -285,6 +288,7 @@ impl Authority {
                     requested_lifetime,
                     now,
                 )
+                .map(|issued| (issued, now))
             })
             .map_err(TokenRefusal::Unavailable)??;
         let (token, tenant, identity_source) = issued;

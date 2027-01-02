@@ -384,6 +384,10 @@ is cut.
   A document past 1 MiB was refused by the command itself; it now reads 64 MiB, and the Authority Plane judges the rest.
 - **Over gRPC, `limits.body_bytes` is what one request of the Authority Plane takes.**
   Set above 4 MiB, it was followed over HTTP alone.
+- **A JWT is never taken twice at its very end.**
+  `/token` judged a client assertion by the time the request came, and forgot its `jti` by the time of whichever instance cleaned up.
+  A request that waited, or an instance whose clock is behind, could take the same JWT again in its last seconds, or one that had ended while the request waited.
+  The time is now read when the token is issued, and a `jti` is kept a minute past its end.
 - **A request far past `limits.body_bytes` is answered so, not as an outage.**
   Past 4 MiB the server closes the connection on a body it does not read, and a client of Permguard over HTTP reported `transport_failed`.
   It now asks first, `Expect: 100-continue`, and reads the refusal, which names the setting, as over gRPC.

@@ -393,13 +393,14 @@ struct SpentJtis {
 }
 
 impl SpentJtis {
-    /// Forgets every `jti` `source` admitted whose end has passed at `now`.
+    /// Forgets every `jti` `source` admitted whose end a clock skew has passed at `now`: an issue
+    /// that read the time before still finds it.
     fn expire(&mut self, source: &str, now: u64) {
         let Some(ends) = self.by_source.get_mut(source) else {
             return;
         };
         while let Some(first) = ends.first().cloned()
-            && first.0 <= now
+            && first.0.saturating_add(CLOCK_SKEW) <= now
         {
             ends.remove(&first);
             let (_, issuer, jti) = first;

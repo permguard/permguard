@@ -22,7 +22,7 @@
 //! | a token is revocable until a clock skew past its expiry | [`TokenStore::invalidate`]          |
 //! | a list retires once every entry is drawn and every token it holds has expired, an open one never, and its tokens are forgotten with it | [`TokenStore::retire_expired`] |
 //! | the revision rises with every change, never otherwise  | [`TokenStore::revision`]             |
-//! | a JWT's `jti` is spent once an issuer, whichever source admits it, with the token it obtains, kept until its JWT's `exp` and the leeway, [`MAX_SPENT_PER_SOURCE`] unexpired a source at most | [`TokenStore::issue`], [`TokenStore::spending`] |
+//! | a JWT's `jti` is spent once an issuer, whichever source admits it, with the token it obtains, kept until a clock skew past its JWT's `exp` and the leeway, [`MAX_SPENT_PER_SOURCE`] unexpired a source at most | [`TokenStore::issue`], [`TokenStore::spending`] |
 //! | a certificate that a CRL may revoke is kept with the first token given on it, once a source, until it and the clock skew end, whatever becomes of its tokens, [`MAX_CERTIFICATES_PER_SOURCE`] a source at most | [`TokenStore::issue`], [`TokenStore::certificates`] |
 
 use std::collections::{BTreeMap, BTreeSet};

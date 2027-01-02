@@ -956,6 +956,27 @@ impl Bench {
         )
     }
 
+    /// Runs `during` while a change that writes nothing holds the turn: no token is issued until it
+    /// answers.
+    fn beside_a_change<T>(&self, during: impl FnOnce() -> T) -> T {
+        match self.authority.issuing() {
+            held @ Issuing::Volume(_) => {
+                let _turn = held.exclusive();
+                during()
+            }
+            Issuing::Database(database, _) => {
+                let during = std::cell::Cell::new(Some(during));
+                database
+                    .transaction_in_turn(crate::issuing::CHANGE, |_| {
+                        let during = during.take().expect("a change is made once");
+                        Ok::<_, permguard_postgres::Failure<()>>(during())
+                    })
+                    .expect("the turn is given")
+                    .expect("nothing is refused")
+            }
+        }
+    }
+
     /// Seeds `identity` in the identities, as bootstrap does: an identity of its identifier held
     /// already keeps its name and its sources, and takes its assignments.
     fn seed(&self, identity: Identity) {
