@@ -280,18 +280,29 @@ fn spending_in(
     })
 }
 
-/// The name of the lock of `what`, rows of `table` in the space `plane`.
-fn lock_of(table: &str, plane: &[u8], what: &str) -> String {
-    format!("{table} {} {what}", permguard_core::encoding::hex(plane))
+/// The key of the lock of `what`, rows of `table` in the space `plane`: within the schema of
+/// `database`, as every scope of it, since an advisory lock is the whole database's and two
+/// deployments may share one, each in its own schema.
+fn lock_of(database: &Database, table: &str, plane: &[u8], what: &str) -> String {
+    database.scope_key(&format!(
+        "{table} {} {what}",
+        permguard_core::encoding::hex(plane)
+    ))
 }
 
 /// Takes the lock of `what`, rows of `table` in the space `plane`, held until the unit ends: the
 /// next statement of an issue, which is `READ COMMITTED`, reads what the unit it waited for
 /// committed.
-fn lock(unit: &Unit, table: &str, plane: &[u8], what: &str) -> Result<(), Failure<TokenError>> {
+fn lock(
+    database: &Database,
+    unit: &Unit,
+    table: &str,
+    plane: &[u8],
+    what: &str,
+) -> Result<(), Failure<TokenError>> {
     unit.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        &[&lock_of(table, plane, what)],
+        &[&lock_of(database, table, plane, what)],
     )?;
     Ok(())
 }
@@ -302,10 +313,28 @@ fn lock(unit: &Unit, table: &str, plane: &[u8], what: &str) -> Result<(), Failur
 /// waits for the first and reads what it wrote. An expired row of the same `jti` takes its new end
 /// and source; the others are forgotten with the lists that expire
 /// ([`TokenStore::retire_expired`]).
-fn spend(unit: &Unit, plane: &[u8], spent: &Spent, now: u64) -> Result<(), Failure<TokenError>> {
+fn spend(
+    database: &Database,
+    unit: &Unit,
+    plane: &[u8],
+    spent: &Spent,
+    now: u64,
+) -> Result<(), Failure<TokenError>> {
     let table = "permguard_authority_assertions";
-    lock(unit, table, plane, &format!("issuer {}", spent.issuer))?;
-    lock(unit, table, plane, &format!("source {}", spent.source))?;
+    lock(
+        database,
+        unit,
+        table,
+        plane,
+        &format!("issuer {}", spent.issuer),
+    )?;
+    lock(
+        database,
+        unit,
+        table,
+        plane,
+        &format!("source {}", spent.source),
+    )?;
     match spending_in(unit, plane, &spent.source, &spent.issuer, &spent.jti, now)? {
         Spending::Unspent => {}
         Spending::Spent => return Err(Failure::Refused(TokenError::Replayed)),
@@ -332,6 +361,7 @@ fn spend(unit: &Unit, plane: &[u8], spent: &Spent, now: u64) -> Result<(), Failu
 /// second waits for the first at the lock of the source, and reads what it added, the same
 /// certificate among them.
 fn record(
+    database: &Database,
     unit: &Unit,
     plane: &[u8],
     seen: &SeenCertificate,
@@ -349,6 +379,7 @@ fn record(
         return Ok(());
     }
     lock(
+        database,
         unit,
         "permguard_authority_certificates",
         plane,
@@ -433,13 +464,14 @@ const CHOICES: usize = 16;
 /// `expires_at`, opening a list first when fewer than [`OPEN_LISTS`] are. Answers the list and the
 /// entry.
 fn draw(
+    database: &Database,
     unit: &Unit,
     plane: &[u8],
     expires_at: u64,
     now: u64,
 ) -> Result<([u8; 16], u64), Failure<TokenError>> {
     for _ in 0..CHOICES {
-        open_one(unit, plane, now)?;
+        open_one(database, unit, plane, now)?;
         for held in [Held::PassedOver, Held::WaitedFor] {
             unit.mark(CHOICE)?;
             if let Some(drawn) = draw_from(unit, plane, expires_at, held)? {
@@ -457,7 +489,12 @@ fn draw(
 /// Opens a list of the space `plane` when fewer than [`OPEN_LISTS`] are, counted again under the
 /// lock one is opened under. While another issue opens one, this one goes on with the lists there
 /// are, and waits for it only when there is none.
-fn open_one(unit: &Unit, plane: &[u8], now: u64) -> Result<(), Failure<TokenError>> {
+fn open_one(
+    database: &Database,
+    unit: &Unit,
+    plane: &[u8],
+    now: u64,
+) -> Result<(), Failure<TokenError>> {
     let table = "permguard_authority_lists";
     let count = || -> Result<usize, Failure<TokenError>> {
         let open: i64 = unit
@@ -473,12 +510,12 @@ fn open_one(unit: &Unit, plane: &[u8], now: u64) -> Result<(), Failure<TokenErro
         return Ok(());
     }
     if open == 0 {
-        lock(unit, table, plane, OPENING)?;
+        lock(database, unit, table, plane, OPENING)?;
     } else {
         let taken: bool = unit
             .query_one(
                 "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
-                &[&lock_of(table, plane, OPENING)],
+                &[&lock_of(database, table, plane, OPENING)],
             )?
             .get(0);
         if !taken {
@@ -660,12 +697,12 @@ impl TokenStore for PostgresTokens {
         let plane = self.plane();
         self.database.transaction_in_turn(issuing::ISSUE, |unit| {
             if let Some(seen) = &draft.seen {
-                record(unit, plane, seen, now)?;
+                record(&self.database, unit, plane, seen, now)?;
             }
             if let Some(spent) = &draft.spent {
-                spend(unit, plane, spent, now)?;
+                spend(&self.database, unit, plane, spent, now)?;
             }
-            let (list_id, index) = draw(unit, plane, draft.expires_at, now)?;
+            let (list_id, index) = draw(&self.database, unit, plane, draft.expires_at, now)?;
             let jti = *Uuid::v7(
                 now.saturating_mul(1000),
                 random().map_err(Failure::Refused)?,
@@ -1100,6 +1137,68 @@ mod tests {
         crate::tokens::suite::run(&fresh, &|work| cases.operate(crate::tokens::DOMAIN, work));
     }
 
+    /// Two deployments in one database, a schema each, their Authority Planes of one identifier, as
+    /// a copy's is: a token of one waits for no lock of the other's, and opens its own lists.
+    #[test]
+    fn another_schemas_tokens_hold_none_of_its_locks_on_postgresql() {
+        use permguard_host_postgres::testing::scratch_for;
+
+        let test = "another_schemas_tokens_hold_none_of_its_locks_on_postgresql";
+        let Some(server) = server(test) else {
+            return;
+        };
+        const NOW: u64 = 1_800_000_000;
+        let spent = |jti: usize| Spent {
+            source: "platform/corp-idp".to_owned(),
+            issuer: "https://idp.acme.com".to_owned(),
+            jti: format!("j-{jti}"),
+            until: NOW + 360,
+        };
+        let cases = [0, 1].map(|_| scratch_for(&server, 4, &[crate::database::SCHEMA]));
+        let [theirs, ours] = [0, 1].map(|at: usize| {
+            let database = (*cases[at].database).clone();
+            PostgresTokens::new(database.clone(), crate::state::postgres::space(&database))
+        });
+        let held = theirs.database.begin().expect("a unit of work");
+        for (table, what) in [
+            ("permguard_authority_lists", OPENING.to_owned()),
+            (
+                "permguard_authority_assertions",
+                format!("issuer {}", spent(0).issuer),
+            ),
+            (
+                "permguard_authority_assertions",
+                format!("source {}", spent(0).source),
+            ),
+        ] {
+            lock(&theirs.database, &held, table, theirs.plane(), &what)
+                .unwrap_or_else(|_| panic!("the lock of {what}"));
+        }
+        for at in 0..OPEN_LISTS {
+            permguard_core::statement_bound::within(std::time::Duration::from_secs(10), || {
+                ours.issue(
+                    TokenDraft {
+                        subject: crate::tokens::test_id("billing"),
+                        audience: crate::tokens::test_id(
+                            "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
+                        ),
+                        details: vec![AuthorizationDetail {
+                            actions: std::iter::once("decision.evaluate".to_owned()).collect(),
+                            selector: Selector::parse("plane/data/*").expect("a selector"),
+                        }],
+                        expires_at: NOW + 600,
+                        spent: Some(spent(at)),
+                        ..TokenDraft::default()
+                    },
+                    NOW,
+                )
+            })
+            .expect("a token, whatever the other deployment holds");
+        }
+        assert_eq!(ours.list_ids().expect("read").len(), OPEN_LISTS);
+        drop(held);
+    }
+
     /// SEC-008 between replicas: two first tokens given at once on one certificate record it once,
     /// and of two new certificates at once, a source with room for one records one and refuses the
     /// other. Both issues wait for the source's lock, past their first look at the certificate, so
@@ -1152,6 +1251,7 @@ mod tests {
         let race = |first: usize, second: usize| -> Vec<Result<IssuedToken, TokenError>> {
             let held = stores[0].database.begin().expect("a unit of work");
             lock(
+                &stores[0].database,
                 &held,
                 "permguard_authority_certificates",
                 stores[0].plane(),

@@ -375,6 +375,7 @@ is cut.
 - **On `postgresql-s3`, tokens asked for at the same time do not run again for each other.**
   Before, two that overlapped conflicted in PostgreSQL though neither was wrong, and one was made again: a few clients asking without a pause waited for seconds, and a token that lost 16 times was refused.
   Each now draws from a status list no other token holds, and waits only for what it must agree on with another: a `jti`, or how much its Identity Source has room for.
+  Two deployments in one database, a schema each, never wait for each other's tokens.
   No refusal is weaker: a `jti` is spent once, and a source never holds more than its bound.
 - **A change too heavy for a volume is refused for what it is.**
   A change of a tenant's Identity Sources or identities is one record of 16 MiB at most on a volume: three Identity Sources, each with every CRL it may hold, pass it when `apply --prune` retires them together.

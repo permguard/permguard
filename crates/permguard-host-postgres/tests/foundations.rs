@@ -1006,7 +1006,7 @@ fn a_unit_s_connection_is_kept_alive_by_the_server() {
         .expect("the database answered")
         .expect("read")
         .map(|setting| setting.expect("shown"));
-    assert_eq!(settings, ["10", "5", "3", "30s", "5s"]);
+    assert_eq!(settings, ["10", "5", "3", "30000", "5s"]);
 }
 
 /// A transaction's scope is waited for within the same bound, and its work's own statements
