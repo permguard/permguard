@@ -1128,10 +1128,15 @@ impl Gate {
 
 /// Whether a backup barrier holds now, for a writer outside the mutation transaction that holds
 /// with it (BUG-0207): read from the engine, never copied, so it lowers when the barrier does.
-#[derive(Debug, Clone)]
-pub struct BarrierView(std::sync::Weak<Mutations>);
+#[derive(Clone)]
+pub struct BarrierView(std::sync::Weak<dyn Engine>);
 
 impl BarrierView {
+    /// The barrier of `engine`, whatever keeps it.
+    pub fn of(engine: &Arc<dyn Engine>) -> Self {
+        Self(Arc::downgrade(engine))
+    }
+
     /// Whether the barrier holds now; never once the engine is gone.
     pub fn holds(&self) -> bool {
         self.0.upgrade().is_some_and(|engine| engine.quiesced())
@@ -1663,7 +1668,7 @@ impl Mutations {
     /// A view of the backup barrier for the writers outside the transaction that must hold with
     /// it: the key rings' maintenance (BUG-0207). It keeps no engine alive.
     pub fn barrier(self: &Arc<Self>) -> BarrierView {
-        BarrierView(Arc::downgrade(self))
+        BarrierView::of(&(Arc::clone(self) as Arc<dyn Engine>))
     }
 
     /// Whether a backup barrier refuses new mutations now.

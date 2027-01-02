@@ -246,9 +246,7 @@ fn open(host: &HostState<'_>) -> Result<Memberships> {
     for side in sides.iter() {
         // A member's leases are written once a backup barrier lowers, as the rings' maintenance
         // waits: the snapshot holds the memberships it was inventoried with (BUG-0475).
-        if let Some(barrier) = &host.barrier {
-            side.store.set_hold(Arc::clone(barrier));
-        }
+        side.store.set_hold(Arc::clone(&host.barrier));
         host.mutations
             .recover(&permguard_host::membership::Memberships(&side.store))
             .map_err(anyhow::Error::msg)

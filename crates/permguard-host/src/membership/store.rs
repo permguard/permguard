@@ -20,6 +20,8 @@ use permguard_host_core::ids::PlaneId;
 use permguard_objects::cbor::Value;
 
 use super::MembershipError;
+use super::record::{LastSession, ReplayEntry};
+use super::zone::Receipt;
 
 /// What holds the fence of an identity reset on a store instances share (X171).
 pub trait Fence: Send + Sync {
@@ -62,6 +64,46 @@ pub enum Doc<'a> {
     Verification { membership: &'a [u8; 16] },
     /// The exact answer the operation `operation` gave a verification.
     VerificationResult { operation: &'a [u8; 16] },
+}
+
+impl Doc<'_> {
+    /// Whether `bytes` are a later state of this document that a backup's barrier does not hold: what
+    /// the verification of a snapshot, on every backend, tells as refreshed and never as a difference.
+    ///
+    /// The list is closed. A kind is on it when a Host writes it outside the mutation engine while its
+    /// members are at work, and no right is granted from it: a membership, its state, its limits and
+    /// its tasks are in the entries, which the barrier holds.
+    ///
+    /// | Kind                 | Written                             | What reads it                                         |
+    /// | -------------------- | ----------------------------------- | ----------------------------------------------------- |
+    /// | `Session`            | at each lease                       | the views, and dormancy, which only ends a membership |
+    /// | `Progress`           | at each report                      | the views, and the order of the next report           |
+    /// | `ZoneReceipt`        | at each confirmation                | the views, and which of the keys held a member uses   |
+    /// | `ReplaySlot`         | at each answer                      | the gate, which answers a repeat and runs nothing     |
+    /// | `Lease`              | waits for the barrier to lower      | the member, as what it was granted: not on the list   |
+    /// | `Verification`       | asked for by an operation           | not on the list: the barrier holds it                 |
+    /// | `VerificationResult` | by the operation it is the answer of | not on the list: the barrier holds it                |
+    ///
+    /// The bytes are read as the kind's record, and as this document's own where the record names it:
+    /// any others are a difference.
+    pub fn refreshed_as(&self, bytes: &[u8]) -> bool {
+        match *self {
+            Self::Session { .. } => LastSession::decode(bytes).is_ok(),
+            Self::Progress { membership, task } => {
+                super::progress::kept_report(bytes).is_ok_and(|(report, _)| {
+                    report.membership_id == *membership && report.task_id == task
+                })
+            }
+            Self::ZoneReceipt { resource, .. } => {
+                Receipt::decode(bytes).is_ok_and(|receipt| receipt.resource == resource)
+            }
+            Self::ReplaySlot { task, slot, .. } => ReplayEntry::decode(bytes)
+                .is_ok_and(|entry| entry.task_id == task && super::replay::slot(entry.seq) == slot),
+            Self::Lease { .. } | Self::Verification { .. } | Self::VerificationResult { .. } => {
+                false
+            }
+        }
+    }
 }
 
 /// The documents of one kind a membership keeps.

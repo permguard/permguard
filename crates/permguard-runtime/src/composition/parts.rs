@@ -16,6 +16,7 @@ use permguard_host::composition::{
     Declaration, HostPart, HostState, OpenedPart, PartServing, PlacedPlane, ServedPart,
 };
 use permguard_host::inventory::Followed;
+use permguard_host::operations::mutation::BarrierView;
 use permguard_host::streams::Retention;
 use permguard_host::tasks::contracts::Contracts;
 use permguard_host_core::ids::PlaneId;
@@ -230,10 +231,7 @@ pub(super) fn host_state<'a>(
         custodian: &identified.custodian,
         trails: &identified.trails,
         mutations: &identified.mutations,
-        barrier: identified
-            .file_mutations
-            .as_ref()
-            .map(|engine| Arc::new(engine.barrier()) as _),
+        barrier: Arc::new(BarrierView::of(&identified.mutations)),
         credentials: &identified.credentials,
         keys: &rings.registry,
         rings: &rings.of_spaces,

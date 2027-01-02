@@ -2810,7 +2810,7 @@ pub enum BackupVerifyAction {
     /// Check the snapshot at `--volume`, or the database and the bucket `--server-config` names,
     /// against its manifest.
     #[command(
-        after_help = "`consistent` when every file, row and object is the one the manifest binds, `crash_consistent` (exit 2) when any differs.
+        after_help = "`consistent` when every file, row and object is the one the manifest binds, `crash_consistent` (exit 2) when any differs. What a Host wrote of its members at work while the backup was taken is listed as `refreshed` or `started` and is no difference.
 
 Examples:\n  permguard backup verify --volume /mnt/snapshot --manifest manifest.cose --bundle bundle.json --pin sha256:ab12…\n  permguard backup verify --server-config restored.yml --manifest manifest.txt --bundle bundle.json --pin sha256:ab12… -o json"
     )]

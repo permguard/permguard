@@ -104,6 +104,19 @@ pub struct Unpaused {
     /// The tables that say what runs now, which mean nothing in a restored database: no inventory
     /// binds a row of theirs, and a verify passes them over.
     pub left_out: &'static [&'static str],
+    /// The tables the barrier holds but for some rows, which such a writer adds or replaces with a
+    /// later value.
+    pub in_part: &'static [InPart],
+}
+
+/// A table of which a writer the barrier does not pause writes some rows: every other is a
+/// difference, and so is one of these that is missing.
+#[derive(Debug, Clone, Copy)]
+pub struct InPart {
+    pub table: &'static str,
+    /// Whether the row, every column of it, is one of those, read as what it says it is, for a
+    /// backup prepared at the time given, seconds since the epoch.
+    pub refreshed: fn(&permguard_postgres::Row, u64) -> bool,
 }
 
 impl Unpaused {
@@ -112,6 +125,7 @@ impl Unpaused {
         started: &[],
         refreshed: &[],
         left_out: &[],
+        in_part: &[],
     };
 }
 

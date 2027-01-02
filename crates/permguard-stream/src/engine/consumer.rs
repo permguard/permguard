@@ -49,6 +49,7 @@ use super::{Descriptor, RecordCodec, StreamError, StreamKey};
 
 mod import;
 mod inspect;
+pub mod meanwhile;
 mod prune;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]

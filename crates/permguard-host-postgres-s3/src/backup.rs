@@ -84,6 +84,7 @@ const UNPAUSED: Unpaused = Unpaused {
         "permguard_shipped",
     ],
     left_out: &LEFT_OUT,
+    in_part: &[],
 };
 
 /// The tables no inventory binds: the Host's and those each of `owners` leaves out.
@@ -633,8 +634,8 @@ pub fn snapshot_manifest(connected: &Connected) -> Result<Option<SnapshotManifes
 /// labelled; a row or an object that differs labels the snapshot crash-consistent.
 ///
 /// Every row of the schema is compared, whoever owns its table, but those of the tables that say
-/// what runs now; `owners` say which those are and which a writer writes past the barrier, so a row
-/// of an owner not given is a difference, never passed over.
+/// what runs now; `owners` say which those are, and which tables or rows a writer writes past the
+/// barrier, so a row of an owner not given is a difference, never passed over.
 pub fn verify(
     connected: &Connected,
     owners: &[Owner],
@@ -662,8 +663,6 @@ pub fn verify(
         .iter()
         .map(|entry| (entry.path.as_str(), entry))
         .collect();
-    let bound: std::collections::BTreeSet<&str> =
-        entries.iter().map(|entry| entry.path.as_str()).collect();
     let unpaused = || std::iter::once(&UNPAUSED).chain(owners.iter().map(|owner| &owner.unpaused));
     let may_start = |path: &str| {
         table_of(path).is_some_and(|table| unpaused().any(|held| held.started.contains(&table)))
@@ -671,6 +670,30 @@ pub fn verify(
     let may_refresh = |path: &str| {
         table_of(path).is_some_and(|table| unpaused().any(|held| held.refreshed.contains(&table)))
     };
+
+    // The rows that are not as the manifest has them, of the tables the barrier holds in part: each
+    // owner says which of its own were written past it.
+    let as_bound: std::collections::BTreeMap<&str, &Entry> = entries
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect();
+    let mut told = std::collections::BTreeSet::new();
+    for part in unpaused().flat_map(|held| held.in_part) {
+        let below = format!("{DATABASE}/{}/", part.table);
+        let keys: Vec<String> = held
+            .iter()
+            .filter(|(path, found)| as_bound.get(*path).is_none_or(|bound| bound != *found))
+            .filter_map(|(path, _)| path.strip_prefix(&below).map(str::to_owned))
+            .collect();
+        let yes = permguard_host_postgres::backups::rows_told(
+            &connected.database,
+            part.table,
+            &keys,
+            &|row| (part.refreshed)(row, manifest.at),
+        )
+        .map_err(|error| format!("reading `{}`: {error}", part.table))?;
+        told.extend(yes.into_iter().map(|key| format!("{below}{key}")));
+    }
 
     let mut differences = Vec::new();
     let mut started = Vec::new();
@@ -683,7 +706,7 @@ pub fn verify(
         match held.get(entry.path.as_str()) {
             None => differences.push(format!("{}: missing", entry.path)),
             Some(found) if found.length == entry.length && found.digest == entry.digest => {}
-            Some(_) if may_refresh(&entry.path) => {
+            Some(_) if may_refresh(&entry.path) || told.contains(&entry.path) => {
                 refreshed.push(entry.path.clone());
             }
             Some(found) => differences.push(format!(
@@ -699,11 +722,13 @@ pub fn verify(
             )),
         }
     }
-    for path in held.keys().filter(|path| !bound.contains(*path)) {
+    for path in held.keys().filter(|path| !as_bound.contains_key(*path)) {
         // An object no row names does not exist (Storage: an object counts once its row
         // commits); a row a writer outside the barrier added is past the prepare.
         if path.starts_with(&format!("{BUCKET}/")) || may_start(path) {
             started.push((*path).to_owned());
+        } else if told.contains(*path) {
+            refreshed.push((*path).to_owned());
         } else {
             differences.push(format!("{path}: not in the manifest"));
         }

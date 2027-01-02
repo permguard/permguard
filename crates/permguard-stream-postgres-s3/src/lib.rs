@@ -22,7 +22,7 @@ use anyhow::Result;
 use permguard_database::{Migration, Schema};
 use permguard_host::backend::Outage;
 use permguard_host::composition::ArrivalsRelayed;
-use permguard_host_postgres_s3::{Connected, Owner, OwnerOf, Stores, Unpaused, drawn};
+use permguard_host_postgres_s3::{Connected, InPart, Owner, OwnerOf, Stores, Unpaused, drawn};
 use permguard_stream::engine::consumer::store::ConsumerRuns;
 
 use arrivals::PostgresArrivals;
@@ -32,7 +32,9 @@ pub use runs::PostgresRuns;
 /// The streams, as the backend of a Host composes them.
 ///
 /// Started past a backup's prepare: the runs a member ships and what each is made of. Refreshed: a
-/// run's next index (BUG-0206).
+/// run's next index (BUG-0206) and, of the views, what [`meanwhile`] says.
+///
+/// [`meanwhile`]: permguard_stream::engine::consumer::meanwhile
 pub const OWNER: Owner = Owner {
     of: OwnerOf::Capability,
     schema: SCHEMA,
@@ -47,6 +49,10 @@ pub const OWNER: Owner = Owner {
         ],
         refreshed: &["permguard_stream_runs"],
         left_out: &[],
+        in_part: &[InPart {
+            table: "permguard_stream_views",
+            refreshed: runs::refreshed,
+        }],
     },
 };
 

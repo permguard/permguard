@@ -62,7 +62,8 @@ struct BackupVerified {
     /// sequence, an audit trail's files.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     started: Vec<String>,
-    /// Views replaced with a later value, the clock's high-water mark (BUG-0206).
+    /// What was replaced with a later value: the clock's high-water mark (BUG-0206), and what the
+    /// Host keeps of its members at work, new ones too.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     refreshed: Vec<String>,
 }

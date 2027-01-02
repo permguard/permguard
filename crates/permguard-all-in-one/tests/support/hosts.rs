@@ -513,39 +513,45 @@ pub fn offline(test: &str, dir: &Path, line: &serde_json::Value) {
     );
 }
 
-/// The `host_id` of the Host identity provisioned offline on the volume `dir`, before its first
-/// start ([`offline`]), as an operator reads it to issue the Host's credential.
-pub fn provisioned_host_id(test: &str, dir: &Path) -> String {
-    let out = dir.join("provisioned.json");
+/// What the offline command line `args` prints under `-o json`, run as [`offline`] runs one, whatever
+/// its status.
+pub fn offline_report(test: &str, dir: &Path, args: &[&str]) -> serde_json::Value {
+    let out = dir.join("offline.json");
+    let mut line = vec!["permguard", "-o", "json"];
+    line.extend(args);
     let output = Command::new(std::env::current_exe().expect("this test binary"))
         .args([test, "--exact", "--nocapture"])
-        .env(
-            OFFLINE_LINE,
-            serde_json::json!([
-                "permguard",
-                "-o",
-                "json",
-                "host",
-                "identity",
-                "provision",
-                "--if-missing",
-                "--volume",
-                dir.display().to_string()
-            ])
-            .to_string(),
-        )
+        .env(OFFLINE_LINE, serde_json::json!(line).to_string())
         .env(OFFLINE_OUT, &out)
         .env("PERMGUARD_WORKING_DIR", dir)
         .output()
         .expect("the offline command runs");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    let printed = std::fs::read(&out).unwrap_or_default();
+    serde_json::from_slice(&printed).unwrap_or_else(|_| {
+        panic!(
+            "{args:?}, no JSON report: {}{}",
+            String::from_utf8_lossy(&printed),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+/// The `host_id` of the Host identity provisioned offline on the volume `dir`, before its first
+/// start ([`offline_report`]), as an operator reads it to issue the Host's credential.
+pub fn provisioned_host_id(test: &str, dir: &Path) -> String {
+    let volume = dir.display().to_string();
+    let provisioned = offline_report(
+        test,
+        dir,
+        &[
+            "host",
+            "identity",
+            "provision",
+            "--if-missing",
+            "--volume",
+            &volume,
+        ],
     );
-    let provisioned: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&out).expect("what it printed"))
-            .expect("a JSON report");
     provisioned["host_id"]
         .as_str()
         .unwrap_or_else(|| panic!("a host_id: {provisioned}"))

@@ -180,6 +180,23 @@ pub struct Round {
     pub expire_after: Option<u64>,
 }
 
+impl Round {
+    /// Whether `bytes` are the round of the replica `(host_id, plane_id)`, kept under those names, run
+    /// since `prepared`, seconds since the epoch: what the verification of a backup prepared then tells
+    /// as refreshed, a round being kept at every one the replica runs
+    /// (`req-005-plane-isolation.md`, D-056).
+    ///
+    /// An `expired` barrier excludes a replica once its last round is old enough: a later round only
+    /// postpones it, an earlier one brings it nearer, so one from before the prepare is a difference.
+    pub fn refreshed_as(host_id: &str, plane_id: &str, bytes: &[u8], prepared: u64) -> bool {
+        serde_json::from_slice::<Self>(bytes).is_ok_and(|round| {
+            round.host_id.hyphenated() == host_id
+                && round.plane_id == plane_id
+                && round.at >= prepared
+        })
+    }
+}
+
 impl FenceRecord {
     /// The fence of a tenant never fenced: `open`, at generation 0, with no participant.
     pub fn open(tenant: Tenant) -> Self {

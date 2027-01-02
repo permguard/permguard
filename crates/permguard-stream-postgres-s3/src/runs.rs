@@ -107,6 +107,21 @@ pub struct PostgresRuns {
     consumer: String,
 }
 
+/// Whether `row` of `permguard_stream_views` is a later state of a run's view
+/// ([`permguard_stream::engine::consumer::meanwhile::refreshed`]).
+pub(crate) fn refreshed(row: &Row, _prepared: u64) -> bool {
+    let read = || -> Option<(String, String, Vec<u8>)> {
+        Some((
+            row.try_get("run").ok()?,
+            row.try_get("name").ok()?,
+            row.try_get("bytes").ok()?,
+        ))
+    };
+    read().is_some_and(|(run, name, bytes)| {
+        permguard_stream::engine::consumer::meanwhile::refreshed(&run, &name, &bytes)
+    })
+}
+
 /// The tenant a component names: a consumer files every run under `tenants/<tenant>/<resource>`
 /// (`req1-iam-community.md`, Tenants on the volume, At rest, by directory), the tenant read from
 /// the run's resource; a component that names none is not one of its.

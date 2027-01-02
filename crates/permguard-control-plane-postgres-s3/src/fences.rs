@@ -31,7 +31,7 @@ use permguard_control_plane::fences::{
 };
 use permguard_core::identifier::{HostId, Tenant};
 use permguard_host_core::ids::PlaneId;
-use permguard_postgres::{Database, Failure, Unit};
+use permguard_postgres::{Database, Failure, Row, Unit};
 
 /// The fences of one Control Plane's space in one database.
 #[derive(Debug, Clone)]
@@ -49,6 +49,21 @@ impl PostgresFences {
     fn space(&self) -> &[u8] {
         self.space.as_bytes()
     }
+}
+
+/// Whether `row` of `permguard_fence_rounds` is a round run since a backup was prepared
+/// ([`Round::refreshed_as`]).
+pub(crate) fn refreshed(row: &Row, prepared: u64) -> bool {
+    let read = || -> Option<[String; 3]> {
+        Some([
+            row.try_get("host_id").ok()?,
+            row.try_get("replica").ok()?,
+            row.try_get("record").ok()?,
+        ])
+    };
+    read().is_some_and(|[host_id, replica, record]| {
+        Round::refreshed_as(&host_id, &replica, record.as_bytes(), prepared)
+    })
 }
 
 fn decoded<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {

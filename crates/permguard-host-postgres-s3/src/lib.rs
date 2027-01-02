@@ -43,7 +43,7 @@ use permguard_core::secrets::SecretStore;
 use permguard_host::backend::Shared;
 
 pub use connection::{Connected, connect, database, mode};
-pub use owner::{Handle, Owner, OwnerOf, Stores, Unpaused, never_dormant, schemas, served};
+pub use owner::{Handle, InPart, Owner, OwnerOf, Stores, Unpaused, never_dormant, schemas, served};
 /// The checks of the tables' versions, which refuse a database an earlier release set up.
 pub use permguard_host_postgres::database as tables;
 /// The registry of spaces the backend keeps, read as it is.

@@ -28,6 +28,7 @@
 
 use crate::standing::files::MAX_ENTRY_BYTES;
 use crate::tasks::contracts::Contracts;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::encoding::hex;
@@ -78,6 +79,55 @@ fn receipt_name(task: &str, resource: &str) -> String {
 /// The name of a replay slot.
 fn slot_name(slot: u64) -> String {
     format!("{slot:04}.cbor")
+}
+
+/// The slot of a replay window the file `name` holds.
+fn slot_named(name: &str) -> Option<u64> {
+    name.strip_suffix(".cbor")
+        .filter(|digits| digits.len() == 4 && digits.bytes().all(|digit| digit.is_ascii_digit()))
+        .and_then(|digits| digits.parse().ok())
+}
+
+/// The document the file `name` of `progress/<membership>/` holds, `bytes`: `None` when the name is
+/// none of the layout's. The name of a zone receipt holds its resource's digest, and the receipt the
+/// resource.
+fn in_progress(
+    membership: [u8; 16],
+    name: &str,
+    bytes: &[u8],
+) -> Result<Option<DocOwned>, MembershipError> {
+    if let Some(stem) = name.strip_suffix(&format!(".{ZONE_RECEIPT}")) {
+        let Some((task, _)) = stem.rsplit_once('.') else {
+            return Ok(None);
+        };
+        let resource = super::zone::Receipt::decode(bytes)?.resource;
+        return Ok((receipt_name(task, &resource) == name)
+            .then(|| DocOwned::ZoneReceipt(membership, task.to_owned(), resource)));
+    }
+    let named = |suffix: &str| name.strip_suffix(suffix).map(str::to_owned);
+    Ok(named(".session")
+        .map(|task| DocOwned::Session(membership, task))
+        .or_else(|| named(".cbor").map(|task| DocOwned::Progress(membership, task))))
+}
+
+/// Whether the file at `at`, `below` the directory of a membership side, is a later state of a
+/// document a backup's barrier does not hold ([`Doc::refreshed_as`]), its checksum verified. Any
+/// other file is not, and neither is one that does not read.
+pub(crate) fn refreshed(at: &Path, below: &str) -> bool {
+    let read = || -> Option<bool> {
+        let parts: Vec<&str> = below.split('/').collect();
+        let (name, path) = parts.split_last()?;
+        let bytes = read_view(&Dir::open(at.parent()?).ok()?, name, format::VIEW).ok()??;
+        let doc = match *path {
+            [PROGRESS, membership] => in_progress(id_of(membership)?, name, &bytes).ok()??,
+            [REPLAY, membership, task] => {
+                DocOwned::ReplaySlot(id_of(membership)?, task.to_owned(), slot_named(name)?)
+            }
+            _ => return None,
+        };
+        Some(doc.borrowed().refreshed_as(&bytes))
+    };
+    read().unwrap_or(false)
 }
 
 /// The memberships of one volume.
@@ -332,21 +382,8 @@ impl FileMembers {
                 let dir = progress.subdir(&member, false)?;
                 for name in names(&dir)? {
                     let bytes = view(&dir, &name)?;
-                    let doc = if let Some(stem) = name.strip_suffix(&format!(".{ZONE_RECEIPT}")) {
-                        let (task, digest) =
-                            stem.rsplit_once('.').ok_or_else(|| unexpected(&name))?;
-                        let resource = super::zone::Receipt::decode(&bytes)?.resource;
-                        if hex(&Sha256::digest(resource.as_bytes())) != digest {
-                            return Err(unexpected(&name));
-                        }
-                        DocOwned::ZoneReceipt(membership, task.into(), resource)
-                    } else if let Some(task) = name.strip_suffix(".session") {
-                        DocOwned::Session(membership, task.into())
-                    } else if let Some(task) = name.strip_suffix(".cbor") {
-                        DocOwned::Progress(membership, task.into())
-                    } else {
-                        return Err(unexpected(&name));
-                    };
+                    let doc =
+                        in_progress(membership, &name, &bytes)?.ok_or_else(|| unexpected(&name))?;
                     documents.push((bytes, doc));
                 }
             }
@@ -358,11 +395,7 @@ impl FileMembers {
                 for task in tasks.subdirs()? {
                     let dir = tasks.subdir(&task, false)?;
                     for name in names(&dir)? {
-                        let slot = name
-                            .strip_suffix(".cbor")
-                            .filter(|digits| digits.len() == 4)
-                            .and_then(|digits| digits.parse::<u64>().ok())
-                            .ok_or_else(|| unexpected(&name))?;
+                        let slot = slot_named(&name).ok_or_else(|| unexpected(&name))?;
                         documents.push((
                             view(&dir, &name)?,
                             DocOwned::ReplaySlot(membership, task.clone(), slot),
@@ -556,10 +589,7 @@ impl MemberStore for FileMembers {
                     }
                     // A slot is named by its number; a file that is not one is listed as it is
                     // named, and does not read.
-                    let slot = name
-                        .strip_suffix(".cbor")
-                        .filter(|digits| digits.len() == 4)
-                        .and_then(|digits| digits.parse::<u64>().ok());
+                    let slot = slot_named(&name);
                     let bytes = match (slot, read_view(&dir, &name, format::VIEW)) {
                         (None, _) => Err("the file is no slot of the window".to_owned()),
                         (Some(_), Ok(Some(bytes))) => Ok(bytes),

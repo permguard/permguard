@@ -22,9 +22,11 @@
 //! (BUG-0208).
 //! Verification, not the barrier, decides whether a snapshot is application-consistent: a journal
 //! of a writer outside the barrier grown past the inventory is a prefix and passes, and the clock's
-//! high-water mark may have been refreshed (BUG-0206); a journal of a store the barrier holds —
-//! grants, key rings, identity, holds, memberships, the catalog, the Authority Plane's identities —
-//! must be exactly as inventoried (BUG-0184), and a view one of the outside writers replaced, or a
+//! high-water mark may have been refreshed (BUG-0206), as may the documents a coordinator keeps of
+//! its members at work, a replay slot for every request it answers among them, and what the Plane of
+//! a space declares it writes meanwhile ([`StorageRules::meanwhile`]); a journal of a store
+//! the barrier holds — grants, key rings, identity, holds, memberships, the catalog, the Authority
+//! Plane's identities — must be exactly as inventoried (BUG-0184), and a view one of the outside writers replaced, or a
 //! file it created, makes the snapshot crash-consistent only, and it must pass normal recovery. On
 //! an idle Host a snapshot inside the barrier verifies.
 //!
@@ -78,7 +80,8 @@ use super::mutation::{
     Applied, BARRIER_DOMAIN, Begin, Domain, Failure, Mutations, Observed, Outcome,
 };
 use crate::keys::ring::Ring;
-use crate::spaces::rules::{PlaneRules, SpaceRules, StorageRules};
+use crate::membership;
+use crate::spaces::rules::{PlaneRules, SpaceRules, StorageRules, Told, Written};
 use permguard_host_core::ids::OperationId;
 use permguard_host_core::rings::HOST_OPERATIONS;
 use permguard_host_core::storage::volume::Volume;
@@ -149,6 +152,38 @@ fn refreshes(path: &str, rules: &SpaceRules) -> bool {
     path == "host/state/CLOCK"
         || in_a_space(path).is_some_and(|rest| declared(path, rules).signed_again.contains(&rest))
         || (path.starts_with("host/authority/lists/") && path.ends_with(".jwt"))
+}
+
+/// Whether the file at `at`, at `path` below the volume, is a document a Host keeps of a membership
+/// while its members are at work, later than the inventory: a closed list of kinds, each read as what
+/// it says it is, and never the memberships themselves ([`Doc::refreshed_as`]).
+///
+/// [`Doc::refreshed_as`]: crate::membership::store::Doc::refreshed_as
+fn refreshed_by_members(path: &str, at: &Path) -> bool {
+    in_a_space(path)
+        .and_then(|rest| {
+            rest.strip_prefix(membership::files::DIRECTORY)?
+                .strip_prefix('/')
+        })
+        .is_some_and(|below| membership::files::refreshed(at, below))
+}
+
+/// What the file at `at`, at `path` below the volume, which the inventory of a backup prepared at
+/// `since` does not bind as it is, was written past the prepare as: a document of a membership, or
+/// what its Plane declares ([`StorageRules::meanwhile`]). `None` is a difference.
+fn meanwhile(path: &str, at: &Path, rules: &SpaceRules, since: u64) -> Option<Told> {
+    if refreshed_by_members(path, at) {
+        return Some(Told::Refreshed);
+    }
+    let rest = in_a_space(path)?;
+    declared(path, rules)
+        .meanwhile
+        .iter()
+        .find_map(|rule| {
+            let path = rest.strip_prefix(rule.below)?;
+            Some((rule.told)(&Written { path, at, since }))
+        })
+        .flatten()
 }
 
 /// The stores of a writer the barrier does not pause that may start a file past the prepare: the
@@ -1764,8 +1799,9 @@ pub struct Verdict {
     /// writer the barrier does not pause: a journal, a CBOR sequence, an audit trail's files.
     /// Information, never a difference.
     pub started: Vec<String>,
-    /// The views a writer outside the barrier replaced with a later value: the clock's high-water
-    /// mark (BUG-0206). Information, never a difference.
+    /// The views a writer outside the barrier replaced with a later value, the clock's high-water
+    /// mark (BUG-0206), the documents a coordinator keeps of its members at work and what the Plane of
+    /// a space declares, changed or new. Information, never a difference.
     pub refreshed: Vec<String>,
 }
 
@@ -1941,8 +1977,12 @@ pub fn verify(
         }
         if started(&path, &at, &name, &rules) {
             started_past.push(path);
-        } else {
-            differences.push(format!("{path}: not in the manifest"));
+            continue;
+        }
+        match meanwhile(&path, &at, &rules, manifest.at) {
+            Some(Told::Started) => started_past.push(path),
+            Some(Told::Refreshed) => refreshed.push(path),
+            None => differences.push(format!("{path}: not in the manifest")),
         }
     }
     for entry in &entries {
@@ -1955,13 +1995,16 @@ pub fn verify(
             differences.push(format!("{}: not a regular file", entry.path));
             continue;
         }
-        let refreshes = refreshes(&entry.path, &rules);
+        let refreshes = || {
+            refreshes(&entry.path, &rules)
+                || meanwhile(&entry.path, &path, &rules, manifest.at) == Some(Told::Refreshed)
+        };
         // Whatever the inventory marked, a store the barrier holds never grows: an inventory
         // made before that rule is read under it (BUG-0184).
         let append = entry.append && grows_outside_the_barrier(&entry.path, &rules);
         let shorter = metadata.len() < entry.length;
         let longer = metadata.len() > entry.length;
-        if refreshes && (shorter || longer) {
+        if (shorter || longer) && refreshes() {
             refreshed.push(entry.path.clone());
             continue;
         }
@@ -1976,7 +2019,7 @@ pub fn verify(
         }
         let (digest, _) = file_digest(&path, Some(entry.length))?;
         if !same(&digest, &entry.digest) {
-            if refreshes {
+            if refreshes() {
                 refreshed.push(entry.path.clone());
             } else {
                 differences.push(format!("{}: other bytes", entry.path));

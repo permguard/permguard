@@ -42,6 +42,7 @@ pub const PLANE: Owner = Owner {
         ],
         refreshed: &["permguard_authority_lists", "permguard_authority_marks"],
         left_out: &[],
+        in_part: &[],
     },
 };
 

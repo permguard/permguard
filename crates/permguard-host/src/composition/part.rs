@@ -147,8 +147,8 @@ pub struct HostState<'a> {
     pub trails: &'a Arc<crate::audit::Engine>,
     /// What every security mutation is made through.
     pub mutations: &'a Arc<dyn Engine>,
-    /// The backup barrier of a volume, which what is written outside a mutation waits for.
-    pub barrier: Option<Arc<dyn MaintenanceHold>>,
+    /// The backup barrier, which what is written outside a mutation waits for.
+    pub barrier: Arc<dyn MaintenanceHold>,
     /// The credential of each space, the Host's first.
     pub credentials: &'a [SpaceCredential],
     /// Every ring of the Host.

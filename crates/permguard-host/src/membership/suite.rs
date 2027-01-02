@@ -537,3 +537,306 @@ fn changes_together_lose_none<S: MemberStore + ?Sized>(store: &S) {
         "every change was given what the one before it kept"
     );
 }
+
+/// What the verification of a snapshot answers of a membership side, on any backend.
+#[derive(Debug, Default)]
+pub struct Told {
+    /// What differs from the manifest: none for a consistent snapshot.
+    pub differences: Vec<String>,
+    /// What was told as refreshed.
+    pub refreshed: Vec<String>,
+}
+
+/// A document a Host keeps while its members are at work.
+struct AtWork {
+    kind: &'static str,
+    doc: Doc<'static>,
+    first: Vec<u8>,
+    later: Vec<u8>,
+    /// Bytes that do not read as this document: another task's record of the kind, where the record
+    /// names one.
+    foreign: Option<Vec<u8>>,
+}
+
+/// The task of the documents, as a manifest names one.
+const GRANTED: &str = "decisions";
+const ZONE: &str =
+    "plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-00000000000a";
+
+/// One document of each kind a Host writes outside the mutation engine, of the membership
+/// `membership`.
+fn at_work(membership: &'static [u8; 16]) -> Vec<AtWork> {
+    use super::record::{KeptProgress, LastSession, ReplayEntry, TaskProgress};
+    use super::zone::{Receipt, Tuple};
+    use permguard_core::identifier::ZoneId;
+
+    let session = |at| {
+        LastSession {
+            at,
+            member_boot_id: [1; 16],
+        }
+        .encode()
+        .expect("encodes")
+    };
+    let progress = |task: &str, report_seq| {
+        KeptProgress {
+            report: TaskProgress {
+                membership_id: *membership,
+                task_id: task.to_owned(),
+                manifest_epoch: 1,
+                member_boot_id: [1; 16],
+                report_seq,
+                reported_at: 1,
+                resources: Vec::new(),
+            }
+            .encode()
+            .expect("encodes"),
+            received_at: report_seq,
+        }
+        .encode()
+        .expect("encodes")
+    };
+    let receipt = |resource: &str, confirmed_at| {
+        let zone = ZoneId::parse("0198f2aa-0000-7000-8000-00000000000a").expect("a zone");
+        Receipt {
+            epoch: 1,
+            confirmed_at,
+            transcript_digest: [2; 32],
+            tuples: vec![Tuple {
+                purpose: crate::secrets::ZonePurpose::AuditPseudonym,
+                zone,
+                scope: zone.uuid(),
+                version: 1,
+            }],
+            resource: resource.to_owned(),
+        }
+        .encode()
+        .expect("encodes")
+    };
+    let slot = |seq, request: &str| {
+        ReplayEntry {
+            task_id: GRANTED.to_owned(),
+            request_id: request.to_owned(),
+            message_digest: [3; 32],
+            answer: b"answered".to_vec(),
+            seq,
+        }
+        .encode()
+        .expect("encodes")
+    };
+    vec![
+        AtWork {
+            kind: "session",
+            doc: Doc::Session {
+                membership,
+                task: GRANTED,
+            },
+            first: session(1),
+            later: session(2),
+            foreign: None,
+        },
+        AtWork {
+            kind: "progress",
+            doc: Doc::Progress {
+                membership,
+                task: GRANTED,
+            },
+            first: progress(GRANTED, 1),
+            later: progress(GRANTED, 2),
+            foreign: Some(progress("events", 2)),
+        },
+        AtWork {
+            kind: "zone receipt",
+            doc: Doc::ZoneReceipt {
+                membership,
+                task: GRANTED,
+                resource: ZONE,
+            },
+            first: receipt(ZONE, 1),
+            later: receipt(ZONE, 2),
+            foreign: Some(receipt(
+                "plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-00000000000b",
+                2,
+            )),
+        },
+        AtWork {
+            kind: "replay slot",
+            doc: Doc::ReplaySlot {
+                membership,
+                task: GRANTED,
+                slot: 7,
+            },
+            first: slot(7, "r-1"),
+            later: slot(7 + super::replay::WINDOW, "r-2"),
+            foreign: Some(slot(8, "r-2")),
+        },
+    ]
+}
+
+/// The documents of `membership` the barrier holds, or that wait for it to lower.
+fn held_by_the_barrier(membership: &'static [u8; 16]) -> [(&'static str, Doc<'static>); 3] {
+    [
+        (
+            "lease",
+            Doc::Lease {
+                membership,
+                task: GRANTED,
+            },
+        ),
+        ("verification", Doc::Verification { membership }),
+        (
+            "verification result",
+            Doc::VerificationResult {
+                operation: membership,
+            },
+        ),
+    ]
+}
+
+/// The verification of a backup reads the same documents the same way on every backend (SEC-042;
+/// `req-005-plane-isolation.md`, D-055): one a Host keeps while its members are at work, changed or new past the prepare, is told as
+/// refreshed when it reads as that document, and is a difference when it does not or is missing. Any
+/// other document, the memberships' entries and their views are differences.
+///
+/// `before` is the store as the backup finds it; `prepared` takes the backup and answers the store
+/// its snapshot holds and how the snapshot verifies.
+#[allow(clippy::type_complexity)]
+pub fn a_backup_tells_what_members_at_work_wrote<'a>(
+    before: &dyn MemberStore,
+    prepared: impl FnOnce() -> (Arc<dyn MemberStore>, Box<dyn Fn() -> Told + 'a>),
+) {
+    let keep = |store: &dyn MemberStore, doc: &Doc<'_>, bytes: &[u8]| {
+        store.keep(doc, bytes).expect("kept");
+    };
+    before.append(1, &item(1)).expect("added");
+    before.replace_summary(b"a summary").expect("kept");
+    for AtWork { doc, first, .. } in &at_work(&M) {
+        keep(before, doc, first);
+    }
+    for (_, doc) in &held_by_the_barrier(&M) {
+        keep(before, doc, &1_u64.to_be_bytes());
+    }
+
+    let (snapshot, verify) = prepared();
+    let snapshot = &*snapshot;
+    let idle = verify();
+    assert!(idle.differences.is_empty(), "{idle:?}");
+    // What one change alone is told as, the snapshot then as it was.
+    let told = |what: &str, change: &dyn Fn(), back: &dyn Fn()| {
+        change();
+        let told = verify();
+        back();
+        let after = verify();
+        assert!(after.differences.is_empty(), "{what}, undone: {after:?}");
+        let refreshed: Vec<String> = told
+            .refreshed
+            .into_iter()
+            .filter(|path| !idle.refreshed.contains(path))
+            .collect();
+        (told.differences, refreshed)
+    };
+    let refreshed = |what: &str, change: &dyn Fn(), back: &dyn Fn()| {
+        let (differences, refreshed) = told(what, change, back);
+        assert!(differences.is_empty(), "{what}: {differences:?}");
+        assert_eq!(refreshed.len(), 1, "{what}: {refreshed:?}");
+    };
+    let differs = |what: &str, change: &dyn Fn(), back: &dyn Fn()| {
+        let (differences, refreshed) = told(what, change, back);
+        assert_eq!(differences.len(), 1, "{what}: {differences:?}");
+        assert!(refreshed.is_empty(), "{what}: {refreshed:?}");
+    };
+
+    for AtWork {
+        kind,
+        doc,
+        first,
+        later,
+        foreign,
+    } in &at_work(&M)
+    {
+        let back = || keep(snapshot, doc, first);
+        refreshed(
+            &format!("a {kind} changed"),
+            &|| keep(snapshot, doc, later),
+            &back,
+        );
+        let unread = [Some(b"no record".to_vec()), foreign.clone()];
+        for bytes in unread.iter().flatten() {
+            differs(
+                &format!("a {kind} that does not read as one"),
+                &|| keep(snapshot, doc, bytes),
+                &back,
+            );
+        }
+        differs(
+            &format!("a {kind} missing"),
+            &|| assert!(snapshot.remove(doc).expect("removed")),
+            &back,
+        );
+    }
+    for AtWork {
+        kind,
+        doc,
+        later,
+        foreign,
+        ..
+    } in &at_work(&OTHER_M)
+    {
+        let gone = || assert!(snapshot.remove(doc).expect("removed"));
+        refreshed(
+            &format!("a new {kind}"),
+            &|| keep(snapshot, doc, later),
+            &gone,
+        );
+        let unread = [Some(b"no record".to_vec()), foreign.clone()];
+        for bytes in unread.iter().flatten() {
+            differs(
+                &format!("a new {kind} that does not read as one"),
+                &|| keep(snapshot, doc, bytes),
+                &gone,
+            );
+        }
+    }
+    for (kind, doc) in &held_by_the_barrier(&M) {
+        let back = || keep(snapshot, doc, &1_u64.to_be_bytes());
+        differs(
+            &format!("a {kind} changed"),
+            &|| keep(snapshot, doc, &2_u64.to_be_bytes()),
+            &back,
+        );
+        differs(
+            &format!("a {kind} missing"),
+            &|| assert!(snapshot.remove(doc).expect("removed")),
+            &back,
+        );
+    }
+    for (kind, doc) in &held_by_the_barrier(&OTHER_M) {
+        differs(
+            &format!("a new {kind}"),
+            &|| keep(snapshot, doc, &2_u64.to_be_bytes()),
+            &|| assert!(snapshot.remove(doc).expect("removed")),
+        );
+    }
+
+    // The memberships themselves: their summary, a manifest and an entry, none of which is undone.
+    differs(
+        "the summary changed",
+        &|| {
+            snapshot.replace_summary(b"another summary").expect("kept");
+        },
+        &|| snapshot.replace_summary(b"a summary").expect("kept"),
+    );
+    snapshot
+        .keep_manifest(&M, 2, "0b", b"a manifest")
+        .expect("kept");
+    let with_a_manifest = verify();
+    assert!(!with_a_manifest.differences.is_empty(), "a new manifest");
+    snapshot.append(2, &item(2)).expect("added");
+    let with_an_entry = verify();
+    assert_eq!(
+        with_an_entry.differences.len(),
+        with_a_manifest.differences.len() + 1,
+        "an entry added: {with_an_entry:?}"
+    );
+    assert_eq!(with_an_entry.refreshed, idle.refreshed);
+}

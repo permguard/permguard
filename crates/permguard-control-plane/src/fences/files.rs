@@ -16,8 +16,20 @@ use std::sync::RwLock;
 
 use crate::catalog::{CatalogError, WriteFence};
 use permguard_core::identifier::{HostId, Tenant};
+use permguard_host::spaces::rules::{Meanwhile, Told};
 
 use super::{FenceHold, FenceRecord, FenceStore, Round, Updated};
+
+/// The rounds of a Control Plane's space, written while a backup's barrier holds
+/// ([`Round::refreshed_as`]). The tenants' fences are not: one says whether it is in force.
+pub const ROUNDS: Meanwhile = Meanwhile {
+    below: "data/fences/rounds/",
+    told: |written| {
+        let (host_id, plane_id) = written.path.strip_suffix(".json")?.split_once('.')?;
+        let bytes = std::fs::read(written.at).ok()?;
+        Round::refreshed_as(host_id, plane_id, &bytes, written.since).then_some(Told::Refreshed)
+    },
+};
 
 /// The fences under one directory, `data/fences` beside the zones.
 pub struct FileFences {
@@ -245,6 +257,60 @@ mod tests {
         assert!(
             updated >= committed,
             "the fence's change committed only after the write that held it"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// D-056: a backup's verification tells a round as refreshed when it is the one its name says, run
+    /// since the prepare, which only postpones an `expired` barrier; an earlier one would bring it
+    /// nearer. The tenant's fence is under no rule.
+    #[test]
+    fn sec_042_a_round_run_since_a_backup_was_prepared_is_told_as_refreshed() {
+        use permguard_core::identifier::HostId;
+        use permguard_host::spaces::rules::{Told, Written};
+
+        let root = std::env::temp_dir().join(format!(
+            "permguard-fences-meanwhile-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = super::FileFences::new(&root);
+        let host = HostId::from_bytes([7; 16]);
+        store
+            .record_round(&super::Round {
+                host_id: host,
+                plane_id: "p1".to_owned(),
+                data_plane: "dp-01".to_owned(),
+                at: 100,
+                expire_after: Some(60),
+            })
+            .expect("kept");
+        let name = super::round_name(host, "p1");
+        let kept = root.join("rounds").join(&name);
+        let told = |path: &str, since| {
+            (super::ROUNDS.told)(&Written {
+                path,
+                at: &kept,
+                since,
+            })
+        };
+        assert_eq!(told(&name, 99), Some(Told::Refreshed));
+        assert_eq!(told(&name, 100), Some(Told::Refreshed));
+        assert_eq!(told(&name, 101), None, "run before the prepare");
+        for other in [
+            super::round_name(HostId::from_bytes([8; 16]), "p1"),
+            super::round_name(host, "p2"),
+            format!("{name}.json"),
+            "round.json".to_owned(),
+        ] {
+            assert_eq!(told(&other, 99), None, "{other}");
+        }
+        std::fs::write(&kept, b"{}").expect("written");
+        assert_eq!(told(&name, 99), None, "it does not read");
+        assert!(
+            !"data/fences/tenants/platform.json".starts_with(super::ROUNDS.below),
+            "a tenant's fence says whether it is in force"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

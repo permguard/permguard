@@ -784,6 +784,60 @@ fn sec_042_a_task_session_opened_or_closed_during_a_backup_is_no_difference_on_p
     assert!(said.contains("database/permguard_zone_roots/"), "{said}");
 }
 
+/// What a coordinator keeps of its members at work is told as on a volume (SEC-042;
+/// `req-005-plane-isolation.md`, D-055).
+#[test]
+fn sec_042_a_backup_tells_what_members_at_work_wrote_on_postgresql_and_s3() {
+    use permguard_host::membership::store::MemberStore;
+    use permguard_host::membership::suite::{Told, a_backup_tells_what_members_at_work_wrote};
+    use permguard_membership_postgres::members::PostgresMembers;
+
+    let test = "sec_042_a_backup_tells_what_members_at_work_wrote_on_postgresql_and_s3";
+    let Some(deployment) = Deployment::new(test) else {
+        return;
+    };
+    let host = deployment.start(&[CONTROL]);
+    let spaces = (host.shared.spaces)().load().expect("read").expect("kept");
+    let control = spaces.iter().next().expect("the space").plane_id();
+    let members = PostgresMembers::new(deployment.schema.database.as_ref().clone(), control);
+    let deployment = &deployment;
+    a_backup_tells_what_members_at_work_wrote(&members.clone(), || {
+        let prepared = host
+            .backups(host.engine())
+            .prepare(
+                Initiator::System("operator".to_owned()),
+                &host.signing(),
+                now(),
+            )
+            .expect("prepared");
+        let bundle = deployment.dir.join("bundle.json");
+        let pin = host.bundle(&bundle);
+        let snapshot: Arc<dyn MemberStore> = Arc::new(members);
+        let verify = move || {
+            let output = deployment.verify(&prepared.manifest, &bundle, &pin);
+            let verdict: serde_json::Value = serde_json::from_slice(&output.stdout)
+                .unwrap_or_else(|_| panic!("no verdict: {}", stderr(&output)));
+            let list = |name: &str| -> Vec<String> {
+                // An empty one may not be printed.
+                verdict.get(name).map_or_else(Vec::new, |list| {
+                    serde_json::from_value(list.clone()).expect("a list")
+                })
+            };
+            let told = Told {
+                differences: list("differences"),
+                refreshed: list("refreshed"),
+            };
+            assert_eq!(
+                output.status.code(),
+                Some(if told.differences.is_empty() { 0 } else { 2 }),
+                "{verdict}"
+            );
+            told
+        };
+        (snapshot, Box::new(verify))
+    });
+}
+
 /// SEC-042 and SEC-007 (Restore and clone: TS-5, `clone` starts no copied space): a restore of a
 /// snapshot taken inside a backup's barrier checks the recovery key the backup's manifest bound,
 /// before anything is written: another key is refused `recovery_key_mismatch`; with the key the

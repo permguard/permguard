@@ -242,6 +242,7 @@ is cut.
   A backend opened without them gives no memberships, task sessions, secrets of the spaces, hints nor received streams, and a Plane that asks for one does not start.
   `Owner::stores` answers `Stores`, what the Planes are given apart from what the Host keeps to itself, and may fail.
   `Unpaused` has the field `left_out`, the tables that say what runs now and that no backup's manifest binds, and `SharedBackups::new` takes the owners.
+  Its field `in_part` names the tables of which some rows alone are written past a backup's barrier, each an `InPart` that says of a row, and of when the backup started, whether it is one: `&[]` for an owner that has none.
   `import::Import` has the field `actions`, the registry the volume's journal is opened with, `permguard_cli::backend::PLANES` is `OWNERS`, and `PostgresRuns` is in `permguard-stream-postgres-s3`.
   `permguard migrate import` prints what it carried owner by owner, in the order of their tables.
 - **A server on `postgresql-s3` makes, checks and migrates the tables of the Planes it runs alone.**
@@ -296,6 +297,14 @@ is cut.
   A Host without `operations.keys` registers nowhere; its Plane's space was sent all the same once a minute, and refused each time with `a space registers only on a Host registered here first`.
   `host.registration_keyless` says at the start what is off, and that no trail of such a Host ships.
   In `host.registration_refused`, `at` is now the Plane that refused, and `space`, new, the space it refused; before, `at` was the space for a registration and the Plane for an enrollment.
+- **A backup of a Host whose members are at work verifies as `consistent`, on a volume and on `postgresql-s3`.**
+  A Control Plane goes on answering its members while a backup is taken: it keeps their last session and progress, the receipts of the zone keys and the answers it gave, the last mirror round of each Data Plane, and the decisions and events they ship.
+  Each one written after the manifest was signed made `backup verify` say `crash_consistent`, exit `2`.
+  None of them grants anything, so one that changed or is new is listed as `refreshed`, or as `started` when it is a batch that arrived, when it reads as what its name says it is and, for a mirror round, when it is not from before the backup started.
+  One that does not read, or that the manifest binds and the snapshot does not hold, is still a difference, and so is any change of a membership, of its limits or of its tasks.
+  The fence of a tenant stays a difference: a Control Plane writes it when a Data Plane mirrors a tenant for the first time or acknowledges a fence that changed, and a backup taken across that is taken again.
+- **A verification a member satisfies while a backup is taken is consumed at its next session.**
+  Its document was removed under the barrier, so the snapshot did not hold what the manifest binds.
 - **A Host with several Data Planes seals the decisions and events of each under that Plane's own `data.attest`.**
   Before, all were sealed under the key set of the first one, and a Control Plane, which checks a batch under the keys the Plane that ships it registered, refused those of the others.
   It concerns a Host that runs more than one Data Plane and ships their evidence to other Hosts: on 0.4.4 what all but one of them recorded never arrived, and the Host's log said `host.stream.unverifiable` at each attempt.

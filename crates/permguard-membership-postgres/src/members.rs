@@ -27,6 +27,7 @@ use permguard_host::membership::store::{Change, Doc, Listed, Listing, MemberStor
 use permguard_host_core::ids::PlaneId;
 use permguard_objects::cbor::{self, Value};
 
+use permguard_postgres::Row;
 use permguard_postgres::database::{Database, DbError, Failure, Unit};
 
 /// A database that did not answer, or answered what this store cannot read, as the contract
@@ -90,6 +91,55 @@ fn key<'a>(doc: &Doc<'a>) -> Key<'a> {
         Doc::Verification { membership } => plain("verification", membership, ""),
         Doc::VerificationResult { operation } => plain("verification_result", operation, ""),
     }
+}
+
+/// The document a row names by its columns: `None` for one this build writes no such row of.
+fn named<'a>(kind: &str, owner: &'a [u8; 16], scope: &'a str, name: &'a str) -> Option<Doc<'a>> {
+    let doc = match kind {
+        "lease" => Doc::Lease {
+            membership: owner,
+            task: scope,
+        },
+        "progress" => Doc::Progress {
+            membership: owner,
+            task: scope,
+        },
+        "session" => Doc::Session {
+            membership: owner,
+            task: scope,
+        },
+        ZONE_RECEIPT => Doc::ZoneReceipt {
+            membership: owner,
+            task: scope,
+            resource: name,
+        },
+        REPLAY_SLOT => Doc::ReplaySlot {
+            membership: owner,
+            task: scope,
+            slot: name.parse().ok()?,
+        },
+        "verification" => Doc::Verification { membership: owner },
+        "verification_result" => Doc::VerificationResult { operation: owner },
+        _ => return None,
+    };
+    let key = key(&doc);
+    (key.scope == scope && key.name == name).then_some(doc)
+}
+
+/// Whether `row` of `permguard_member_documents` is a later state of a document a backup's barrier
+/// does not hold ([`Doc::refreshed_as`]).
+pub(crate) fn refreshed(row: &Row, _prepared: u64) -> bool {
+    let read = || -> Option<bool> {
+        let owner: [u8; 16] = row.try_get::<_, Vec<u8>>("owner").ok()?.try_into().ok()?;
+        let (kind, scope, name): (String, String, String) = (
+            row.try_get("kind").ok()?,
+            row.try_get("scope").ok()?,
+            row.try_get("name").ok()?,
+        );
+        let record: Vec<u8> = row.try_get("record").ok()?;
+        Some(named(&kind, &owner, &scope, &name)?.refreshed_as(&record))
+    };
+    read().unwrap_or(false)
 }
 
 /// How many times a change is asked again on a document another writer moved under it.
@@ -458,5 +508,52 @@ impl MemberStore for PostgresMembers {
                 })
                 .collect())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_names_the_document_it_was_written_for() {
+        let membership = &[7; 16];
+        let task = "decisions";
+        for doc in [
+            Doc::Lease { membership, task },
+            Doc::Progress { membership, task },
+            Doc::Session { membership, task },
+            Doc::ZoneReceipt {
+                membership,
+                task,
+                resource: "plane/data/tenant/platform",
+            },
+            Doc::ReplaySlot {
+                membership,
+                task,
+                slot: 7,
+            },
+            Doc::Verification { membership },
+            Doc::VerificationResult {
+                operation: membership,
+            },
+        ] {
+            let Key {
+                kind,
+                owner,
+                scope,
+                name,
+            } = key(&doc);
+            assert_eq!(named(kind, owner, scope, &name), Some(doc), "{kind}");
+        }
+        for (kind, scope, name) in [
+            ("another", task, ""),
+            ("session", task, "a name it has not"),
+            (REPLAY_SLOT, task, "07"),
+            (REPLAY_SLOT, task, "a slot"),
+            ("verification", task, ""),
+        ] {
+            assert_eq!(named(kind, membership, scope, name), None, "{kind} {name}");
+        }
     }
 }

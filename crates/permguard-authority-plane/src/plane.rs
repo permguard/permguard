@@ -830,6 +830,7 @@ fn seed_development(
 pub const STORAGE: StorageRules = StorageRules {
     issued_outside_the_barrier_in_a_tenant: &["tokens/"],
     signed_again: &["data/lists/signed.json"],
+    meanwhile: &[],
     awaits_reconcile: true,
 };
 

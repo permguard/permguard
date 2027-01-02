@@ -858,6 +858,112 @@ async fn a_planes_storage_rules_hold_in_its_own_space_alone() {
     );
 }
 
+/// D-056: what a Plane declares it writes while a backup is taken is told by its own rule, which
+/// reads the file and knows when the backup was prepared, in its own space alone. What is missing is
+/// a difference whatever the rule says, and so is a file written once that changed.
+#[tokio::test]
+async fn sec_042_what_a_plane_writes_meanwhile_is_told_by_its_own_rule() {
+    use crate::spaces::rules::{Meanwhile, StorageRules, Told};
+
+    const AT_WORK: StorageRules = StorageRules {
+        issued_outside_the_barrier_in_a_tenant: &[],
+        signed_again: &[],
+        meanwhile: &[
+            Meanwhile {
+                below: "data/batches/",
+                told: |_| Some(Told::Started),
+            },
+            Meanwhile {
+                below: "data/rounds/",
+                told: |written| {
+                    let at: u64 = std::fs::read_to_string(written.at).ok()?.parse().ok()?;
+                    (written.path != "other" && at >= written.since).then_some(Told::Refreshed)
+                },
+            },
+        ],
+        awaits_reconcile: false,
+    };
+    let planes = PlaneRules::default().with(Kind::ControlPlane, AT_WORK);
+
+    let (api, root, _) = backed("backup-meanwhile", None);
+    let keep = |below: &std::path::Path, space: &str, path: &str, content: &str| {
+        let path = below.join(format!("spaces/{space}/data/{path}"));
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("dirs");
+        std::fs::write(path, content).expect("written");
+    };
+    for space in [AUTHORITY_SPACE, CONTROL_SPACE] {
+        for path in ["batches/1", "rounds/a", "rounds/b"] {
+            keep(&root, space, path, "1");
+        }
+    }
+    let prepared = api
+        .prepare_backup(&admin(), PrepareBackup {})
+        .expect("prepared");
+    let (manifest, decoded) = manifest_of(&prepared);
+    let (bundle_manifest, items, pin) = bundle(&api);
+    let told = |written: &[(&str, &str, Option<String>)]| {
+        let inside = scratch("backup-meanwhile-inside");
+        copy(&root, &inside);
+        for (space, path, content) in written {
+            match content {
+                Some(content) => keep(&inside, space, path, content),
+                None => {
+                    std::fs::remove_file(inside.join(format!("spaces/{space}/data/{path}")))
+                        .expect("removed");
+                }
+            }
+        }
+        let verdict = backup::verify(&inside, &planes, &manifest, &bundle_manifest, &items, &pin)
+            .expect("labelled");
+        let differences = match verdict.consistency {
+            Consistency::ApplicationConsistent => 0,
+            Consistency::CrashConsistent(differences) => differences.len(),
+        };
+        (verdict.started.len(), verdict.refreshed.len(), differences)
+    };
+    let at = |seconds: u64| Some(seconds.to_string());
+    let (since, control) = (decoded.at, CONTROL_SPACE);
+
+    assert_eq!(told(&[]), (0, 0, 0));
+    assert_eq!(
+        told(&[
+            (control, "batches/2", at(1)),
+            (control, "rounds/a", at(since)),
+            (control, "rounds/c", at(since + 1)),
+        ]),
+        (1, 2, 0),
+        "a batch, a later round and a new one"
+    );
+    for (what, space, path, content) in [
+        ("a batch that changed", control, "batches/1", at(2)),
+        ("a batch missing", control, "batches/1", None),
+        ("a round of before", control, "rounds/a", at(since - 1)),
+        ("a new one of before", control, "rounds/c", at(since - 1)),
+        ("a round missing", control, "rounds/a", None),
+        (
+            "what does not read",
+            control,
+            "rounds/a",
+            Some("x".to_owned()),
+        ),
+        (
+            "what its name does not say",
+            control,
+            "rounds/other",
+            at(since),
+        ),
+        (
+            "a Plane that declares none",
+            AUTHORITY_SPACE,
+            "rounds/a",
+            at(since),
+        ),
+        ("another directory", control, "elsewhere/a", at(since)),
+    ] {
+        assert_eq!(told(&[(space, path, content)]), (0, 0, 1), "{what}");
+    }
+}
+
 /// WP-7.8, done when: a snapshot taken inside the barrier verifies against its external bundle
 /// as application-consistent; a copy of the live volume after a mutation is labelled
 /// crash-consistent only, naming what differs; a wrong pin, a changed manifest or another volume
@@ -1291,4 +1397,111 @@ async fn a_root_that_cannot_be_flushed_refuses_the_prepare() {
         .expect("the disk flushes again");
     let (_, manifest) = manifest_of(&prepared);
     assert_eq!(hex(&manifest.operation_id), prepared.operation_id);
+}
+
+/// D-055 on a volume: the contract's suite.
+#[tokio::test]
+async fn sec_042_a_backup_tells_what_members_at_work_wrote() {
+    use crate::membership::files::FileMembers;
+    use crate::membership::store::MemberStore;
+    use crate::membership::suite::{Told, a_backup_tells_what_members_at_work_wrote};
+    use permguard_core::assurance::AssuranceProfile;
+    use permguard_host_core::storage::volume::Volume;
+
+    let control = PlaneId::parse(CONTROL_SPACE).expect("a plane id");
+    let side = |at: &std::path::Path| {
+        let volume = Volume::claim(at, AssuranceProfile::Development).expect("claimed");
+        FileMembers::open(&volume, control).expect("opens")
+    };
+    // The Host's volume is claimed: what its members wrote is made on another and brought there.
+    let before = scratch("backup-at-work-before");
+    std::fs::create_dir_all(&before).expect("a directory");
+    let (api, root, _) = backed("backup-at-work", None);
+    a_backup_tells_what_members_at_work_wrote(&side(&before), || {
+        let members = format!("spaces/{CONTROL_SPACE}/members");
+        std::fs::create_dir_all(root.join(&members)).expect("a directory");
+        copy(&before.join(&members), &root.join(&members));
+        let prepared = api
+            .prepare_backup(&admin(), PrepareBackup {})
+            .expect("prepared");
+        let inside = scratch("backup-at-work-inside");
+        copy(&root, &inside);
+        api.finalize_backup(
+            &admin(),
+            FinalizeBackup {
+                token: prepared.token.clone(),
+                snapshot_id: "copy:at-work".to_owned(),
+            },
+        )
+        .expect("finalized");
+        let (manifest, _) = manifest_of(&prepared);
+        let (bundle_manifest, items, pin) = bundle(&api);
+        let snapshot: Arc<dyn MemberStore> = Arc::new(side(&inside));
+        (
+            snapshot,
+            Box::new(move || {
+                let verdict =
+                    verified(&inside, &manifest, &bundle_manifest, &items, &pin).expect("labelled");
+                Told {
+                    differences: match verdict.consistency {
+                        Consistency::ApplicationConsistent => Vec::new(),
+                        Consistency::CrashConsistent(differences) => differences,
+                    },
+                    refreshed: verdict.refreshed,
+                }
+            }),
+        )
+    });
+}
+
+/// D-055: a document a Host keeps of its members at work is told as refreshed once its checksum
+/// verifies, whatever its name says; a file the layout does not name is a difference.
+#[tokio::test]
+async fn sec_042_a_document_of_a_membership_whose_checksum_fails_is_a_difference() {
+    use crate::membership::record::LastSession;
+    use permguard_host_core::storage::write::replace_view;
+    use permguard_host_core::storage::{Dir, format};
+
+    let (api, root, _) = backed("backup-checksum", None);
+    let prepared = api
+        .prepare_backup(&admin(), PrepareBackup {})
+        .expect("prepared");
+    let inside = scratch("backup-checksum-inside");
+    copy(&root, &inside);
+    let (manifest, _) = manifest_of(&prepared);
+    let (bundle_manifest, items, pin) = bundle(&api);
+    let verdict = |at: &std::path::Path| {
+        verified(at, &manifest, &bundle_manifest, &items, &pin).expect("labelled")
+    };
+    let progress = format!(
+        "spaces/{CONTROL_SPACE}/members/progress/{}",
+        "05".repeat(16)
+    );
+    std::fs::create_dir_all(inside.join(&progress)).expect("a directory");
+    let session = LastSession {
+        at: 1,
+        member_boot_id: [1; 16],
+    }
+    .encode()
+    .expect("encodes");
+    let dir = Dir::open(&inside.join(&progress)).expect("opens");
+    let (good, misnamed) = ("policy.session", "policy.sessions");
+    replace_view(&dir, good, format::VIEW, &session).expect("written");
+    let told = verdict(&inside);
+    assert_eq!(told.consistency, Consistency::ApplicationConsistent);
+    assert_eq!(told.refreshed, [format!("{progress}/{good}")]);
+
+    let path = inside.join(&progress).join(good);
+    let whole = std::fs::read(&path).expect("reads");
+    let mut damaged = whole.clone();
+    *damaged.last_mut().expect("bytes") ^= 1;
+    std::fs::write(&path, damaged).expect("damaged");
+    replace_view(&dir, misnamed, format::VIEW, &session).expect("written");
+    assert_eq!(
+        verdict(&inside).consistency,
+        Consistency::CrashConsistent(vec![
+            format!("{progress}/{good}: not in the manifest"),
+            format!("{progress}/{misnamed}: not in the manifest"),
+        ])
+    );
 }

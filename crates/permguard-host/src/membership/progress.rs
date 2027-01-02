@@ -48,7 +48,7 @@ pub fn stale(
 }
 
 /// A kept report, read: the report as the member sent it, and when it arrived.
-fn kept_report(bytes: &[u8]) -> Result<(TaskProgress, u64), MembershipError> {
+pub(super) fn kept_report(bytes: &[u8]) -> Result<(TaskProgress, u64), MembershipError> {
     let kept = KeptProgress::decode(bytes)?;
     Ok((TaskProgress::decode(&kept.report)?, kept.received_at))
 }

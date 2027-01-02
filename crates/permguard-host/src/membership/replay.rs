@@ -89,7 +89,7 @@ pub fn message_digest(bytes: &[u8], resource: &str) -> [u8; 32] {
 }
 
 /// The slot the request `seq` is kept in.
-fn slot(seq: u64) -> u64 {
+pub(super) fn slot(seq: u64) -> u64 {
     seq % WINDOW
 }
 

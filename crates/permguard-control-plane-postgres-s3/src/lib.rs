@@ -25,7 +25,9 @@ use permguard_control_plane::plane::{SharedEvidence, SharedZoneStores, ZoneStore
 use permguard_core::identifier::{Kind, Tenant, ZoneId};
 use permguard_host::backend::Outage;
 use permguard_host_core::ids::PlaneId;
-use permguard_host_postgres_s3::{Connected, Owner, OwnerOf, Stores, Unpaused, never_dormant};
+use permguard_host_postgres_s3::{
+    Connected, InPart, Owner, OwnerOf, Stores, Unpaused, never_dormant,
+};
 
 pub use archives::PostgresArchives;
 pub use fences::PostgresFences;
@@ -43,7 +45,13 @@ pub const PLANE: Owner = Owner {
     stores,
     import: Some(import::stores),
     left: None,
-    unpaused: Unpaused::NONE,
+    unpaused: Unpaused {
+        in_part: &[InPart {
+            table: "permguard_fence_rounds",
+            refreshed: fences::refreshed,
+        }],
+        ..Unpaused::NONE
+    },
 };
 
 /// The Control Plane's stores, each made for the space it is of by its plane id: its catalog, its

@@ -79,10 +79,15 @@ pub type Audit = AuditHandle<ControlPlaneAudit>;
 
 /// The Control Plane's part in a backup and in a restore: every store of its tenants, its catalog,
 /// ledgers and archives, is written inside the mutation transaction, and a restore starts it once
-/// `restore reconcile` replayed what it knew after the snapshot.
+/// `restore reconcile` replayed what it knew after the snapshot. Its Data Planes stay at work while a
+/// backup is taken: it keeps their mirror rounds and receives their streams.
 pub const STORAGE: StorageRules = StorageRules {
     issued_outside_the_barrier_in_a_tenant: &[],
     signed_again: &[],
+    meanwhile: &[
+        crate::fences::files::ROUNDS,
+        permguard_stream::engine::consumer::meanwhile::RECEIVED,
+    ],
     awaits_reconcile: true,
 };
 

@@ -22,6 +22,9 @@
 //! again by itself, and what it had recorded and not shipped reaches the Control Plane. The new one
 //! is then ended on the member, with a token for its Host.
 //!
+//! A backup of a Control Plane's server taken while its member is at work verifies as consistent, on a
+//! volume and on `postgresql-s3`.
+//!
 //! And a Host of its own Control Plane and a Data Plane that follows another: what an ended
 //! membership left outlives a collection, and reaches the Control Plane the Data Plane follows.
 
@@ -955,7 +958,7 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
 /// the example's policies and the grants that admit [`BILLING_DP`], and what reads the two sides.
 #[cfg(unix)]
 struct Followed {
-    _running: hosts::Running,
+    running: hosts::Running,
     cli: Cli,
     first: std::path::PathBuf,
     /// The ports of the Platform Plane, the Authority Plane, the Control Plane, its Peer API and
@@ -977,12 +980,19 @@ const LOCAL: &str = "00000000-0000-0000-0000-000000000000";
 #[cfg(unix)]
 impl Followed {
     fn start(scratch: &Scratch) -> Self {
+        Self::start_on(scratch, &|_| String::new())
+    }
+
+    /// [`Followed::start`], what the server keeps on the backend of `storage`, which answers the
+    /// section of its configuration for its volume: none on the volume itself.
+    fn start_on(scratch: &Scratch, storage: &dyn Fn(&Path) -> String) -> Self {
         let first = scratch.volume("billing");
+        let storage = storage(&first);
         let [platform, authority, billing, peer, operations] = [(); 5].map(|()| hosts::free_port());
         let authority_url = format!("https://localhost:{authority}");
         let config = |control: bool| {
-            format!(
-                "{}authorityPlane:\n  public:\n    {}\n{}",
+            let text = format!(
+                "{storage}{}authorityPlane:\n  public:\n    {}\n{}",
                 hosts::host_config(
                     operations,
                     control.then_some(peer),
@@ -999,7 +1009,16 @@ impl Followed {
                 } else {
                     String::new()
                 },
-            )
+            );
+            if storage.is_empty() {
+                text
+            } else {
+                // The keys of a Host on a database are sealed with a key it is given.
+                text.replace(
+                    "keys: { enabled:",
+                    "keys: { custody: file, kek_ref: kek, enabled:",
+                )
+            }
         };
         std::fs::write(first.join("config.yml"), config(false)).expect("written");
         hosts::start(&first).stop();
@@ -1048,7 +1067,7 @@ impl Followed {
             &cli, scratch, operations, BILLING, BILLING_DP, &zone, &ledger,
         );
         Self {
-            _running: running,
+            running,
             cli,
             first,
             platform,
@@ -1124,6 +1143,471 @@ impl Followed {
             })
             .collect()
     }
+}
+
+/// The test an offline command line runs in ([`hosts::offline_entry`]).
+#[cfg(unix)]
+const OFFLINE: &str = "an_offline_command_line_in_a_process_of_its_own";
+
+#[cfg(unix)]
+#[test]
+fn an_offline_command_line_in_a_process_of_its_own() {
+    hosts::offline_entry();
+}
+
+/// What the server keeps of a member at work on one backend, read and rewritten by the test once the
+/// server is killed: a mirror round by its Host and its replica, a view of a received run by the
+/// run and the view's name.
+#[cfg(unix)]
+trait Kept {
+    /// What `backup verify` names the replay slots, the mirror rounds and the views of a run by: a
+    /// part of each path.
+    const NAMED: [&'static str; 3];
+    /// The flag and its value `backup verify` reads what is kept with.
+    fn snapshot(&self) -> [String; 2];
+    fn slots(&self) -> std::collections::BTreeMap<String, Vec<u8>>;
+    /// The one replica's round, as its record says it.
+    fn round(&self) -> Option<serde_json::Value>;
+    /// Keeps `record` as the round of `host_id` and `replica`, or none.
+    fn keep_round(&self, host_id: &str, replica: &str, record: Option<&str>);
+    /// A run of decisions received.
+    fn run(&self) -> String;
+    fn view(&self, run: &str, name: &str) -> Option<Vec<u8>>;
+    /// Keeps `bytes` as the view `name` of `run`, or none.
+    fn keep_view(&self, run: &str, name: &str, bytes: Option<&[u8]>);
+}
+
+/// [`Kept`] on the volume: a run named by its directory below `spaces`.
+#[cfg(unix)]
+struct OnAVolume(std::path::PathBuf);
+
+#[cfg(unix)]
+impl OnAVolume {
+    fn spaces(&self) -> std::path::PathBuf {
+        self.0.join("spaces")
+    }
+
+    fn rounds(&self) -> Option<std::path::PathBuf> {
+        let kept = files(&self.spaces())
+            .into_iter()
+            .find(|path| path.contains("/data/fences/rounds/") && path.ends_with(".json"))?;
+        Some(self.spaces().join(kept))
+    }
+
+    fn run_at(&self, run: &str) -> permguard_host_core::storage::Dir {
+        permguard_host_core::storage::Dir::open(&self.spaces().join(run)).expect("its directory")
+    }
+}
+
+#[cfg(unix)]
+impl Kept for OnAVolume {
+    const NAMED: [&'static str; 3] = ["/members/replay/", "/data/fences/rounds/", "/consumer/"];
+
+    fn snapshot(&self) -> [String; 2] {
+        ["--volume".to_owned(), self.0.display().to_string()]
+    }
+
+    fn slots(&self) -> std::collections::BTreeMap<String, Vec<u8>> {
+        files(&self.spaces())
+            .into_iter()
+            .filter(|path| path.contains(Self::NAMED[0]) && !path.contains("/.tmp-"))
+            .filter_map(|path| Some((path.clone(), std::fs::read(self.spaces().join(path)).ok()?)))
+            .collect()
+    }
+
+    fn round(&self) -> Option<serde_json::Value> {
+        serde_json::from_slice(&std::fs::read(self.rounds()?).ok()?).ok()
+    }
+
+    fn keep_round(&self, host_id: &str, replica: &str, record: Option<&str>) {
+        let space = files(&self.spaces())
+            .into_iter()
+            .find_map(|path| Some(path.split_once("/data/fences/")?.0.to_owned()))
+            .expect("the Control Plane's space");
+        let rounds = self.spaces().join(space).join("data/fences/rounds");
+        let at = rounds.join(format!("{host_id}.{replica}.json"));
+        match record {
+            Some(record) => std::fs::write(at, record).expect("written"),
+            None => std::fs::remove_file(at).expect("removed"),
+        }
+    }
+
+    fn run(&self) -> String {
+        files(&self.spaces())
+            .into_iter()
+            .filter(|path| path.contains("/streams/decisions/") && path.contains(Self::NAMED[2]))
+            .find_map(|path| Some(path.strip_suffix("/STATE")?.to_owned()))
+            .expect("a run received")
+    }
+
+    fn view(&self, run: &str, name: &str) -> Option<Vec<u8>> {
+        permguard_host_core::storage::write::read_view(
+            &self.run_at(run),
+            name,
+            permguard_host_core::storage::format::VIEW,
+        )
+        .expect("read")
+    }
+
+    fn keep_view(&self, run: &str, name: &str, bytes: Option<&[u8]>) {
+        match bytes {
+            Some(bytes) => permguard_host_core::storage::write::replace_view(
+                &self.run_at(run),
+                name,
+                permguard_host_core::storage::format::VIEW,
+                bytes,
+            )
+            .expect("written"),
+            None => std::fs::remove_file(self.spaces().join(run).join(name)).expect("removed"),
+        }
+    }
+}
+
+/// [`Kept`] in the tables of a schema of its own, under the configuration at `config`.
+#[cfg(unix)]
+struct InTables {
+    database: std::sync::Arc<permguard_postgres::Database>,
+    config: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl InTables {
+    /// Runs one statement that changes one row.
+    fn change(&self, sql: &str, params: &[&(dyn permguard_postgres::ToSql + Sync)]) {
+        let changed = self.database.write(|unit| unit.execute(sql, params));
+        assert_eq!(changed.expect("written"), 1, "{sql}");
+    }
+}
+
+#[cfg(unix)]
+impl Kept for InTables {
+    const NAMED: [&'static str; 3] = [
+        "database/permguard_member_documents/",
+        "database/permguard_fence_rounds/",
+        "database/permguard_stream_views/",
+    ];
+
+    fn snapshot(&self) -> [String; 2] {
+        [
+            "--server-config".to_owned(),
+            self.config.display().to_string(),
+        ]
+    }
+
+    fn slots(&self) -> std::collections::BTreeMap<String, Vec<u8>> {
+        let rows = self.database.write(|unit| {
+            unit.query(
+                "SELECT encode(owner, 'hex') || '/' || scope || '/' || name, record
+                 FROM permguard_member_documents WHERE kind = 'replay_slot'",
+                &[],
+            )
+        });
+        let rows = rows.expect("read");
+        rows.iter().map(|row| (row.get(0), row.get(1))).collect()
+    }
+
+    fn round(&self) -> Option<serde_json::Value> {
+        let row = self
+            .database
+            .write(|unit| unit.query_opt("SELECT record FROM permguard_fence_rounds", &[]));
+        serde_json::from_str(row.expect("read")?.get(0)).ok()
+    }
+
+    fn keep_round(&self, host_id: &str, replica: &str, record: Option<&str>) {
+        match record {
+            Some(record) => self.change(
+                "INSERT INTO permguard_fence_rounds (plane_id, host_id, replica, record)
+                 SELECT DISTINCT plane_id, $1, $2, $3 FROM permguard_fences
+                 ON CONFLICT (plane_id, host_id, replica) DO UPDATE SET record = EXCLUDED.record",
+                &[&host_id, &replica, &record],
+            ),
+            None => self.change(
+                "DELETE FROM permguard_fence_rounds WHERE host_id = $1 AND replica = $2",
+                &[&host_id, &replica],
+            ),
+        }
+    }
+
+    fn run(&self) -> String {
+        let row = self.database.write(|unit| {
+            unit.query_one(
+                "SELECT run FROM permguard_stream_views
+                 WHERE name = 'STATE' AND consumer LIKE 'decisions%' ORDER BY run LIMIT 1",
+                &[],
+            )
+        });
+        row.expect("a run received").get(0)
+    }
+
+    fn view(&self, run: &str, name: &str) -> Option<Vec<u8>> {
+        let row = self.database.write(|unit| {
+            unit.query_opt(
+                "SELECT bytes FROM permguard_stream_views WHERE run = $1 AND name = $2",
+                &[&run, &name],
+            )
+        });
+        row.expect("read").map(|row| row.get(0))
+    }
+
+    fn keep_view(&self, run: &str, name: &str, bytes: Option<&[u8]>) {
+        match bytes {
+            Some(bytes) => self.change(
+                "INSERT INTO permguard_stream_views
+                     (plane_id, tenant, consumer, component, producer, run, name, bytes)
+                 SELECT plane_id, tenant, consumer, component, producer, run, $2, $3
+                 FROM permguard_stream_runs WHERE run = $1
+                 ON CONFLICT (plane_id, tenant, consumer, component, producer, run, name)
+                     DO UPDATE SET bytes = EXCLUDED.bytes",
+                &[&run, &name, &bytes],
+            ),
+            None => self.change(
+                "DELETE FROM permguard_stream_views WHERE run = $1 AND name = $2",
+                &[&run, &name],
+            ),
+        }
+    }
+}
+
+/// A backup of the server `followed` while the Data Plane that follows it is at work: once the barrier
+/// holds, the member goes on exchanging tasks, mirrors and ships a decision the server receives. The
+/// server is killed there, inside the barrier, which leaves what a storage snapshot would hold, and
+/// `backup verify` says the backup is consistent, naming what the member changed (D-055, D-056).
+///
+/// What is kept is then changed to what no member at work leaves, one change at a time: each is a
+/// difference, and with it undone there is none.
+#[cfg(unix)]
+fn a_backup_of_a_coordinator_at_work_is_consistent<K: Kept>(
+    scratch: &Scratch,
+    followed: Followed,
+    kept: &K,
+) {
+    let second = followed.second(scratch, "second");
+    let (operations, data_port) = (hosts::free_port(), hosts::free_port());
+    let logs = [followed.first.as_path(), second.as_path()];
+    std::fs::write(
+        second.join("config.yml"),
+        format!(
+            "{}dataPlane:\n{}",
+            hosts::host_config(
+                operations,
+                None,
+                "[data]",
+                &hosts::platform_reader(followed.platform)
+            ),
+            hosts::data_plane("billing-dp-01", data_port, followed.peer, BILLING),
+        ),
+    )
+    .expect("written");
+    let _member = hosts::start(&second);
+    let token = developer_toward(&followed.first, followed.authority, BILLING_DP);
+    let shipped = |what: &str| {
+        let mut decided = None;
+        hosts::wait_until(&logs, what, || {
+            decided = followed.decide(data_port, &token).ok();
+            decided.is_some()
+        });
+        let id = decided.expect("decided");
+        hosts::wait_until(&logs, "it at the Control Plane it follows", || {
+            followed.arrived(&id)
+        });
+    };
+    shipped("a decision of the space");
+
+    let file = |name: &str| followed.first.join(name).display().to_string();
+    let (kept_token, bundle, manifest) = (
+        file("backup.token"),
+        file("bundle.json"),
+        file("manifest.txt"),
+    );
+    followed.cli.attach(
+        ADMINISTRATOR,
+        &format!("{PREFIX}/host/"),
+        &["operator@host"],
+    );
+    let (identifier, _) = hosts::host_of(&followed.first);
+    let host = |args: &[&str]| {
+        let line = [&["host", "--host", &identifier], args].concat();
+        let answered = followed.cli.host(followed.operations, &line);
+        assert_eq!(answered.status, 0, "{args:?}: {}", answered.said);
+        answered.report
+    };
+    let prepared = host(&["backup", "prepare", "--token-out", &kept_token]);
+    let (slots, round) = (kept.slots(), kept.round().expect("a round before"));
+    std::fs::write(
+        &manifest,
+        prepared["manifest"].as_str().expect("a manifest"),
+    )
+    .expect("written");
+    host(&[
+        "keys",
+        "bundle",
+        "export",
+        "--resource",
+        "host",
+        "--out",
+        &bundle,
+    ]);
+    let pin = hosts::identity_of(&followed.first);
+    shipped("a decision inside the barrier");
+    hosts::wait_until(&logs, "the member answered inside the barrier", || {
+        let now = kept.slots();
+        now.iter()
+            .filter(|(name, slot)| slots.get(*name) != Some(*slot))
+            .count()
+            >= 5
+            && kept.round().is_some_and(|now| now["at"] != round["at"])
+    });
+    let first = followed.first.clone();
+    drop(followed.running);
+
+    let [flag, at] = kept.snapshot();
+    let verify = || {
+        hosts::offline_report(
+            OFFLINE,
+            &first,
+            &[
+                "backup",
+                "verify",
+                &flag,
+                &at,
+                "--manifest",
+                &manifest,
+                "--bundle",
+                &bundle,
+                "--pin",
+                &pin,
+            ],
+        )
+    };
+    let consistent = |what: &str| {
+        let told = verify();
+        assert_eq!(
+            told["consistency"], "application_consistent",
+            "{what}: {told:#}"
+        );
+        told
+    };
+    let told = consistent("as the member left it");
+    let refreshed: Vec<&str> = told["refreshed"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    for (named, least) in K::NAMED.into_iter().zip([5, 1, 1]) {
+        let many = refreshed.iter().filter(|path| path.contains(named)).count();
+        assert!(many >= least, "{many} of `{named}`: {told:#}");
+    }
+    let differs = |what: &str| {
+        let told = verify();
+        assert_eq!(told["consistency"], "crash_consistent", "{what}: {told:#}");
+        assert_eq!(
+            told["differences"].as_array().expect("a list").len(),
+            1,
+            "{what}: {told:#}"
+        );
+    };
+
+    let round = kept.round().expect("its round");
+    let [host_id, replica] = ["host_id", "plane_id"].map(|name| round[name].as_str().expect("one"));
+    let with = |change: &[(&str, serde_json::Value)]| {
+        let mut record = round.clone();
+        for (name, value) in change {
+            record[*name] = value.clone();
+        }
+        record.to_string()
+    };
+    let other = "11111111-1111-4111-8111-111111111111";
+    for (what, record) in [
+        ("a round run before the prepare", with(&[("at", 1.into())])),
+        ("another Host's round", with(&[("host_id", other.into())])),
+        (
+            "another replica's round",
+            with(&[("plane_id", other.into())]),
+        ),
+        ("a round that does not read", "{}".to_owned()),
+    ] {
+        kept.keep_round(host_id, replica, Some(&record));
+        differs(what);
+    }
+    kept.keep_round(host_id, replica, None);
+    differs("no round where the manifest has one");
+    kept.keep_round(host_id, replica, Some(&round.to_string()));
+    let joined = with(&[("plane_id", other.into())]);
+    kept.keep_round(host_id, other, Some(&joined));
+    consistent("the first round of a replica");
+    let joined = with(&[("plane_id", other.into()), ("at", 1.into())]);
+    kept.keep_round(host_id, other, Some(&joined));
+    differs("a new round run before the prepare");
+    kept.keep_round(host_id, other, None);
+
+    let run = kept.run();
+    for name in ["STATE", "signers.cbor"] {
+        let bytes = kept.view(&run, name).expect("a view of the run");
+        kept.keep_view(&run, name, Some(b"no view"));
+        differs(&format!("a {name} that does not decode"));
+        kept.keep_view(&run, name, None);
+        differs(&format!("no {name}"));
+        kept.keep_view(&run, name, Some(&bytes));
+    }
+    for name in ["START", "ANCHOR"] {
+        assert_eq!(kept.view(&run, name), None, "{name}");
+        let state = kept.view(&run, "STATE").expect("its state");
+        kept.keep_view(&run, name, Some(&state));
+        differs(&format!("a {name} since"));
+        kept.keep_view(&run, name, None);
+    }
+    consistent("each change undone");
+}
+
+/// D-055 and D-056 on a volume (SEC-042).
+#[cfg(unix)]
+#[test]
+fn sec_042_a_backup_taken_while_a_member_is_at_work_is_consistent() {
+    let scratch = Scratch::new("backup-at-work");
+    let followed = Followed::start(&scratch);
+    let kept = OnAVolume(followed.first.clone());
+    a_backup_of_a_coordinator_at_work_is_consistent(&scratch, followed, &kept);
+}
+
+/// D-055 and D-056 on `postgresql-s3` (SEC-042).
+#[cfg(unix)]
+#[test]
+fn sec_042_a_backup_taken_while_a_member_is_at_work_is_consistent_on_postgresql_and_s3() {
+    let test =
+        "sec_042_a_backup_taken_while_a_member_is_at_work_is_consistent_on_postgresql_and_s3";
+    let (Some(server), Some(bucket)) = (
+        permguard_host_postgres::testing::server(test),
+        permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled),
+    ) else {
+        return;
+    };
+    let schema = permguard_host_postgres::testing::scratch_for(
+        &server,
+        2,
+        &permguard_cli::backend::OWNERS
+            .iter()
+            .map(|owner| owner.schema)
+            .collect::<Vec<_>>(),
+    );
+    let database =
+        permguard_host_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
+    let bucket = permguard_s3::Config {
+        prefix: format!("at-work-{}-{}/", std::process::id(), schema.schema),
+        ..bucket
+    };
+    let scratch = Scratch::new("backup-at-work-shared");
+    let followed = Followed::start_on(&scratch, &|volume| {
+        // The keys' and the secrets' section is the one every Host of these tests has.
+        let storage = hosts::shared_storage(volume, &database, &bucket);
+        let keys = storage.find("operations:\n").expect("its section");
+        storage[..keys].to_owned()
+    });
+    let kept = InTables {
+        database: schema.database.clone(),
+        config: followed.first.join("config.yml"),
+    };
+    a_backup_of_a_coordinator_at_work_is_consistent(&scratch, followed, &kept);
 }
 
 /// A Host running a Control Plane of its own and a Data Plane that follows another: every record

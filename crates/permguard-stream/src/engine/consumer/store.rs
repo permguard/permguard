@@ -15,6 +15,8 @@
 //! A run is its journal of frames, its views, kept whole and replaced, and its shelves of
 //! immutable files, the batches and the ring statements, each published once.
 
+use std::path::Path;
+
 use permguard_core::identifier::HostId;
 use permguard_host::listed::Listed;
 use permguard_host_core::storage::journal::{Frame, Journal, Options};
@@ -210,6 +212,18 @@ pub const TENANTS: &str = "tenants";
 pub(crate) const RESERVE_FILE: &str = "RESERVE";
 /// How much room the reserve keeps.
 pub(crate) const RESERVE_BYTES: u64 = 64 * 1024;
+
+/// Whether the file at `at` is a producer's reserve, by the room it keeps.
+pub(super) fn reserves(at: &Path) -> bool {
+    std::fs::symlink_metadata(at).is_ok_and(|reserve| reserve.len() == RESERVE_BYTES)
+}
+
+/// The view kept at `at`, its checksum verified: `None` for one that does not read.
+pub(super) fn view_at(at: &Path) -> Option<Vec<u8>> {
+    let name = at.file_name()?.to_str()?;
+    read_view(&Dir::open(at.parent()?).ok()?, name, format::VIEW).ok()?
+}
+
 /// The directory a run's journal is kept in.
 const RECORDS_DIR: &str = "records";
 

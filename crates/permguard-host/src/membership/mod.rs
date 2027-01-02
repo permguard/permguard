@@ -1935,7 +1935,8 @@ impl Store {
             .collect()
     }
 
-    /// Asks `hold` before a lease is written: the Host's backup barrier (BUG-0475).
+    /// Asks `hold` before a lease is written (BUG-0475) or a verification consumed: the Host's
+    /// backup barrier.
     pub fn set_hold(&self, hold: Arc<dyn crate::keys::ring::MaintenanceHold>) {
         *self.hold.write().unwrap_or_else(PoisonError::into_inner) = Some(hold);
     }
@@ -2204,6 +2205,11 @@ impl Store {
 
     /// Consumes a scheduled verification only after the exact member, the space its session's
     /// registration names, opened a session.
+    ///
+    /// While a backup barrier holds it stays, and the member's next session consumes it: a snapshot
+    /// taken under the barrier holds the document the backup bound (`req-005-plane-isolation.md`,
+    /// D-056). One left so asks nothing of the member, whose every session is proved the same, and
+    /// is shown by no read: another verification asked before that session is answered its time.
     pub fn satisfy_verification(
         &self,
         id: &[u8; 16],
@@ -2214,6 +2220,15 @@ impl Store {
         };
         let held = self.held(id)?;
         if held.role != Role::Coordinator || !member.is_party(&held.request.member) {
+            return Ok(false);
+        }
+        if self.barrier_holds() {
+            tracing::debug!(
+                event.name = "host.membership.verification_kept",
+                component = "host",
+                membership_id = %Uuid::from_bytes(*id),
+                "a backup barrier holds: the member's next session consumes its verification"
+            );
             return Ok(false);
         }
         self.store.remove(&Doc::Verification { membership: id })

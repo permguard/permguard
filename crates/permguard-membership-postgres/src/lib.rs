@@ -30,7 +30,7 @@ use permguard_host::membership::task::SharedSessions;
 use permguard_host::secrets::SharedSecrets;
 use permguard_host::standing::SharedEntries;
 use permguard_host::tasks::watch::Relayed;
-use permguard_host_postgres_s3::{Connected, Owner, OwnerOf, Stores, Unpaused, drawn};
+use permguard_host_postgres_s3::{Connected, InPart, Owner, OwnerOf, Stores, Unpaused, drawn};
 
 use hints::PostgresRelay;
 use members::PostgresMembers;
@@ -39,7 +39,11 @@ use space_secrets::PostgresSpaceSecrets;
 
 /// The memberships, as the backend of a Host composes them.
 ///
-/// Left out of a backup's inventory: the open task sessions, which the instances that run hold.
+/// Left out of a backup's inventory: the open task sessions, which the instances that run hold. Of
+/// the documents, those a coordinator keeps of its members at work are written past a backup's
+/// barrier, a closed list of kinds ([`refreshed_as`]).
+///
+/// [`refreshed_as`]: permguard_host::membership::store::Doc::refreshed_as
 pub const OWNER: Owner = Owner {
     of: OwnerOf::Capability,
     schema: SCHEMA,
@@ -48,6 +52,10 @@ pub const OWNER: Owner = Owner {
     left: None,
     unpaused: Unpaused {
         left_out: &["permguard_task_sessions"],
+        in_part: &[InPart {
+            table: "permguard_member_documents",
+            refreshed: members::refreshed,
+        }],
         ..Unpaused::NONE
     },
 };

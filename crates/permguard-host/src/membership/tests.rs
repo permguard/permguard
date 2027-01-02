@@ -768,6 +768,71 @@ fn a_coordinator_verification_schedule_survives_reopen_replays_and_only_the_prov
     );
 }
 
+/// D-056: a verification the member satisfies while a backup barrier holds keeps its document, which
+/// the backup bound, and the member's next session consumes it, whether the process went on or was
+/// ended meanwhile.
+#[test]
+fn a_verification_satisfied_under_a_backup_barrier_is_consumed_by_the_next_session() {
+    struct Barrier(std::sync::atomic::AtomicBool);
+    impl crate::keys::ring::MaintenanceHold for Barrier {
+        fn holds(&self) -> bool {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    for ended in [false, true] {
+        let coordinator = Host::new("verify-barrier-c");
+        let member = Host::new("verify-barrier-m");
+        let id = enroll(&coordinator, &member).membership_id;
+        let asked = permguard_core::time::unix_now();
+        let open = || {
+            Store::open(
+                coordinator.volume(),
+                crate::membership::sides::testing::SPACE,
+                std::sync::Arc::new(crate::membership::contracts::testing::known()),
+            )
+            .expect("the store opens")
+        };
+        let held = |store: &Store| store.verification_scheduled(&id).expect("readable");
+        let store = open();
+        store.schedule_verification(&id, asked).expect("scheduled");
+        let before = store.membership(&id).expect("held");
+
+        let barrier = std::sync::Arc::new(Barrier(std::sync::atomic::AtomicBool::new(true)));
+        store.set_hold(std::sync::Arc::clone(&barrier) as _);
+        assert!(
+            !store
+                .satisfy_verification(&id, &member.member())
+                .expect("the session goes on"),
+            "the barrier holds the document"
+        );
+        assert_eq!(held(&store), Some(asked));
+        assert_eq!(
+            store.membership(&id).expect("held"),
+            before,
+            "the membership says nothing of it"
+        );
+
+        // A process ended inside the barrier starts again with none.
+        let store = if ended { open() } else { store };
+        barrier.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            store
+                .schedule_verification(&id, asked + 9)
+                .expect("asked again before that session"),
+            asked,
+            "the request that is still there is the answer"
+        );
+        assert!(
+            store
+                .satisfy_verification(&id, &member.member())
+                .expect("the next session consumes it")
+        );
+        assert_eq!(held(&store), None);
+        assert_eq!(held(&open()), None, "on the volume");
+    }
+}
+
 #[test]
 fn verification_recovery_keeps_the_exact_result_after_consumption_and_a_later_schedule() {
     let coordinator = Host::new("verify-recovery-c");

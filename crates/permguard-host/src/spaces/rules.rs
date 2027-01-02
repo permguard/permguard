@@ -8,6 +8,7 @@
 //! | ---------------------------------------- | ------------------------------------------------ |
 //! | what its tenants' stores issue meanwhile | the backup's inventory, and its verification     |
 //! | what it signs again                      | the backup's verification                        |
+//! | what it writes while a backup is taken   | the backup's verification                        |
 //! | whether it awaits `restore reconcile`    | the restore for disaster recovery                |
 //!
 //! A rule holds in the spaces of its Plane alone: one Plane's never excuses a difference in
@@ -23,7 +24,7 @@ use permguard_host_core::ids::PlaneId;
 use super::{Space, Spaces};
 
 /// A Plane's part in a backup and in a restore, in the space it runs in.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct StorageRules {
     /// The stores of a tenant it writes outside the mutation transaction, so the backup's barrier
     /// does not hold them: directories below `data/tenants/<tenant>/`, each ending with `/`.
@@ -31,8 +32,43 @@ pub struct StorageRules {
     /// The views it signs again on a cadence for the same state, by their path below the space: one
     /// that changed since the inventory is information, never a difference.
     pub signed_again: &'static [&'static str],
+    /// What is written in the space outside the mutation transaction while a backup's barrier
+    /// holds, each stated by what writes it.
+    pub meanwhile: &'static [Meanwhile],
     /// Whether a restore for disaster recovery leaves its space awaiting `restore reconcile`.
     pub awaits_reconcile: bool,
+}
+
+/// Files of a space a writer outside the mutation transaction goes on writing while a backup's
+/// barrier holds. One of them the manifest binds and the snapshot does not hold is a difference,
+/// whatever this says.
+#[derive(Debug, Clone, Copy)]
+pub struct Meanwhile {
+    /// The directory they are in, below the space, ending with `/`.
+    pub below: &'static str,
+    /// What the file the snapshot holds is: `None` for one that is not such a file, or that does not
+    /// read as what its name says, which is a difference.
+    pub told: fn(&Written<'_>) -> Option<Told>,
+}
+
+/// A file of a snapshot that the manifest binds otherwise, or does not bind.
+#[derive(Debug, Clone, Copy)]
+pub struct Written<'a> {
+    /// Its path below the rule's directory.
+    pub path: &'a str,
+    /// Where it is.
+    pub at: &'a Path,
+    /// When the backup was prepared, seconds since the epoch.
+    pub since: u64,
+}
+
+/// What the verification of a backup tells of a file written past its prepare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    /// It is new, and never written again. One the manifest binds otherwise is a difference.
+    Started,
+    /// It is new, or replaces an earlier state of itself.
+    Refreshed,
 }
 
 /// The rules of the Planes a process knows, by the kind of their spaces: those a server composes,
@@ -96,6 +132,7 @@ pub mod testing {
             StorageRules {
                 issued_outside_the_barrier_in_a_tenant: &["tokens/"],
                 signed_again: &["data/lists/signed.json"],
+                meanwhile: &[],
                 awaits_reconcile: true,
             },
         )

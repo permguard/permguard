@@ -395,6 +395,68 @@ pub fn deployment(database: &Database) -> Result<Option<[u8; 16]>, DbError> {
     id.map(sixteen).transpose()
 }
 
+/// What makes any session read the text of a row alike: UTC and ISO 8601.
+const READ_ALIKE: &str = "SET LOCAL TimeZone = 'UTC'; SET LOCAL IntervalStyle = 'iso_8601'";
+
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// The expression of the key an item names a row `t` of `table` by.
+fn key_of(unit: &Unit, table: &str) -> Result<String, SqlError> {
+    let columns: Vec<String> = unit
+        .query(
+            "SELECT a.attname::text FROM pg_index i
+             JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+             WHERE i.indrelid = (quote_ident(current_schema()) || '.' || quote_ident($1))::regclass
+               AND i.indisprimary
+             ORDER BY array_position(i.indkey::smallint[], a.attnum)",
+            &[&table],
+        )?
+        .iter()
+        .map(|row| format!("t.{}", quoted(&row.get::<_, String>(0))))
+        .collect();
+    let text = if columns.is_empty() {
+        "to_jsonb(t)::text".to_owned()
+    } else {
+        format!("jsonb_build_array({})::text", columns.join(", "))
+    };
+    Ok(format!("encode(sha256(convert_to({text}, 'UTF8')), 'hex')"))
+}
+
+/// Those of the items `keys` of `table`, each named as [`rows`] names it, whose row `told` says yes
+/// to. The rows are read one at a time.
+pub fn rows_told(
+    database: &Database,
+    table: &str,
+    keys: &[String],
+    told: &dyn Fn(&permguard_postgres::Row) -> bool,
+) -> Result<Vec<String>, DbError> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    database.write(|unit| {
+        unit.batch_execute(READ_ALIKE)?;
+        let (quoted, key) = (quoted(table), key_of(unit, table)?);
+        let found = unit.query(
+            &format!("SELECT {key}, t.ctid::text FROM {quoted} t WHERE {key} = ANY ($1)"),
+            &[&keys],
+        )?;
+        let mut yes = Vec::new();
+        for row in &found {
+            let (key, at): (String, String) = (row.get(0), row.get(1));
+            let held = unit.query_opt(
+                &format!("SELECT * FROM {quoted} WHERE ctid = $1::text::tid"),
+                &[&at],
+            )?;
+            if held.as_ref().is_some_and(told) {
+                yes.push(key);
+            }
+        }
+        Ok(yes)
+    })
+}
+
 /// Every row of the database an inventory binds, as of one transaction, and how many operations
 /// the mutation engine kept then: one item a row, `database/<table>/<key>`, `<key>` the SHA-256
 /// of the row's primary key in its canonical JSON text, or of the whole row for a table that has
@@ -403,7 +465,7 @@ pub fn deployment(database: &Database) -> Result<Option<[u8; 16]>, DbError> {
 /// tables `left_out` are not read: [`LEFT_OUT`], and what each owner leaves out.
 pub fn rows(database: &Database, left_out: &[&str]) -> Result<(Vec<Entry>, u64), DbError> {
     database.write(|unit| {
-        unit.batch_execute("SET LOCAL TimeZone = 'UTC'; SET LOCAL IntervalStyle = 'iso_8601'")?;
+        unit.batch_execute(READ_ALIKE)?;
         let tables: Vec<String> = unit
             .query(
                 "SELECT table_name::text FROM information_schema.tables
@@ -417,33 +479,10 @@ pub fn rows(database: &Database, left_out: &[&str]) -> Result<(Vec<Entry>, u64),
             .collect();
         let mut entries = Vec::new();
         for table in &tables {
-            let quoted = format!("\"{}\"", table.replace('"', "\"\""));
-            let keys: Vec<String> = unit
-                .query(
-                    "SELECT a.attname::text FROM pg_index i
-                     JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
-                     WHERE i.indrelid = (quote_ident(current_schema()) || '.' || quote_ident($1))::regclass
-                       AND i.indisprimary
-                     ORDER BY array_position(i.indkey::smallint[], a.attnum)",
-                    &[table],
-                )?
-                .iter()
-                .map(|row| row.get(0))
-                .collect();
-            let key = if keys.is_empty() {
-                "to_jsonb(t)::text".to_owned()
-            } else {
-                format!(
-                    "jsonb_build_array({})::text",
-                    keys.iter()
-                        .map(|column| format!("t.\"{}\"", column.replace('"', "\"\"")))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            };
+            let (quoted, key) = (quoted(table), key_of(unit, table)?);
             for row in unit.query(
                 &format!(
-                    "SELECT encode(sha256(convert_to({key}, 'UTF8')), 'hex'),
+                    "SELECT {key},
                             octet_length(convert_to(to_jsonb(t)::text, 'UTF8'))::bigint,
                             sha256(convert_to(to_jsonb(t)::text, 'UTF8'))
                      FROM {quoted} t"

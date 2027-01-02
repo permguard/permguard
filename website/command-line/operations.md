@@ -971,6 +971,24 @@ permguard backup verify --server-config restored.yml --manifest manifest.txt --b
 
 It reports `consistent` when every file, row and object is the one the manifest binds, and `crash_consistent`, exit 2, when any differs.
 
+While a backup is taken, the members of a Host stay at work, and the Host goes on writing what it needs to answer them.
+None of it grants anything, so the command lists it beside the verdict and it is no difference.
+
+| Written after the manifest was signed                              | Listed as   |
+| ------------------------------------------------------------------ | ----------- |
+| a member's last session and progress, and the answers it was given | `refreshed` |
+| the receipts of the zone keys                                      | `refreshed` |
+| the last mirror round of a Data Plane                              | `refreshed` |
+| how far a received stream came, and the keys that signed it        | `refreshed` |
+| the decisions, events and statements that arrived                  | `started`   |
+
+One that does not read as what its name says it is, a mirror round from before the backup started, and whatever the manifest binds and the snapshot does not hold are differences.
+A change of a membership, of its limits or of its tasks is always a difference.
+
+The fence of a tenant is always a difference too, because it says which Data Planes a deletion waits for.
+The Control Plane writes it when a Data Plane mirrors a tenant for the first time, or acknowledges a fence that changed.
+When that happens while a backup is taken, the command reports `crash_consistent` and names a file below `data/fences/tenants/`, or a row of `permguard_fences`: take the backup again.
+
 ## restore
 
 Restores a Server Host's volume from a snapshot, offline, or the database and the bucket of a Server that keeps its state in PostgreSQL and S3.
