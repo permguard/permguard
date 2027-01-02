@@ -117,10 +117,12 @@ pub(crate) fn plane_rules() -> PlaneRules {
         permguard_authority_plane::plane::STORAGE,
     );
     #[cfg(feature = "volume-restore")]
-    let rules = rules.with(
-        Kind::ControlPlane,
-        permguard_control_plane::handles::STORAGE,
-    );
+    let rules = rules
+        .with(
+            Kind::ControlPlane,
+            permguard_control_plane::handles::STORAGE,
+        )
+        .with(Kind::DataPlane, permguard_data_plane::handles::STORAGE);
     rules
 }
 

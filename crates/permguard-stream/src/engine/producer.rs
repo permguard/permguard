@@ -37,6 +37,7 @@ use super::state::{Base, State};
 use super::{Descriptor, RecordCodec, StreamError, StreamKey, record_digest};
 
 mod inspect;
+pub mod meanwhile;
 mod prune;
 mod runs;
 mod seal;

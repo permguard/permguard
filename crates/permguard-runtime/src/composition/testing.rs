@@ -337,8 +337,17 @@ impl TestHost {
     ) -> (Arc<ManualClock>, OpenedStorage, Identified) {
         self.signing();
         let config = self.data_plane(composition, "default", settings);
+        self.identified_with_at_will(composition, &config)
+    }
+
+    /// [`TestHost::identified_with`], on a clock that moves only when the test moves it.
+    pub(super) fn identified_with_at_will(
+        &self,
+        composition: &Composition,
+        config: &Config,
+    ) -> (Arc<ManualClock>, OpenedStorage, Identified) {
         let mut storage = composition
-            .open_storage(&config, &self.file())
+            .open_storage(config, &self.file())
             .expect("the storage");
         let wall = Arc::new(ManualClock::at(SystemClock.now()));
         storage.time = Arc::new(TimeGuard::new(

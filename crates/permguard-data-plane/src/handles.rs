@@ -29,6 +29,8 @@ use permguard_host::composition::{
 #[cfg(feature = "decision-evidence")]
 use permguard_host::secrets::ZonePurpose;
 
+use permguard_host::spaces::rules::{Meanwhile, StorageRules, Told};
+
 use crate::PLANE;
 
 /// Every action this plane records to the audit trail.
@@ -49,6 +51,31 @@ impl AuditSchema for DataPlaneAudit {
 
 /// This plane's audit handle.
 pub type Audit = AuditHandle<DataPlaneAudit>;
+
+/// The Data Plane's part in a backup and in a restore. It stays at work while a backup is taken: its
+/// rounds confirm the fences it serves under, and it spools the evidence it ships. A mirror it changes
+/// then is another state of its ledger, and a restore starts it at once: what it holds, its Control
+/// Plane has.
+pub const STORAGE: StorageRules = StorageRules {
+    issued_outside_the_barrier_in_a_tenant: &[],
+    signed_again: &[],
+    meanwhile: &[
+        FENCES,
+        #[cfg(any(feature = "decision-evidence", feature = "event-evidence"))]
+        permguard_stream::engine::producer::meanwhile::PRODUCED,
+    ],
+    awaits_reconcile: false,
+};
+
+/// The fences a Data Plane holds of its coordinator, replaced at each round. A later one is no other
+/// state: those of a process that stopped serve nothing until a round confirms them again.
+const FENCES: Meanwhile = Meanwhile {
+    below: "data/fences/",
+    told: |written| {
+        (!written.path.contains('/') && permguard_mirror::fences::reads(written.at))
+            .then_some(Told::Refreshed)
+    },
+};
 
 /// What this plane declares to the Host under `config`: its ring when the configuration enables it,
 /// the zone keys of input tags and of the
@@ -74,7 +101,8 @@ pub(crate) fn declaration(config: &Config) -> Declaration {
         .receives_imports()
         .holds_tenants(TenantsHeld::All)
         // Its state is a mirror and the evidence it has not shipped yet, on its own disk.
-        .keeps_files_alone();
+        .keeps_files_alone()
+        .storage(STORAGE);
     // The task contracts this plane takes part in as a member (WP-4.4, owner decision), each only
     // in a build that carries its capability; the member's Host consumes `events.import` itself
     // (WP-6.2c1).

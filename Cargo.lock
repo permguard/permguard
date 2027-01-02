@@ -2723,6 +2723,7 @@ dependencies = [
  "permguard-control-plane",
  "permguard-control-plane-postgres-s3",
  "permguard-core",
+ "permguard-data-plane",
  "permguard-database",
  "permguard-decisions",
  "permguard-events",

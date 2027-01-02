@@ -214,12 +214,12 @@ pub(crate) const RESERVE_FILE: &str = "RESERVE";
 pub(crate) const RESERVE_BYTES: u64 = 64 * 1024;
 
 /// Whether the file at `at` is a producer's reserve, by the room it keeps.
-pub(super) fn reserves(at: &Path) -> bool {
+pub(in crate::engine) fn reserves(at: &Path) -> bool {
     std::fs::symlink_metadata(at).is_ok_and(|reserve| reserve.len() == RESERVE_BYTES)
 }
 
 /// The view kept at `at`, its checksum verified: `None` for one that does not read.
-pub(super) fn view_at(at: &Path) -> Option<Vec<u8>> {
+pub(in crate::engine) fn view_at(at: &Path) -> Option<Vec<u8>> {
     let name = at.file_name()?.to_str()?;
     read_view(&Dir::open(at.parent()?).ok()?, name, format::VIEW).ok()?
 }

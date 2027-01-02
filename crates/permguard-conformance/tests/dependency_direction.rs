@@ -1109,7 +1109,7 @@ fn the_command_line_library_links_only_what_a_program_selects() {
     const CEDAR: &[&str] = &["permguard-language-cedar", "cedar-policy"];
     const REGO: &[&str] = &["permguard-language-rego", "regorus"];
     const DOGWOOD: &[&str] = &["permguard-language-dogwood", "dogwood-language"];
-    const RESTORE: &[&str] = &["permguard-control-plane"];
+    const RESTORE: &[&str] = &["permguard-control-plane", "permguard-data-plane"];
     const COMPLETIONS: &[&str] = &["clap-complete"];
     let mut problems = Vec::new();
     for (features, carried, absent) in [

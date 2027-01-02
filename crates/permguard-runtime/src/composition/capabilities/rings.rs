@@ -9,6 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use permguard_host::composition::{Backend, Declaration, RingCustody, RingId};
 use permguard_host::keys::ring::Ring;
+use permguard_host::operations::mutation::BarrierView;
 use permguard_host_core::ids::PlaneId;
 
 use super::super::Composition;
@@ -146,12 +147,11 @@ impl Composition {
             .recover(registry.as_ref())
             .map_err(anyhow::Error::msg)
             .context("recovering the key ring mutations a crash left open")?;
-        // No ring publishes, activates, retires or archives a key while a backup barrier holds:
-        // the snapshot holds the rings it was inventoried with (BUG-0207).
-        if let Some(engine) = &identified.file_mutations {
-            for ring in registry.rings() {
-                ring.set_hold(Arc::new(engine.barrier()));
-            }
+        // No ring publishes, activates, retires or archives a key while a backup barrier holds,
+        // whatever keeps the Host's state: the snapshot holds the rings it was inventoried with
+        // (BUG-0207).
+        for ring in registry.rings() {
+            ring.set_hold(Arc::new(BarrierView::of(&identified.mutations)));
         }
         Ok(Rings {
             registry,
@@ -187,4 +187,66 @@ fn kept_rings(declaration: &Declaration) -> Result<Vec<(RingId, RingCustody)>> {
     declaration
         .kept_rings()
         .with_context(|| format!("reading the key sets of the {} plane", declaration.plane()))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::KeyManager as _;
+    use permguard_host::operations::backup::Signing;
+    use permguard_host::operations::journal::Initiator;
+
+    use super::super::super::testing::TestHost;
+
+    /// BUG-0207 and D-058 (SEC-042): a ring whose next key is due waits for a backup's barrier to
+    /// lower, and then is given it, on a volume and on a backend other instances share.
+    #[test]
+    fn sec_042_no_ring_moves_while_a_backup_is_prepared_on_either_backend() {
+        for (case, shared) in [("volume", false), ("shared", true)] {
+            let host = TestHost::new(&format!("rings-held-{case}"));
+            let composition = host
+                .with_data_plane(|data| data)
+                .with_keys_factory(permguard_offline::factories::key_manager_for);
+            let composition = if shared {
+                host.on_a_shared_backend(composition)
+            } else {
+                host.signing();
+                composition
+            };
+            let config = host.data_plane(&composition, "default", &[]);
+            let (wall, storage, identified) = host.identified_with_at_will(&composition, &config);
+            let capabilities = composition
+                .open_capabilities(&[], &storage, &identified)
+                .expect("the capabilities");
+            let ring = capabilities.rings.operations.as_ref().expect("the ring");
+            ring.maintain().expect("its first key");
+            let epoch = ring.epoch();
+            // Past when the next key is published: every hour, ten minutes ahead.
+            wall.jump(55 * 60);
+            let backups = capabilities.backups.as_ref().expect("the backups");
+            let asked = || Initiator::System("test".to_owned());
+            let prepared = backups
+                .prepare(
+                    asked(),
+                    &Signing {
+                        ring,
+                        host_id: identified.identity.host_id(),
+                        recovery_key_id: None,
+                        encryption_profile: None,
+                    },
+                    storage.time.now_secs(),
+                )
+                .expect("prepared");
+
+            ring.maintain().expect("held");
+            assert_eq!(ring.epoch(), epoch, "{case}: moved under the barrier");
+
+            backups
+                .abort(asked(), &prepared.token, storage.time.now_secs())
+                .expect("aborted");
+            ring.maintain().expect("maintained");
+            assert!(ring.epoch() > epoch, "{case}: what was due is not done");
+        }
+    }
 }

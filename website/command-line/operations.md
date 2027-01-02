@@ -981,13 +981,25 @@ None of it grants anything, so the command lists it beside the verdict and it is
 | the last mirror round of a Data Plane                              | `refreshed` |
 | how far a received stream came, and the keys that signed it        | `refreshed` |
 | the decisions, events and statements that arrived                  | `started`   |
+| how far a Data Plane's own stream came, and who acknowledged it    | `refreshed` |
+| the fences of its Control Plane that a Data Plane holds            | `refreshed` |
+| the decisions and events a Data Plane sealed                       | `started`   |
 
 One that does not read as what its name says it is, a mirror round from before the backup started, and whatever the manifest binds and the snapshot does not hold are differences.
 A change of a membership, of its limits or of its tasks is always a difference.
+So is a stream its Control Plane refused, one that forked, and one a membership left.
+
+No key set changes while a backup is taken, and nothing of a stream is deleted: what fell due is done once the backup ends.
+On a volume, a `host backup prepare` asked while a stream is being collected waits for it up to 30 seconds, and is refused when it has not ended: ask again.
+On `postgresql-s3` that collection goes on to its end, and the command names what it deleted since: take the backup again.
 
 The fence of a tenant is always a difference too, because it says which Data Planes a deletion waits for.
 The Control Plane writes it when a Data Plane mirrors a tenant for the first time, or acknowledges a fence that changed.
 When that happens while a backup is taken, the command reports `crash_consistent` and names a file below `data/fences/tenants/`, or a row of `permguard_fences`: take the backup again.
+
+What a Host holds of an Authority Plane it does not run is a difference as well, because it names the Host identity it trusts.
+The Host writes it again when the Authority Plane's key sets change, or its Identity Sources, which are signed again at least every 15 minutes.
+The command then names `host/authority/keys.json`, or the row of `permguard_held_keys`: take the backup again.
 
 ## restore
 

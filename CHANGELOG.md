@@ -292,6 +292,16 @@ is cut.
   The barrier now counts from no sooner than the moment `restore reconcile` settled the Control Plane's space, on a volume and on `postgresql-s3`, and answers `barrier_unmet` with when it holds.
   Two things past the snapshot cannot be known there, and `website/command-line/operations.md` says what to look at: a longer `dataPlane.mirrors.expire_after`, and a Data Plane that began to mirror the tenant.
   For Rust callers, `permguard_host::restore::Restored` is made with `Restored::of` and has the field `generation`, and the Control Plane's `Fences` has the field `restored`.
+- **What a Data Plane records and ships while a backup is taken is no difference of the backup.**
+  A Data Plane goes on deciding: it seals what it recorded, ships it, notes what was acknowledged, and keeps the fences its Control Plane confirms at each round, and `backup verify` said `crash_consistent` for each.
+  They are listed as `refreshed` and `started` now, when they read as what their names say; a stream that forked, that its Control Plane refused or that a membership left is still a difference.
+  The `permguard` binary links the Data Plane's own declaration for it, with the feature `volume-restore`.
+- **No stream is collected while a backup is taken.**
+  The hourly collection deleted batches past their retention under the barrier, so the snapshot did not hold what the manifest binds.
+  It waits for the backup to end and runs within 30 seconds of it, and on a volume a backup asked while it deletes waits for it, up to 30 seconds.
+- **On `postgresql-s3`, no key set changes while a backup is taken, as on a volume.**
+  A rotation that fell due was done under the barrier there.
+  For Rust callers, `Mutations::barrier` is gone: `BarrierView::of` reads the barrier of every backend.
 - **On `postgresql-s3`, a task session opened or closed while a backup is taken no longer makes `backup verify` say `crash_consistent`.**
   A session says which member is connected now and means nothing in a restored database, so no manifest binds the sessions.
 - **The chart names a section of an `extraConfig` given as null.**

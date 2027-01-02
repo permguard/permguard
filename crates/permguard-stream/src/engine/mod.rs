@@ -46,7 +46,7 @@ pub(crate) mod codec;
 pub mod consumer;
 pub mod ingest;
 pub mod open;
-mod producer;
+pub mod producer;
 mod reads;
 pub mod retention;
 pub mod run;

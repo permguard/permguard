@@ -49,6 +49,9 @@ permguard-database = { workspace = true, optional = true }
 # The object trees the Control Plane declares, which `restore` scans as `volume verify` does
 # (WP-7.9), and its catalog, which `restore reconcile` settles and `host holds add` reads.
 permguard-control-plane = { workspace = true, optional = true }
+# What the Data Plane goes on writing of its space while a backup is taken, which `backup verify`
+# tells from a difference.
+permguard-data-plane = { workspace = true, features = ["decision-evidence"], optional = true }
 # The record, the chain and the signature — so `--verify` checks what the
 # planes compute, with the same code rather than a second implementation.
 permguard-decisions = { workspace = true, features = ["stream"] }
@@ -95,8 +98,8 @@ cli-bin = ["cedar", "dogwood", "rego", "volume-restore", "shared-backend", "dep:
 # `restore`: the offline restore of a Server Host's volume, which scans the object trees the
 # Control Plane declares and so links its domain, with every language it validates. Its catalog comes
 # with it: without this feature a hold on a zone or a ledger is refused, there being nothing to check
-# it against.
-volume-restore = ["dep:permguard-control-plane"]
+# it against. `backup verify` reads what the Control and the Data Plane declare of their spaces.
+volume-restore = ["dep:permguard-control-plane", "dep:permguard-data-plane"]
 # The policy languages the commands validate and decide with, each linking one engine package.
 cedar = ["permguard-languages/cedar"]
 dogwood = ["permguard-languages/dogwood"]

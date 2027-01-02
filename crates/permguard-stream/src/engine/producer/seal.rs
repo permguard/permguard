@@ -40,7 +40,7 @@ const BATCH_RECORD_BYTES: usize = super::super::batch::MAX_BATCH_FILE_BYTES - 64
 /// Small enough that the unit tests reach it.
 #[cfg(test)]
 const BATCH_RECORD_BYTES: usize = 8 * 1024;
-const SIGNERS: &str = "signers.cbor";
+pub(super) const SIGNERS: &str = "signers.cbor";
 /// The most bytes `signers.cbor` takes.
 pub const MAX_SIGNERS_BYTES: usize = 1 << 20;
 

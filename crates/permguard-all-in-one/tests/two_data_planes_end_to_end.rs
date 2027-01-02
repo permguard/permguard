@@ -23,7 +23,7 @@
 //! is then ended on the member, with a token for its Host.
 //!
 //! A backup of a Control Plane's server taken while its member is at work verifies as consistent, on a
-//! volume and on `postgresql-s3`.
+//! volume and on `postgresql-s3`; one of the member's own server finds no difference of its space.
 //!
 //! A replica that went on mirroring from a Control Plane lost past its last backup is not excluded as
 //! `expired` from the one restored in its place while it still decides, on both.
@@ -1507,6 +1507,112 @@ fn followed_in_tables(
     Some((followed, kept, schema))
 }
 
+/// A backup prepared on a running server, and what its verification says once the server is killed.
+#[cfg(unix)]
+struct AtWork {
+    dir: std::path::PathBuf,
+    manifest: String,
+    bundle: String,
+    pin: String,
+    /// What `backup verify` names the storage by.
+    at: [String; 2],
+}
+
+#[cfg(unix)]
+impl AtWork {
+    /// Raises the barrier on the server of the volume `dir`, whose Operations API is at `operations`.
+    fn prepare(cli: &Cli, operations: u16, dir: &Path, at: [String; 2]) -> Self {
+        let file = |name: &str| dir.join(name).display().to_string();
+        let (token, bundle, manifest) = (
+            file("backup.token"),
+            file("bundle.json"),
+            file("manifest.txt"),
+        );
+        cli.attach(
+            ADMINISTRATOR,
+            &format!("{PREFIX}/host/"),
+            &["operator@host"],
+        );
+        let (identifier, _) = hosts::host_of(dir);
+        let host = |args: &[&str]| {
+            let line = [&["host", "--host", &identifier], args].concat();
+            let answered = cli.host(operations, &line);
+            assert_eq!(answered.status, 0, "{args:?}: {}", answered.said);
+            answered.report
+        };
+        let prepared = host(&["backup", "prepare", "--token-out", &token]);
+        std::fs::write(
+            &manifest,
+            prepared["manifest"].as_str().expect("a manifest"),
+        )
+        .expect("written");
+        host(&[
+            "keys",
+            "bundle",
+            "export",
+            "--resource",
+            "host",
+            "--out",
+            &bundle,
+        ]);
+        Self {
+            dir: dir.to_owned(),
+            manifest,
+            bundle,
+            pin: hosts::identity_of(dir),
+            at,
+        }
+    }
+
+    fn verify(&self) -> serde_json::Value {
+        let [flag, at] = &self.at;
+        hosts::offline_report(
+            OFFLINE,
+            &self.dir,
+            &[
+                "backup",
+                "verify",
+                flag,
+                at,
+                "--manifest",
+                &self.manifest,
+                "--bundle",
+                &self.bundle,
+                "--pin",
+                &self.pin,
+            ],
+        )
+    }
+
+    /// What it says, which is that the backup is consistent.
+    fn consistent(&self, what: &str) -> serde_json::Value {
+        let told = self.verify();
+        assert_eq!(
+            told["consistency"], "application_consistent",
+            "{what}: {told:#}"
+        );
+        told
+    }
+
+    /// It says one difference.
+    fn differs(&self, what: &str) {
+        let told = self.verify();
+        assert_eq!(told["consistency"], "crash_consistent", "{what}: {told:#}");
+        assert_eq!(
+            told["differences"].as_array().expect("a list").len(),
+            1,
+            "{what}: {told:#}"
+        );
+    }
+}
+
+/// The paths `told` lists under `named`.
+#[cfg(unix)]
+fn listed<'a>(told: &'a serde_json::Value, named: &str) -> Vec<&'a str> {
+    let paths = told[named].as_array().expect("a list").iter();
+    paths.filter_map(serde_json::Value::as_str).collect()
+}
+
 /// A backup of the server `followed` while the Data Plane that follows it is at work: once the barrier
 /// holds, the member goes on exchanging tasks, mirrors and ships a decision the server receives. The
 /// server is killed there, inside the barrier, which leaves what a storage snapshot would hold, and
@@ -1552,41 +1658,13 @@ fn a_backup_of_a_coordinator_at_work_is_consistent<K: Kept>(
     };
     shipped("a decision of the space");
 
-    let file = |name: &str| followed.first.join(name).display().to_string();
-    let (kept_token, bundle, manifest) = (
-        file("backup.token"),
-        file("bundle.json"),
-        file("manifest.txt"),
+    let backup = AtWork::prepare(
+        &followed.cli,
+        followed.operations,
+        &followed.first,
+        kept.snapshot(),
     );
-    followed.cli.attach(
-        ADMINISTRATOR,
-        &format!("{PREFIX}/host/"),
-        &["operator@host"],
-    );
-    let (identifier, _) = hosts::host_of(&followed.first);
-    let host = |args: &[&str]| {
-        let line = [&["host", "--host", &identifier], args].concat();
-        let answered = followed.cli.host(followed.operations, &line);
-        assert_eq!(answered.status, 0, "{args:?}: {}", answered.said);
-        answered.report
-    };
-    let prepared = host(&["backup", "prepare", "--token-out", &kept_token]);
     let (slots, round) = (kept.slots(), kept.round().expect("a round before"));
-    std::fs::write(
-        &manifest,
-        prepared["manifest"].as_str().expect("a manifest"),
-    )
-    .expect("written");
-    host(&[
-        "keys",
-        "bundle",
-        "export",
-        "--resource",
-        "host",
-        "--out",
-        &bundle,
-    ]);
-    let pin = hosts::identity_of(&followed.first);
     shipped("a decision inside the barrier");
     hosts::wait_until(&logs, "the member answered inside the barrier", || {
         let now = kept.slots();
@@ -1596,57 +1674,16 @@ fn a_backup_of_a_coordinator_at_work_is_consistent<K: Kept>(
             >= 5
             && kept.round().is_some_and(|now| now["at"] != round["at"])
     });
-    let first = followed.first.clone();
     drop(followed.running);
 
-    let [flag, at] = kept.snapshot();
-    let verify = || {
-        hosts::offline_report(
-            OFFLINE,
-            &first,
-            &[
-                "backup",
-                "verify",
-                &flag,
-                &at,
-                "--manifest",
-                &manifest,
-                "--bundle",
-                &bundle,
-                "--pin",
-                &pin,
-            ],
-        )
-    };
-    let consistent = |what: &str| {
-        let told = verify();
-        assert_eq!(
-            told["consistency"], "application_consistent",
-            "{what}: {told:#}"
-        );
-        told
-    };
+    let consistent = |what: &str| backup.consistent(what);
+    let differs = |what: &str| backup.differs(what);
     let told = consistent("as the member left it");
-    let refreshed: Vec<&str> = told["refreshed"]
-        .as_array()
-        .expect("a list")
-        .iter()
-        .filter_map(serde_json::Value::as_str)
-        .collect();
+    let refreshed = listed(&told, "refreshed");
     for (named, least) in K::NAMED.into_iter().zip([5, 1, 1]) {
         let many = refreshed.iter().filter(|path| path.contains(named)).count();
         assert!(many >= least, "{many} of `{named}`: {told:#}");
     }
-    let differs = |what: &str| {
-        let told = verify();
-        assert_eq!(told["consistency"], "crash_consistent", "{what}: {told:#}");
-        assert_eq!(
-            told["differences"].as_array().expect("a list").len(),
-            1,
-            "{what}: {told:#}"
-        );
-    };
-
     let round = kept.round().expect("its round");
     let [host_id, replica] = ["host_id", "plane_id"].map(|name| round[name].as_str().expect("one"));
     let with = |change: &[(&str, serde_json::Value)]| {
@@ -1720,6 +1757,121 @@ fn sec_042_a_backup_taken_while_a_member_is_at_work_is_consistent_on_postgresql_
         return;
     };
     a_backup_of_a_coordinator_at_work_is_consistent(&scratch, followed, &kept);
+}
+
+/// A backup of the server of a Data Plane at work (D-058, SEC-042): once the barrier holds, the Data
+/// Plane goes on deciding, seals what it recorded and ships it to the Control Plane it follows, which
+/// acknowledges it. The server is killed there, and `backup verify` says no difference of its space,
+/// naming what the spool changed.
+///
+/// The spool is then changed to what no Data Plane at work leaves, one change at a time: each is a
+/// difference, and with it undone there is none.
+#[cfg(unix)]
+#[test]
+fn sec_042_a_data_plane_at_work_while_a_backup_is_taken_is_no_difference() {
+    let scratch = Scratch::new("backup-data-plane");
+    let followed = Followed::start(&scratch);
+    let second = followed.second(&scratch, "second");
+    let (operations, data_port) = (hosts::free_port(), hosts::free_port());
+    let logs = [followed.first.as_path(), second.as_path()];
+    std::fs::write(
+        second.join("config.yml"),
+        format!(
+            "{}dataPlane:\n{}",
+            hosts::host_config(
+                operations,
+                None,
+                "[data]",
+                &hosts::platform_reader(followed.platform)
+            ),
+            hosts::data_plane("billing-dp-01", data_port, followed.peer, BILLING),
+        ),
+    )
+    .expect("written");
+    let member = hosts::start(&second);
+    let token = developer_toward(&followed.first, followed.authority, BILLING_DP);
+    let acknowledged = || -> u64 {
+        let held = followed.acknowledged(operations);
+        held.iter().map(|(_, acked)| acked).sum()
+    };
+    let shipped = |what: &str| {
+        let mut decided = None;
+        hosts::wait_until(&logs, what, || {
+            decided = followed.decide(data_port, &token).ok();
+            decided.is_some()
+        });
+        let id = decided.expect("decided");
+        hosts::wait_until(&logs, "it at the Control Plane it follows", || {
+            followed.arrived(&id)
+        });
+    };
+    shipped("a decision of the space");
+    hosts::wait_until(&logs, "it acknowledged", || acknowledged() >= 1);
+    let before = acknowledged();
+
+    let volume = ["--volume".to_owned(), second.display().to_string()];
+    let backup = AtWork::prepare(&followed.cli, operations, &second, volume);
+    shipped("a decision inside the barrier");
+    hosts::wait_until(&logs, "it acknowledged", || acknowledged() > before);
+    drop(member);
+
+    // What the Host holds of the Authority Plane, written again when that publishes anew, names whom
+    // it trusts: a difference, and none of the space's.
+    let of_the_space = |told: &serde_json::Value| -> Vec<String> {
+        let differences = listed(told, "differences").into_iter();
+        differences
+            .filter(|path| !path.starts_with("host/authority/keys.json:"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let told = backup.verify();
+    assert_eq!(of_the_space(&told), Vec::<String>::new(), "{told:#}");
+    let refreshed = listed(&told, "refreshed");
+    for named in ["/STATE", "/subscriptions/"] {
+        let spooled = |path: &&&str| path.contains("/producer/") && path.contains(named);
+        assert!(
+            refreshed.iter().any(|path| spooled(&path)),
+            "{named}: {told:#}"
+        );
+    }
+    let sealed = |path: &&str| path.contains("/producer/") && path.ends_with(".jws");
+    let started = listed(&told, "started");
+    let batch = started.into_iter().find(sealed).expect("a batch sealed");
+
+    let batch = second.join(batch);
+    let run = batch.parent().expect("its run");
+    let spool = run.ancestors().nth(2).expect("its stream");
+    let subscription = std::fs::read_dir(spool.join("subscriptions"))
+        .expect("the subscriptions")
+        .flatten()
+        .next()
+        .expect("one")
+        .path();
+    let state = spool.join("STATE");
+    for (what, at, bytes) in [
+        ("a STATE that does not decode", &state, Some("no view")),
+        ("no STATE", &state, None),
+        ("a subscription that does not", &subscription, Some("no")),
+        ("no subscription", &subscription, None),
+        ("a collection since", &run.join("PRUNED"), Some("through")),
+        ("a carry since", &spool.join("CARRY"), Some("a run")),
+    ] {
+        let held = std::fs::read(at).ok();
+        let changed = |bytes: Option<&[u8]>| match bytes {
+            Some(bytes) => std::fs::write(at, bytes).expect("written"),
+            None => std::fs::remove_file(at).expect("removed"),
+        };
+        changed(bytes.map(str::as_bytes));
+        let told = backup.verify();
+        assert_eq!(of_the_space(&told).len(), 1, "{what}: {told:#}");
+        changed(held.as_deref());
+    }
+    let told = backup.verify();
+    assert_eq!(
+        of_the_space(&told),
+        Vec::<String>::new(),
+        "each change undone: {told:#}"
+    );
 }
 
 /// A replica is excluded as `expired` only once what the lost Control Plane was told of it has passed

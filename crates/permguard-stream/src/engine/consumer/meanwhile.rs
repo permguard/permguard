@@ -42,16 +42,20 @@ pub fn refreshed(run: &str, name: &str, bytes: &[u8]) -> bool {
     }
 }
 
+/// Whether `name` is a batch's, `<first>-<last>.jws`, here as in a producer's spool.
+pub(in crate::engine) fn names_a_batch(name: &str) -> bool {
+    name.strip_suffix(".jws")
+        .and_then(|range| range.split_once('-'))
+        .and_then(|(first, last)| Some((first.parse::<u64>().ok()?, last.parse().ok()?)))
+        .is_some_and(|(first, last)| {
+            0 < first && first <= last && name == format!("{first}-{last}.jws")
+        })
+}
+
 /// Whether `name` is one this consumer gives a file of `shelf`.
 fn shelved(shelf: &str, name: &str) -> bool {
     match shelf {
-        BATCHES => name
-            .strip_suffix(".jws")
-            .and_then(|range| range.split_once('-'))
-            .and_then(|(first, last)| Some((first.parse::<u64>().ok()?, last.parse().ok()?)))
-            .is_some_and(|(first, last)| {
-                0 < first && first <= last && name == format!("{first}-{last}.jws")
-            }),
+        BATCHES => names_a_batch(name),
         STATEMENTS => name.strip_suffix(".cbor").is_some_and(|digest| {
             digest.len() == 64
                 && digest

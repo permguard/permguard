@@ -246,6 +246,7 @@ pub(super) fn watch_the_storage(
                 .map(|streams| streams.passes())
                 .unwrap_or_default(),
             Arc::clone(&identified.trails),
+            Arc::clone(&identified.mutations),
             Arc::clone(time),
             storage.jobs.clone(),
         ),

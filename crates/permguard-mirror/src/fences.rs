@@ -101,8 +101,19 @@ fn path(root: &Path, authority: HostId) -> PathBuf {
 
 /// What is held of the coordinator `authority`, when anything readable is.
 pub fn read(root: &Path, authority: HostId) -> Option<Held> {
-    let bytes = std::fs::read(path(root, authority)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    held_at(&path(root, authority))
+}
+
+/// Whether the file `at` is what is held of a coordinator: named as one's, and readable.
+pub fn reads(at: &Path) -> bool {
+    at.file_name()
+        .and_then(|name| name.to_str()?.strip_suffix(".json"))
+        .is_some_and(|name| HostId::parse_hex(name).is_some())
+        && held_at(at).is_some()
+}
+
+fn held_at(at: &Path) -> Option<Held> {
+    serde_json::from_slice(&std::fs::read(at).ok()?).ok()
 }
 
 /// Keeps `held` as what the coordinator `authority` last said, atomically and flushed.
@@ -234,6 +245,13 @@ mod tests {
             Err(Unserved::Absent),
             "answered without its fences for ack_timeout"
         );
+        let kept = path(&root, AUTHORITY);
+        assert!(reads(&kept));
+        let elsewhere = kept.with_file_name("a-host.json");
+        std::fs::copy(&kept, &elsewhere).expect("copied");
+        assert!(!reads(&elsewhere), "no coordinator's name");
+        std::fs::write(&kept, b"{}").expect("written");
+        assert!(!reads(&kept), "it does not read");
         forget(&root, AUTHORITY).expect("forgotten");
         assert_eq!(
             serves(&root, AUTHORITY, Tenant::Platform, call, TIMEOUT, 1_000),

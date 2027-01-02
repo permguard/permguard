@@ -54,8 +54,8 @@ use super::super::{RecordCodec, StreamError};
 use super::seal::{batches_of, known, pruned_of};
 use super::{HeldKey, Physical, Producer, RECORDS, Unverified, decode_group};
 
-const SUBSCRIPTIONS: &str = "subscriptions";
-const BATCHES: &str = "batches";
+pub(super) const SUBSCRIPTIONS: &str = "subscriptions";
+pub(super) const BATCHES: &str = "batches";
 /// The most bytes a subscription's file takes.
 pub const MAX_SUBSCRIPTION_BYTES: usize = 64 * 1024;
 /// The first wait of a subscription backing off, and the longest, in milliseconds (iteration 04,
@@ -374,7 +374,7 @@ fn subscriptions_dir(dir: &Dir) -> Result<Dir, StreamError> {
     Ok(dir.subdir(SUBSCRIPTIONS, true)?)
 }
 
-fn file_name(membership_id: &[u8; 16], task_id: &str) -> Result<String, StreamError> {
+pub(super) fn file_name(membership_id: &[u8; 16], task_id: &str) -> Result<String, StreamError> {
     super::super::name(task_id, "task")?;
     Ok(format!("{}-{task_id}.cbor", hex(membership_id)))
 }
