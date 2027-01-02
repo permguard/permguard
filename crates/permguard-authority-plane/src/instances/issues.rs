@@ -237,6 +237,30 @@ fn entries_never_repeat(tokens: &[IssuedToken]) {
     assert_eq!(entries.len(), tokens.len(), "an entry given twice");
 }
 
+/// Asks a replica, the client `client`'s, for a token by a new credential of the source `source`,
+/// again and again until `ended`: how long each took, and what it was refused with.
+fn ask_without_a_pause(
+    beside: &Beside,
+    client: usize,
+    by: By,
+    source: usize,
+    ended: &AtomicBool,
+) -> Vec<(Duration, Option<String>)> {
+    let replica = client % 2;
+    let mut asked = Vec::new();
+    while !ended.load(Ordering::SeqCst) {
+        let at = asked.len();
+        let request = beside.request(replica, by, source, &format!("j-{client}-{at}"));
+        let started = Instant::now();
+        let refused = beside.replicas[replica]
+            .issue_token(&request, &address((client * 10_000 + at) as u64))
+            .err()
+            .map(|refusal| format!("{refusal:?}"));
+        asked.push((started.elapsed(), refused));
+    }
+    asked
+}
+
 /// D-048: eight clients ask two replicas for tokens without a pause, each request by a credential
 /// presented once, through `sources` Identity Sources. None is refused and none is run again, no
 /// entry is given twice, and never more than [`OPEN_LISTS`] lists are open. What it took is printed.
@@ -251,26 +275,8 @@ fn tokens_asked_without_a_pause_lose_to_no_other(test: &str, by: By, sources: us
         let clients: Vec<_> = (0..CLIENTS)
             .map(|client| {
                 let (beside, ended) = (&beside, &ended);
-                scope.spawn(move || {
-                    let mut asked = Vec::new();
-                    while !ended.load(Ordering::SeqCst) {
-                        let at = asked.len();
-                        let replica = client % 2;
-                        let request = beside.request(
-                            replica,
-                            by,
-                            client % sources,
-                            &format!("j-{client}-{at}"),
-                        );
-                        let started = Instant::now();
-                        let refused = beside.replicas[replica]
-                            .issue_token(&request, &address((client * 10_000 + at) as u64))
-                            .err()
-                            .map(|refusal| format!("{refusal:?}"));
-                        asked.push((started.elapsed(), refused));
-                    }
-                    asked
-                })
+                scope
+                    .spawn(move || ask_without_a_pause(beside, client, by, client % sources, ended))
             })
             .collect();
         let (started, mut most) = (Instant::now(), 0);
@@ -344,6 +350,84 @@ fn tokens_by_jwt_through_one_source_lose_to_no_other_on_postgresql() {
         By::Jwt,
         1,
     );
+}
+
+/// SEC-064, D-048: what a JWT source that holds nearly as many spent `jti`s as it may costs, to its
+/// own tokens and to another source's: six clients ask by its JWTs and two by certificates of the
+/// other. What each took is printed, the two alone first, then beside the source while it is empty,
+/// then while it is nearly full. None is refused and none is run again.
+#[test]
+fn a_jwt_source_near_its_bound_is_measured_beside_another_source_on_postgresql() {
+    const FOR: Duration = Duration::from_secs(5);
+    const ROOM: usize = 20_000;
+    for (holding, jwts) in [(0, 0), (0, 6), (MAX_SPENT_PER_SOURCE - ROOM, 6)] {
+        let Some(beside) = Beside::new(
+            "a_jwt_source_near_its_bound_is_measured_beside_another_source_on_postgresql",
+            2,
+        ) else {
+            return;
+        };
+        let until = permguard_core::time::unix_now() + 600;
+        beside
+            .third
+            .write(|unit| {
+                unit.execute(
+                    "INSERT INTO permguard_authority_assertions
+                         (plane_id, issuer, jti, until, source)
+                     SELECT $1::bytea, $2, 'seeded-' || n, $3::bigint, 'platform/corp-idp-0'
+                     FROM generate_series(1, $4::bigint) AS n",
+                    &[
+                        &crate::state::postgres::space(&beside.third)
+                            .as_bytes()
+                            .as_slice(),
+                        &issuer(0),
+                        &(until as i64),
+                        &(holding as i64),
+                    ],
+                )?;
+                unit.batch_execute("ANALYZE permguard_authority_assertions")
+            })
+            .expect("seeded");
+        let ended = AtomicBool::new(false);
+        let (by_jwt, by_certificate) = std::thread::scope(|scope| {
+            let asking = |clients: std::ops::Range<usize>, by: By, source: usize| {
+                let (beside, ended) = (&beside, &ended);
+                clients
+                    .map(|client| {
+                        scope.spawn(move || ask_without_a_pause(beside, client, by, source, ended))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let (jwt, other) = (
+                asking(0..jwts, By::Jwt, 0),
+                asking(6..8, By::Certificate, 1),
+            );
+            std::thread::sleep(FOR);
+            ended.store(true, Ordering::SeqCst);
+            [jwt, other]
+                .map(|clients| {
+                    clients
+                        .into_iter()
+                        .flat_map(|client| client.join().expect("a client ends"))
+                        .collect::<Vec<_>>()
+                })
+                .into()
+        });
+        for (what, asked) in [("its JWTs", &by_jwt), ("the other source", &by_certificate)] {
+            let refused = asked.iter().find_map(|(_, why)| why.as_ref());
+            assert!(refused.is_none(), "{what}: {refused:?}");
+            if asked.is_empty() {
+                continue;
+            }
+            println!(
+                "a JWT source holding {holding} jtis, {jwts} clients on it: {what}: {:.0} tokens \
+                 a second, the middle and the longest {:?}",
+                asked.len() as f64 / FOR.as_secs_f64(),
+                middle_and_longest(asked.iter().map(|(took, _)| *took).collect())
+            );
+        }
+        assert_eq!(beside.retried(), 0, "a token is never run again");
+    }
 }
 
 /// SEC-064, D-048: one `jti` presented to both replicas at once, again and again, gets one token each
