@@ -370,6 +370,10 @@ pub fn serve_platform(certificate: &Path, key: &Path, authority: u16) -> std::ne
 /// The Platform Plane's document naming the Authority Plane at `port`, issuing as [`ISSUER`]:
 /// what the test server serves beside the Authority Plane's routes.
 pub fn platform_document(port: u16) -> Vec<u8> {
+    permguard_host::platform::document::encode(&platform_record(port)).expect("encoded")
+}
+
+fn platform_record(port: u16) -> permguard_core::platform::PlatformRecord {
     use permguard_core::platform::{AuthorityPlane, SharedPlane};
     let id = |path: &str| {
         permguard_core::identifier::PermguardId::parse(&format!("{AUTHORITY_PLANE_ROOT}/{path}"))
@@ -381,7 +385,7 @@ pub fn platform_document(port: u16) -> Vec<u8> {
         url: "https://localhost:9443".to_owned(),
         history: Vec::new(),
     };
-    let record = permguard_host::platform::document::sealed(
+    permguard_host::platform::document::sealed(
         id("platform-plane"),
         permguard_core::platform::development_infrastructure(),
         AuthorityPlane {
@@ -392,8 +396,7 @@ pub fn platform_document(port: u16) -> Vec<u8> {
         shared("audit-plane/default"),
         shared("inventory-plane/default"),
     )
-    .expect("a document");
-    permguard_host::platform::document::encode(&record).expect("encoded")
+    .expect("a document")
 }
 
 /// The Authority Plane of a Host over the volume under `dir`, served over TLS on a runtime of its
@@ -434,6 +437,12 @@ pub fn serve_with(
     serve_configured(dir, certificate, key, asking, added.into_iter().collect())
 }
 
+/// [`serve`], its Host holding the platform record: what an Authority Plane needs to give a Host or
+/// a Plane a token, proved by the source `local` the record names.
+pub fn serve_hosts(dir: &Path, certificate: &Path, key: &Path) -> Served {
+    composed(dir, certificate, key, true, Vec::new(), true)
+}
+
 /// [`serve`], its configuration stating the settings `added` too: what the Plane and its listener
 /// follow, its `limits` among them.
 pub fn serve_configured(
@@ -442,6 +451,17 @@ pub fn serve_configured(
     key: &Path,
     asking: bool,
     added: Vec<(&'static str, String)>,
+) -> Served {
+    composed(dir, certificate, key, asking, added, false)
+}
+
+fn composed(
+    dir: &Path,
+    certificate: &Path,
+    key: &Path,
+    asking: bool,
+    added: Vec<(&'static str, String)>,
+    holds_platform: bool,
 ) -> Served {
     let root = dir.join("volume");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
@@ -585,7 +605,16 @@ pub fn serve_configured(
         .register(module.declaration(config))
         .expect("the Authority Plane registers");
     std::mem::forget(volume);
-    let server: &'static ServerContext<'static> = Box::leak(Box::new(
+    let handed = |context: ServerContext<'static>| {
+        if !holds_platform {
+            return context;
+        }
+        let record = platform_record(8443);
+        let held = permguard_host::platform::HeldPlatform::in_memory(record.platform().clone());
+        held.offer(record);
+        context.with_extension(Arc::new(held))
+    };
+    let server: &'static ServerContext<'static> = Box::leak(Box::new(handed(
         ServerContext::new(
             ProductIdentity::new(
                 "permguard-authority-plane",
@@ -599,7 +628,7 @@ pub fn serve_configured(
             Box::leak(Box::new(permguard_std::audit::RecordingAuditSink::new())),
         )
         .with_plane_handles("authority", Arc::new(registration)),
-    ));
+    )));
     let context = PlaneContext::new(server, "authority");
     // Behind the admission layer every binary puts in front of a Plane's routes: a route its
     // contract closes is asked only with standing under it, as on a shipped server (BUG-0333).

@@ -1159,6 +1159,75 @@ impl Terminal for AlreadyRevoked {
     }
 }
 
+/// `revocations apply`: how many Hosts were revoked, by it or already, and each one refused; with
+/// `-o json` every Host by its name.
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct HostsApplied {
+    pub(crate) file: String,
+    pub(crate) authority_plane: String,
+    pub(crate) dry_run: bool,
+    /// Those a dry run would revoke, when it is one.
+    pub(crate) revoked: Vec<String>,
+    pub(crate) already_revoked: Vec<String>,
+    pub(crate) refused: Vec<RefusedHost>,
+    /// Those a run that stopped had not sent.
+    pub(crate) not_sent: Vec<String>,
+}
+
+/// A Host the Authority Plane refused to revoke, and its answer.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct RefusedHost {
+    pub(crate) identifier: String,
+    code: String,
+    message: String,
+}
+
+impl RefusedHost {
+    pub(crate) fn of(identifier: String, answer: permguard_client::Failure) -> Self {
+        Self {
+            identifier,
+            code: answer.reason,
+            message: answer.detail,
+        }
+    }
+}
+
+impl HostsApplied {
+    /// Counts `hosts`, each answered as revoked already, with those the list had.
+    pub(crate) fn revoked_by_another(&mut self, hosts: Vec<RefusedHost>) {
+        self.already_revoked
+            .extend(hosts.into_iter().map(|host| host.identifier));
+    }
+}
+
+impl Terminal for HostsApplied {
+    fn terminal(&self, out: &mut dyn Write) -> io::Result<()> {
+        let revoked = if self.dry_run {
+            "would revoke:   "
+        } else {
+            "revoked:        "
+        };
+        writeln!(out, "{revoked} {}", self.revoked.len())?;
+        writeln!(out, "already revoked: {}", self.already_revoked.len())?;
+        if !self.dry_run {
+            writeln!(out, "refused:         {}", self.refused.len())?;
+        }
+        if !self.not_sent.is_empty() {
+            writeln!(out, "{:<17}{}", "not sent:", self.not_sent.len())?;
+        }
+        for host in &self.refused {
+            writeln!(
+                out,
+                "refused {} ({}): {}",
+                printable(&host.identifier),
+                printable(&host.code),
+                printable(&host.message)
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// A line the terminal prints as it is: what a local command did.
 pub(crate) struct Said(pub(crate) String);
 

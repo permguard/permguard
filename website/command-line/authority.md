@@ -615,11 +615,13 @@ A Host or a Plane, no object of an identity pool, has no tenant claim: `tenant` 
 
 ## Revocations
 
-`revocations` lists the Hosts revoked and the keys denied, and revokes a Host that is compromised.
+`revocations` lists the Hosts revoked and the keys denied, revokes a Host that is compromised, and carries the revoked Hosts to another Authority Plane.
 
 ```sh
 permguard authority revocations list [OPTIONS]
 permguard authority revocations revoke-host [OPTIONS] <IDENTIFIER>
+permguard authority revocations export [OPTIONS] --out <FILE>
+permguard authority revocations apply [OPTIONS] --file <FILE>
 ```
 
 ```sh
@@ -649,6 +651,51 @@ key   NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs                               
 
 A key's cause is the certificate that the CRL of an Identity Source revoked, with its serial, or the revoked Host that registered the key.
 `list` asks `tokens.read` and `revoke-host` `tokens.revoke`, both on `plane/authority`, which `authority-admin@plane/authority` gives.
+
+### Carry the revoked Hosts to another Authority Plane
+
+An Authority Plane that starts with new state, as one moved to a server of its own does, has revoked no Host: it gives a token to every Host the old one had revoked.
+Export the revoked Hosts as the last thing before the old one stops, and apply them to the new one before the other Planes use it.
+
+```sh
+permguard authority revocations export --out revoked-hosts.yaml
+permguard authority revocations apply --file revoked-hosts.yaml --dry-run
+permguard authority revocations apply --file revoked-hosts.yaml
+```
+
+`export` writes a new file and prints nothing; `-o json` says how many Hosts it holds.
+The file states the trust domain, the partition, the Authority Plane and its revision, how many Hosts follow, and each Host with when it was revoked:
+
+```yaml
+version: 1
+trust_domain: acme.com
+partition: global
+authority_plane: permguard://acme.com/global/eu-west-1/platform/authority-plane
+revision: 46
+count: 1
+hosts:
+- identifier: permguard://acme.com/global/eu-west-1/platform/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+  revoked_at: 2026-12-23T10:00:00Z
+```
+
+`apply` revokes each Host of the file that is not revoked there, and prints how many:
+
+```text
+revoked:         1
+already revoked: 0
+refused:         0
+```
+
+**Nothing undoes `apply`, and it asks no confirmation**; `--dry-run` says how many Hosts it would revoke, and revokes none.
+The two Authority Planes have the same trust domain and partition: a file of another, or one that is not whole, is refused before anything is revoked, exit `64`.
+A Host that is refused is named with why, the others are revoked, and the command exits `2`, `revocations_refused`.
+A run that stops prints `not sent:` with how many Hosts are left, and then why it stopped: run it again, and it revokes only those.
+
+The keys denied are not in the file, and `export` warns of how many there are.
+A Control or Audit Plane that kept its state reports the keys of a revoked Host again by itself, within `revocation.refresh`, once the Host is revoked there and the Plane has `key-reporter@plane/authority`.
+Where that state is new too, and for a key that a CRL had denied, revoke the certificates at their CA: the new Authority Plane then refuses them by the CRL of its Identity Source.
+
+`export` and `apply --dry-run` ask `tokens.read`, and `apply` `tokens.read` and `tokens.revoke`, on `plane/authority`.
 
 <nav class="pgx-pager" aria-label="Documentation pages">
   <a class="pgx-pager__previous" href="./decisions"><span>Previous</span><strong><b aria-hidden="true">←</b> Decisions &amp; Evidence</strong></a>

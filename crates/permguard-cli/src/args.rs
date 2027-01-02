@@ -3713,6 +3713,37 @@ pub enum RevocationsAction {
         /// The Host's identifier, `…/host/<host_id>`.
         identifier: String,
     },
+    /// Write the revoked Hosts to a new file, for another Authority Plane.
+    #[command(
+        after_help = "For an Authority Plane that starts with new state: until `apply` revokes them there, it gives a token to every Host this one revoked. A Host revoked after the export is not in the file, so export as the last thing before this Authority Plane stops.
+
+The keys denied are not in the file, and a warning says how many there are. A Control or Audit Plane that kept its state reports the keys of those Hosts again by itself. Where that state is new too, and for a key a CRL had denied, revoke the certificates at their CA.
+
+It asks `tokens.read` on `plane/authority`.
+
+Examples:\n  permguard authority revocations export --out revoked-hosts.yaml\n  permguard authority revocations export --out revoked-hosts.yaml -o json"
+    )]
+    Export {
+        /// The new file the revoked Hosts are written to.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
+    /// Revoke every Host of an exported file that is not revoked already.
+    #[command(
+        after_help = "Nothing undoes it, and it asks no confirmation. The file is of an Authority Plane of the same trust domain and partition: one of another, or one that is not whole, is refused before anything is revoked. A Host revoked already is counted and is no failure, so a run that stopped is completed by running it again. It exits 2 when a Host of the file is refused; `-o json` names every Host.
+
+It asks `tokens.read` and `tokens.revoke` on `plane/authority`, and with --dry-run `tokens.read` alone.
+
+Examples:\n  permguard authority revocations apply --file revoked-hosts.yaml --dry-run\n  permguard authority revocations apply --file revoked-hosts.yaml\n  permguard authority revocations apply --file revoked-hosts.yaml -o json"
+    )]
+    Apply {
+        /// The file `export` wrote.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// Say how many Hosts it would revoke, revoking none.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 /// `permguard host grants …`: the offline recovery principal.

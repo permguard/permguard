@@ -296,6 +296,7 @@ A refusal for authentication or authorization, `unauthenticated` or `forbidden`,
 `--help` and `--version` exit 0; a command line the parser refuses exits 64.
 `inspect` exits 69 when no Plane answered, and 64 when one refused this client or proved another identifier.
 `backup verify` exits 2 when a snapshot is only `crash_consistent`, and `inspect` exits 2 when a Plane answered but is not ready.
+`authority revocations apply` exits 2 when the Authority Plane refused a Host of the file; the others are revoked.
 `objects list`, `objects prune` and `objects cat` exit 65 with `object_corrupt` when the workspace holds an object damaged at rest.
 `clone`, `checkout` and `pull` on Windows exit 65 with `name_unportable` when the ledger holds a file whose name Windows reserves for a device, such as `lpt9.cedar`: nothing is written, and the policy's alias is renamed from a Linux or macOS checkout.
 

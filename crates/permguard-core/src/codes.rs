@@ -376,6 +376,9 @@ pub mod client {
     pub const HEAD_UNVERIFIED: &str = "head_unverified";
     /// A snapshot that differs from its signed manifest, only crash-consistent (TC-3): exit 2.
     pub const BACKUP_UNVERIFIED: &str = "backup_unverified";
+    /// Hosts of an exported file the other Authority Plane refused to revoke, the rest revoked
+    /// (Carry the revoked Hosts to another Authority Plane): exit 2.
+    pub const REVOCATIONS_REFUSED: &str = "revocations_refused";
     /// A plan to accept a restored space's risk that no longer says what `restore reconcile` finds,
     /// or never said it: planned again, never approved (Restore and clone).
     pub const RISK_PLAN_STALE: &str = "risk_plan_stale";
@@ -1001,6 +1004,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         client::EVENTS_UNVERIFIED,
         client::HOLDS_UNVERIFIED,
         client::BACKUP_UNVERIFIED,
+        client::REVOCATIONS_REFUSED,
         client::DECISIONS_UNVERIFIED,
         client::HEAD_UNVERIFIED,
         client::RISK_PLAN_STALE,

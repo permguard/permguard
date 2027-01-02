@@ -189,6 +189,8 @@ Every command but `token`, `token forget` and the offline `bootstrap` needs the 
 | `authority tokens revoke`                 | `tokens.revoke`, or its own | present |     |
 | `authority revocations list`              | `tokens.read`               | present |     |
 | `authority revocations revoke-host`       | `tokens.revoke`             | present |     |
+| `authority revocations export`            | `tokens.read`               | present |     |
+| `authority revocations apply`             | `tokens.revoke`             | present |     |
 | `authority token`                         | the credential              | present |     |
 | `authority token forget`                  | none                        | present |     |
 | `authority token revoke`                  | its own token               | present |     |

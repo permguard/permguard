@@ -9,6 +9,7 @@
 #[cfg(feature = "authority-plane")]
 mod bootstrap;
 mod revocations;
+mod revoked_hosts;
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -22,7 +23,7 @@ use permguard_client::authority::{
     ApplyTerms, Detached, IdentityFilter, Management, Removal, SourceTerms,
 };
 use permguard_core::ErrorClass;
-use permguard_core::identifier::Tenant;
+use permguard_core::identifier::{PermguardId, Tenant};
 use permguard_peer_client::tls::Secret;
 
 use super::host::{idempotency_key, rooted_file};
@@ -65,6 +66,14 @@ fn authority(
     globals: &Globals,
     trace: &Trace,
 ) -> Result<Box<dyn Management + Send + Sync>, Failure> {
+    authority_named(globals, trace).map(|(_, authority)| authority)
+}
+
+/// [`authority`], with the Authority Plane's identifier, as the Platform Plane names it.
+fn authority_named(
+    globals: &Globals,
+    trace: &Trace,
+) -> Result<(PermguardId, Box<dyn Management + Send + Sync>), Failure> {
     let store = crate::session::open_store(globals, trace)?;
     let mut tls = crate::client_token::authority_tls(globals, &store, trace)?;
     match crate::client_token::configured(globals, &store, trace)? {
@@ -78,7 +87,7 @@ fn authority(
         }
         None => {}
     }
-    authority_over(globals, &store, tls, trace)
+    named_over(globals, &store, tls, trace)
 }
 
 /// The Authority Plane's management the Platform Plane names, over `tls`, its server proved as the
@@ -89,6 +98,16 @@ fn authority_over(
     tls: permguard_client::TlsOptions,
     trace: &Trace,
 ) -> Result<Box<dyn Management + Send + Sync>, Failure> {
+    named_over(globals, store, tls, trace).map(|(_, authority)| authority)
+}
+
+/// [`authority_over`], with the Authority Plane's identifier.
+fn named_over(
+    globals: &Globals,
+    store: &crate::settings::Store,
+    tls: permguard_client::TlsOptions,
+    trace: &Trace,
+) -> Result<(PermguardId, Box<dyn Management + Send + Sync>), Failure> {
     let (record, anchored) = crate::client_token::authority_plane(globals, store, trace)?;
     let tls = permguard_client::TlsOptions {
         server_trust: anchored.server_trust,
@@ -96,12 +115,13 @@ fn authority_over(
         ..tls
     };
     managed_there(globals, record.authority(), &tls, trace)?;
-    permguard_client::authority::management(
+    let authority = permguard_client::authority::management(
         &record.authority().url,
         &tls,
         crate::narrator::for_run(globals.verbose),
     )
-    .map_err(Failure::usage)
+    .map_err(Failure::usage)?;
+    Ok((record.authority().identifier.clone(), authority))
 }
 
 /// Whether the Authority Plane serves the management level, read from its discovery before a
@@ -906,12 +926,12 @@ fn sources_type(
 fn exported<T: serde::Serialize>(
     globals: &Globals,
     out: &Path,
-    export: impl FnOnce() -> Result<T, permguard_client::Failure>,
+    export: impl FnOnce() -> Result<T, Failure>,
     said: impl FnOnce(&T) -> serde_json::Value,
     trace: &Trace,
 ) -> Result<(), Failure> {
     let reserved = NewFile::claim(&rooted_file(globals, out))?;
-    let document = export().map_err(failed)?;
+    let document = export()?;
     let text = serde_norway::to_string(&document).map_err(Failure::internal)?;
     if text.len() > MOST_DOCUMENT {
         return Err(Failure::usage(format!(
@@ -1119,7 +1139,11 @@ fn identity_sources(
             exported(
                 globals,
                 &out,
-                || authority.export_identity_sources(&of.tenant, tenant_type.as_deref()),
+                || {
+                    authority
+                        .export_identity_sources(&of.tenant, tenant_type.as_deref())
+                        .map_err(failed)
+                },
                 |document| {
                     serde_json::json!({
                         "tenant": document.tenant,
@@ -1374,7 +1398,7 @@ fn identities(
             exported(
                 globals,
                 &out,
-                || authority.export_identities(&tenant),
+                || authority.export_identities(&tenant).map_err(failed),
                 |document| {
                     serde_json::json!({
                         "tenant": document.tenant,

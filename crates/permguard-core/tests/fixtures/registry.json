@@ -213,6 +213,7 @@
     "client.HOLDS_UNVERIFIED": "holds_unverified",
     "client.RISK_PLAN_STALE": "risk_plan_stale",
     "client.BACKUP_UNVERIFIED": "backup_unverified",
+    "client.REVOCATIONS_REFUSED": "revocations_refused",
     "client.DECISION_EXPORT_MALFORMED": "decision_export_malformed",
     "client.DECISION_EXPORT_TRUNCATED": "decision_export_truncated",
     "client.DECISION_EXPORT_TYPE_UNSUPPORTED": "decision_export_type_unsupported",

@@ -24,6 +24,11 @@ is cut.
   Nothing undoes it, and it asks no confirmation.
   A Host revoked already is answered as such, exit `0`: after a lost answer, run it again.
   They ask `tokens.read` and `tokens.revoke` on `plane/authority`, as the API does.
+- **`permguard authority revocations export` and `apply` carry the revoked Hosts to another Authority Plane.**
+  An Authority Plane that starts with new state gives a token to every Host the old one had revoked, until they are revoked there too.
+  `export` writes them to a new file; `apply` revokes each one that is not revoked already, and `--dry-run` says how many.
+  A file of another trust domain or partition, or one that is not whole, is refused before anything is revoked; a run that stopped is completed by running it again; a Host refused is exit `2`, `revocations_refused`.
+  The keys denied are not in the file, and a warning says how many there are.
 - **For Rust callers, the Authority Plane's client reads the revocations and revokes a Host.**
   `permguard_client::authority::Management` has `revocations` and `revoke_host`, over REST and gRPC; a type of yours that implements the trait adds the two.
   `HostRevoked`, what the second answers, is in `permguard_authority_contract::revocations`, and no more in `permguard_authority_plane::authority`.
@@ -306,7 +311,7 @@ is cut.
   A store of version 2 records no certificate, so it would deny none of their keys, in silence.
   On a volume, keep the volume: with the server stopped, remove the Authority Plane's space alone with this release's `permguard host spaces remove --space <plane_id>`, and start again.
   The Host's identity, the ledgers, the memberships and the evidence stay; the first start lays the Authority Plane's store out, empty.
-  Before the upgrade, export the Identity Sources and the identities from 0.4.4 and keep what its `GET /authority/v1/revocations` lists; after it, apply the first two and revoke those Hosts again.
+  Before the upgrade, export the Identity Sources, the identities and, with this release's `permguard authority revocations export`, the revoked Hosts; after it, apply the three.
   On `postgresql-s3`, start on a new database and a new bucket prefix.
 - **A CRL denies the key of a certificate that got a token, though every token of it has ended.**
   Before, only a live token's key was denied, so a key revoked an hour after its last token got a new one with a new certificate.
