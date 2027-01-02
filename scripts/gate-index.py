@@ -4,14 +4,14 @@
 
 """Indexes the Release gate of the specification for the traceability check.
 
-The specification, `req1-iam-community.md`, lives beside this repository, in the knowledge base,
+The specification, `req-001-iam-community.md`, lives beside this repository, in the knowledge base,
 so the CI of this repository cannot read it. This script reads its Release gate where it is and
 writes what the check needs into `crates/permguard-conformance/traceability/gate.json`: every row
 of its two tables, the `SEC-*` invariants and the `ARCH-*` ones, by id, with its invariant, or the
 row that replaces it when the row is retired; and the knowledge base's commit, so a stale index is
 visible.
 
-    scripts/gate-index.py <knowledge>/knowledge/req1-iam-community.md [--check]
+    scripts/gate-index.py <knowledge>/requirements/req-001-iam-community.md [--check]
 
 `--check` writes nothing and exits 1 when the checked-in index is not what the specification gives.
 """

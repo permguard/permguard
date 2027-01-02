@@ -275,9 +275,9 @@ check-planes: ## Check that no shared crate names a Plane, its kind, section, ta
 check-traceability: ## Check that every section and finding of the blueprint is traced to code and tests (WP-7.13).
 	cargo test -p permguard-conformance --test traceability
 
-traceability-index: ## Regenerate the blueprint index and the Release gate's from the knowledge base (KNOWLEDGE=<workspace>/.agents/knowledge/permguard, SPECIFICATION=<req1-iam-community.md>).
-	python3 scripts/blueprint-index.py $(or $(KNOWLEDGE),../../.agents/knowledge/permguard)
-	python3 scripts/gate-index.py $(or $(SPECIFICATION),../permguard-knowledge/knowledge/req1-iam-community.md)
+traceability-index: ## Regenerate the blueprint index and the Release gate's from the knowledge base (KNOWLEDGE=<my-tech-knowledge-hub>/rag/projects/permguard, SPECIFICATION=<req-001-iam-community.md>).
+	python3 scripts/blueprint-index.py $(or $(KNOWLEDGE),../my-tech-knowledge-hub/rag/projects/permguard)
+	python3 scripts/gate-index.py $(or $(SPECIFICATION),../permguard-knowledge/requirements/req-001-iam-community.md)
 
 check-vectors: ## Check that the golden vectors are what their independent generator prints (Python 3, `cryptography`).
 	python3 contracts/vectors/generate.py | diff - contracts/vectors/evidence.json

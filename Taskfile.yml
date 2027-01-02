@@ -255,10 +255,10 @@ tasks:
       - cargo test -p permguard-conformance --test traceability {{.CLI_ARGS}}
 
   traceability:index:
-    desc: Regenerate the blueprint index and the Release gate's the traceability check reads, from the knowledge base (KNOWLEDGE=<workspace>/.agents/knowledge/permguard, SPECIFICATION=<the specification's req1-iam-community.md>).
+    desc: Regenerate the blueprint index and the Release gate's the traceability check reads, from the knowledge base (KNOWLEDGE=<my-tech-knowledge-hub>/rag/projects/permguard, SPECIFICATION=<the specification's req-001-iam-community.md>).
     vars:
-      KNOWLEDGE: '{{.KNOWLEDGE | default "../../.agents/knowledge/permguard"}}'
-      SPECIFICATION: '{{.SPECIFICATION | default "../permguard-knowledge/knowledge/req1-iam-community.md"}}'
+      KNOWLEDGE: '{{.KNOWLEDGE | default "../my-tech-knowledge-hub/rag/projects/permguard"}}'
+      SPECIFICATION: '{{.SPECIFICATION | default "../permguard-knowledge/requirements/req-001-iam-community.md"}}'
     cmds:
       - python3 scripts/blueprint-index.py {{.KNOWLEDGE}}
       - python3 scripts/gate-index.py {{.SPECIFICATION}}
