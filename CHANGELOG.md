@@ -52,8 +52,13 @@ is cut.
 - **The Helm chart's development install composes the signing rings of every Host.**
   Only the Control Plane, the Authority Plane and the all-in-one had `operations.keys`; the Platform, the Audit and the Inventory Plane, and every Data Plane group, had none.
   Such a Host registers nowhere, so its audit trail never reached the Audit Plane, and a group joined no Control Plane unless its values stated the rings.
-  Above development nothing is composed, as before: state `operations.keys` in the `extraConfig` of every workload.
-  `values-production.yaml` states it for the Control Plane too, whose Host had none there.
+  Above development nothing is composed, as before.
+- **The Helm chart refuses a workload above `development` whose audit trail would go nowhere.**
+  A workload, or a Data Plane group, whose Host has no `operations.keys` rendered, and only a warning at its start said that it registers nowhere and ships no trail.
+  The render now stops and names the value: state `operations.keys.enabled: "true"`, with `publish_ahead`, `rotate_every` and `retain`, in the `extraConfig` of every workload, `dataPlane.extraConfig` for every group.
+  An upgrade is refused before anything changes in the cluster.
+  `values-production.yaml` states them for the Control Plane and the Data Plane groups too, which had none there.
+  A server started without the chart keeps the warning alone.
 - **The Helm chart keeps the volume of every single workload, as it keeps those of the Data Plane groups.**
   Before, an uninstall deleted the claim of the Control, Platform, Audit and Inventory Plane and of the all-in-one, with the keys, the state and the trail in it, and so did an upgrade that turned the workload off.
   Each carries `helm.sh/resource-policy: keep` now, and with `persistence.perReplica` its StatefulSet says `Retain`.

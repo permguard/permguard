@@ -854,7 +854,7 @@ The same release, installed again in its namespace, takes its volumes back, and 
 Under `developmentMode` with `autogenerate`, the chart composes what `config.docker-tls.yml` composes, so a fresh install publishes, mirrors and records decisions with no other value.
 That is the signing rings of every Host, the Data Plane's mirror, and the decision log with the pseudonyms its records name subjects by; the all-in-one records decisions when `persistence.enabled` keeps its volume.
 Each is turned off by an `extraConfig` of `"false"`, and nothing of it is composed outside development, where a deployment states its own keys, secrets and decision log.
-A Host with no `operations.keys` registers nowhere, and its audit trail never reaches the Audit Plane: state them for every workload.
+A Host with no `operations.keys` registers nowhere, and its audit trail never reaches the Audit Plane: above `development` the chart refuses such a workload, or Data Plane group, and names the value to state.
 A Data Plane's listener proves a caller's key by DPoP; `client_auth: credential` in its `extraConfig` makes it prove the certificate a token is bound to instead, of a private CA as of SPIFFE.
 The all-in-one names each Plane at the port it listens on inside the Pod, and a token's DPoP proof names the URL the caller dials: forward each port to itself, or set `allInOne.ports`.
 

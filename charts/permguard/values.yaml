@@ -1241,8 +1241,9 @@ tracing:
 # of it is composed: a deployment above `development` keeps its signing keys in a custody it states
 # (`assurance.custody`), with a lifecycle it owns, resolves its secrets from a store it mounts, and
 # records decisions where its own retention and storage are qualified; a default here would decide
-# those for it. State them in `extraConfig`, the signing rings in every Host's, the Platform, Audit
-# and Inventory Plane's too, as `values-production.yaml` does for the Authority Plane.
+# those for it. State them in `extraConfig`, the signing rings in every Host's, as
+# `values-production.yaml` does: a workload above `development` without them is refused, since its
+# Host registers nowhere and its audit trail ships to no Audit Plane.
 developmentMode: false
 autogenerate: false
 

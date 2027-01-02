@@ -21,6 +21,7 @@
 //! | claims           | every claim is kept, and taken back by its own release alone                                     |
 //! | rollout          | a Deployment over a claim, the all-in-one's too, is recreated; one without surges               |
 //! | service links    | no pod, the drain Job's included, takes Service links under a release named `permguard`         |
+//! | trails           | above development a workload whose audit trail would ship nowhere, for want of rings, is refused |
 //! | development      | the signing ring, the mirror and the decision log composed as the Docker all-in-one; none above |
 //! | tracing          | `host.otel` on every Host, read by the server; what a Host refuses of it at start, refused       |
 //! | egress           | `authorityPlane.egress` on the Authority Plane's Host alone; what it refuses at start, refused  |
@@ -118,8 +119,33 @@ fn render_with(values: &str, extra: &[&str]) -> Result<Rendered, String> {
     render_of(&chart(), values, extra)
 }
 
+/// [`render_with`], with the signing rings `values` and `extra` state, and no other.
+fn render_with_no_ring(values: &str, extra: &[&str]) -> Result<Rendered, String> {
+    render_as(&chart(), values, extra, false)
+}
+
 /// [`render_with`], of the chart in `chart`.
 fn render_of(chart: &Path, values: &str, extra: &[&str]) -> Result<Rendered, String> {
+    render_as(chart, values, extra, true)
+}
+
+/// The production controls as a render of `values` takes them: with the signing rings of the
+/// workloads it runs when `rings`, and of none in development, which composes its own.
+fn controls(values: &Value, rings: bool) -> String {
+    let text = std::fs::read_to_string(production_controls()).expect("the controls are readable");
+    let mut controls: Value = serde_norway::from_str(&text).expect("the controls are YAML");
+    let rings = rings && values["developmentMode"] != true;
+    let all_in_one = values["allInOne"]["enabled"] == true;
+    controls
+        .as_object_mut()
+        .expect("the controls are a map")
+        .retain(|section, stated| {
+            stated["extraConfig"].is_null() || rings && (section == "allInOne") == all_in_one
+        });
+    serde_norway::to_string(&controls).expect("the controls are written")
+}
+
+fn render_as(chart: &Path, values: &str, extra: &[&str], rings: bool) -> Result<Rendered, String> {
     let directory = scratch("values");
     let mut files = Vec::new();
     for (name, text) in [
@@ -131,7 +157,11 @@ fn render_of(chart: &Path, values: &str, extra: &[&str]) -> Result<Rendered, Str
         std::fs::write(&file, text).expect("the values are written");
         files.push(file);
     }
-    files.insert(2, production_controls());
+    let mut stated = vec!["-f".to_owned(), files[2].display().to_string()];
+    stated.extend(extra.iter().map(|arg| (*arg).to_owned()));
+    let file = directory.join("controls.yaml");
+    std::fs::write(&file, controls(&values_of(&stated), rings)).expect("the controls are written");
+    files.insert(2, file);
     let mut args = vec!["--namespace".to_owned(), "pg".to_owned()];
     for path in files {
         args.extend(["-f".to_owned(), path.display().to_string()]);
@@ -2480,7 +2510,7 @@ fn the_shipped_values_files_render() {
     let production = std::fs::read_to_string(chart().join("values-production.yaml")).unwrap();
     // The production baseline verifies images (TD-4): it renders once a deployment names the
     // verifier and the digests, as `ci/image-verification.yaml` does with placeholders.
-    let error = render_with(&production, &[])
+    let error = render_with_no_ring(&production, &[])
         .err()
         .expect("refused as it ships");
     assert!(
@@ -2488,7 +2518,8 @@ fn the_shipped_values_files_render() {
         "{error}"
     );
     let filled = chart().join("ci/image-verification.yaml");
-    let rendered = render_with(&production, &["-f", filled.to_str().unwrap()])
+    // With the signing rings of every Host it states itself (D-054).
+    let rendered = render_with_no_ring(&production, &["-f", filled.to_str().unwrap()])
         .unwrap_or_else(|error| panic!("the filled baseline renders: {error}"));
     let groups = rendered.all("StatefulSet");
     assert!(!groups.is_empty());
@@ -4493,7 +4524,9 @@ fn outside_development_no_unit_composes_a_ring_a_mirror_or_a_decision_log() {
     let group = split.config("permguard-data-plane-default");
     let all_in_one = all_in_one.config("permguard-all-in-one");
     for config in [&control, &all_in_one] {
-        assert_eq!(config["operations"]["keys"]["enabled"], Value::Null);
+        // What the values state, as `ci/production-controls.yaml` does, and nothing composed.
+        let stated = json!({ "enabled": "true", "publish_ahead": "1h", "rotate_every": "30d", "retain": "365d" });
+        assert_eq!(config["operations"]["keys"], stated);
         assert_eq!(config["controlPlane"]["decisions"], Value::Null);
     }
     for config in [&group, &all_in_one] {
@@ -4502,6 +4535,113 @@ fn outside_development_no_unit_composes_a_ring_a_mirror_or_a_decision_log() {
     assert_eq!(all_in_one["dataPlane"]["decisions"], Value::Null);
     // A group's decision log is its evidence mode's, `required` by default, at every profile.
     assert_eq!(group["dataPlane"]["decisions"]["log"]["mode"], "required");
+}
+
+/// D-054: every Host of a release reads a Platform Plane, whose record always names an Audit Plane,
+/// and a Host with no signing rings registers nowhere, so its audit trail ships to none. Above
+/// `development` the chart composes none (the test above), and refuses each workload, and each Data
+/// Plane group, that states none, naming the value, as the server reads it: the environment over
+/// the configuration, and a boolean in each of its spellings. A Host that takes part in no
+/// registration, `host.trust: unfederated`, is left to its server, as a variable taken from a
+/// Secret is; `development` keeps the server's warning.
+#[test]
+fn above_development_a_workload_whose_trail_would_ship_nowhere_is_refused() {
+    const ALL_IN_ONE: &str = "controlPlane: { enabled: false }\ndataPlane: { enabled: false }\nallInOne: { enabled: true, tls: { secretName: all-in-one-tls } }\n";
+    let shared = |plane: &str, space: &str| {
+        format!(
+            "{plane}:\n  enabled: true\n  tls: {{ secretName: public }}\n  credentials: {{ host: {{ secretName: host, key: \"pkcs11:host\" }}, {space}: {{ secretName: {space}, key: \"pkcs11:{space}\" }} }}\n"
+        )
+    };
+    let missing = |label: &str| format!("{label}: its Host keeps no signing rings");
+    for (plane, label, values) in [
+        ("controlPlane", "controlPlane", String::new()),
+        ("authorityPlane", "authorityPlane", String::new()),
+        ("platformPlane", "platformPlane", PLATFORM_PLANE.to_owned()),
+        ("auditPlane", "auditPlane", shared("auditPlane", "audit")),
+        (
+            "inventoryPlane",
+            "inventoryPlane",
+            shared("inventoryPlane", "inventory"),
+        ),
+        ("dataPlane", "dataPlane.groups[default]", String::new()),
+        ("allInOne", "allInOne", ALL_IN_ONE.to_owned()),
+    ] {
+        // Every other workload states its own.
+        let others: String = [
+            "controlPlane",
+            "authorityPlane",
+            "platformPlane",
+            "auditPlane",
+            "inventoryPlane",
+            "dataPlane",
+        ]
+        .iter()
+        .filter(|other| **other != plane && plane != "allInOne")
+        .map(|other| format!("{other}.extraConfig.operations.keys.enabled=true,"))
+        .collect();
+        let with = |stated: &str| {
+            render_with_no_ring(
+                &values,
+                &["--set", &format!("{others}logging.level=info{stated}")],
+            )
+        };
+        let named = format!("{plane}.extraConfig.operations.keys.enabled");
+        let variable = |with: &str| {
+            format!(",{plane}.extraEnv[0].name=PERMGUARD_KEYS_ENABLED,{plane}.extraEnv[0].{with}")
+        };
+        for stated in [
+            String::new(),
+            format!(",{named}=Off"),
+            // The environment is over the configuration.
+            format!(",{named}=true{}", variable("value=off")),
+        ] {
+            let error = with(&stated)
+                .err()
+                .unwrap_or_else(|| panic!("{label} renders with `{stated}`"));
+            assert!(
+                error.contains(&missing(label)) && error.contains(&named),
+                "{label}, `{stated}`: {error}"
+            );
+        }
+        for stated in [
+            format!(",{named}=Yes"),
+            variable("value=on"),
+            variable("valueFrom.secretKeyRef.name=rings"),
+            format!(",{plane}.extraConfig.host.trust=unfederated"),
+            format!(
+                ",{plane}.extraEnv[0].name=PERMGUARD_HOST_TRUST,{plane}.extraEnv[0].value=unfederated"
+            ),
+        ] {
+            with(&stated).unwrap_or_else(|error| panic!("{label}, `{stated}`: {error}"));
+        }
+    }
+
+    // A group is judged on what it states over what every group does.
+    let groups = |billing: &str| {
+        render_with_no_ring(
+            &format!(
+                "controlPlane: {{ extraConfig: {{ operations: {{ keys: {{ enabled: \"true\" }} }} }} }}\nauthorityPlane: {{ extraConfig: {{ operations: {{ keys: {{ enabled: \"true\" }} }} }} }}\ndataPlane:\n  groups:\n    - name: people\n      selector: plane/data/tenant/platform/profile/native/zone/0190/*\n      extraConfig: {{ operations: {{ keys: {{ enabled: \"true\" }} }} }}\n    - name: billing\n      selector: plane/data/tenant/platform/profile/native/zone/018f/*\n{billing}"
+            ),
+            &[],
+        )
+    };
+    for stated in [
+        "",
+        "      extraConfig: { operations: { keys: { enabled: \"false\" } } }\n  extraConfig: { operations: { keys: { enabled: \"true\" } } }\n",
+    ] {
+        let error = groups(stated).err().expect("the group billing keeps none");
+        assert!(
+            error.contains(&missing("dataPlane.groups[billing]")),
+            "{error}"
+        );
+    }
+    for stated in [
+        "  extraConfig: { operations: { keys: { enabled: \"true\" } } }\n",
+        // Under `development` the server's warning says it.
+        "      assurance: { profile: development }\n",
+    ] {
+        groups(stated).unwrap_or_else(|error| panic!("`{stated}`: {error}"));
+    }
 }
 
 /// A Platform Plane run by the release, naming the Audit and Inventory Plane where they answer.

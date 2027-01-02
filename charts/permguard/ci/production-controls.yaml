@@ -7,6 +7,18 @@
 # and the secret its recovery key is kept in.
 # A volume that persists: the Host identity made offline outlives its Pod (TS-10).
 persistence: { enabled: true }
+# Every Host's signing rings (D-054): without them it registers nowhere and its audit trail ships to
+# no Audit Plane, so the chart refuses it above `development`.
+controlPlane:
+  extraConfig:
+    operations:
+      keys: &rings { enabled: "true", publish_ahead: 1h, rotate_every: 30d, retain: 365d }
+authorityPlane: { extraConfig: { operations: { keys: *rings } } }
+platformPlane: { extraConfig: { operations: { keys: *rings } } }
+auditPlane: { extraConfig: { operations: { keys: *rings } } }
+inventoryPlane: { extraConfig: { operations: { keys: *rings } } }
+dataPlane: { extraConfig: { operations: { keys: *rings } } }
+allInOne: { extraConfig: { operations: { keys: *rings } } }
 hostControls:
   storage:
     qualified:

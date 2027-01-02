@@ -342,3 +342,28 @@ listener's own `public_url`, where this release publishes the record, is never a
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{/*
+A workload above `development` whose audit trail would ship nowhere (D-054). Every Host of a release
+reads a Platform Plane, whose record always names an Audit Plane, and it registers there under
+`operations.keys`: with no rings it registers nowhere, and only a warning at its start says so.
+Read as the server reads it, the environment over the configuration. A Host that takes part in no
+registration, `host.trust: unfederated`, is passed over, and what a variable takes from elsewhere
+(`valueFrom`) is left to the server. Takes one of `permguard.configUnits`.
+*/}}
+{{- define "permguard.checkRings" -}}
+{{- $config := .extraConfig | default dict }}
+{{- $enabled := toString (dig "operations" "keys" "enabled" "" $config) }}
+{{- $trust := toString (dig "host" "trust" "" $config) }}
+{{- range $e := (.extraEnv | default list) }}
+{{- $value := ternary "valueFrom" (toString ($e.value | default "")) (hasKey $e "valueFrom") }}
+{{- if and $value (eq (toString $e.name) "PERMGUARD_KEYS_ENABLED") }}{{ $enabled = $value }}{{ end }}
+{{- if and $value (eq (toString $e.name) "PERMGUARD_HOST_TRUST") }}{{ $trust = $value }}{{ end }}
+{{- end }}
+{{- $holds := has (lower (trim $enabled)) (list "true" "yes" "on" "1" "valuefrom") }}
+{{- $alone := has (lower (trim $trust)) (list "unfederated" "valuefrom") }}
+{{- if not (or $holds $alone (eq (toString .assurance.profile) "development")) }}
+{{- $group := eq (toString .kind) "dataPlane" }}
+{{- fail (printf "%s: its Host keeps no signing rings, so it registers nowhere and its audit trail ships to no Audit Plane. State %s.extraConfig.operations.keys.enabled \"true\"%s, with the lifecycle of its keys (publish_ahead, rotate_every, retain), as values-production.yaml does for every workload." .label (ternary "dataPlane" .label $group) (ternary (printf ", or %s's own" .label) "" $group)) }}
+{{- end }}
+{{- end -}}

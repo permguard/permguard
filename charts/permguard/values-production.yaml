@@ -55,7 +55,8 @@ controlPlane:
   extraConfig:
     operations:
       # The ring its audit trail is sealed under, with the lifecycle the shipped configuration
-      # states. Without it this Host registers nowhere, and its trail never leaves for the Audit Plane.
+      # states. Without it this Host registers nowhere and its trail ships to no Audit Plane, which
+      # the chart refuses of every workload above `development`.
       keys:
         enabled: "true"
         publish_ahead: 1h
@@ -132,8 +133,8 @@ dataPlane:
       replicas: 3
       # A replica answers only with recorded decisions (`required`, the `production` floor), so it
       # keeps its spool and its signing ring on a volume of its own, retained when the group scales
-      # down. The decision log then needs material this chart cannot invent — the Plane signing
-      # ring, the commitment secret, the pseudonymisation key, and the control plane it ships to —
+      # down. The decision log then needs material this chart cannot invent — the custody of its
+      # rings, the commitment secret, the pseudonymisation key, and the control plane it ships to —
       # which an overlay that owns the cluster's secrets supplies under `extraConfig` and mounted
       # Secrets. Without it the pod refuses to start rather than answer unrecorded.
       evidence: { mode: required }
@@ -150,6 +151,14 @@ dataPlane:
   # everything. Each replica follows the `policy.mirror` tasks of its membership, enrolled with the
   # control plane's Host (WP-7.7): every zone and ledger the task's signed selector covers.
   extraConfig:
+    operations:
+      # The rings every replica's Host seals its audit trail and its records under, with the
+      # lifecycle the shipped configuration states. Without them it registers nowhere.
+      keys:
+        enabled: "true"
+        publish_ahead: 1h
+        rotate_every: 30d
+        retain: 365d
     dataPlane:
       mirrors:
         enabled: "true"

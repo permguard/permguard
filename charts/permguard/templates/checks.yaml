@@ -1137,3 +1137,8 @@ ordinal; a group without one has no ordinal to take it by.
 {{- end }}
 {{- end }}
 {{- end }}
+
+{{- /* A Host above `development` whose audit trail would ship nowhere, for want of signing rings. */ -}}
+{{- range $unit := (include "permguard.configUnits" $ | fromJson).units }}
+{{- include "permguard.checkRings" $unit }}
+{{- end }}
