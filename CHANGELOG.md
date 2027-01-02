@@ -114,6 +114,9 @@ is cut.
   `audit::REGISTRY` holds the Host's own actions, and `permguard_host::membership::registry()` adds those of the memberships.
   An engine refuses an action its registry does not hold.
   A shared backend gives the memberships' store and the secrets of the spaces among its handles, as `permguard_host::membership::store::SharedMembers` and `permguard_host::secrets::SharedSecrets`, and not as fields of `backend::Shared`.
+- **A shared backend that keeps no task sessions does not start a Host that answers memberships.**
+  Before, each process kept its own, so two instances could serve one member at once with no clone alarm, and a task's `concurrency` counted one process.
+  `postgresql-s3` keeps them, so nothing changes for it: this is for a backend written outside this repository, whose start fails with `the shared backend keeps no task sessions`.
 - **For Rust callers, the Host asks its memberships through what they answer it.**
   A key bundle is built from `keys::bundle::BundledPeers`, a peer is proved by `identity::prover::PeerProver`, and a reset of the identity settles what `api::reset::ResetPart` holds.
   `keys::bundle::Source` has `peers` in place of `memberships`, `ProvedPeer` is in `permguard_host::identity::prover`, and `peer_address` is `permguard_core::peer`'s alone.

@@ -213,6 +213,15 @@ async fn composed(
     composition: Composition,
     reached: impl FnOnce(&ServerContext<'_>),
 ) {
+    started(host, composition, reached).await.expect("the Host");
+}
+
+/// [`composed`], or why the Host does not start.
+async fn started(
+    host: &TestHost,
+    composition: Composition,
+    reached: impl FnOnce(&ServerContext<'_>),
+) -> anyhow::Result<()> {
     let composition = composition
         .with_keys_factory(permguard_offline::factories::key_manager_for)
         .with_declared_settings(CONTROL_CREDENTIAL.settings())
@@ -227,9 +236,7 @@ async fn composed(
     );
     let (storage, identified) = host.identified_with(&composition, &config);
     let declared = [control()];
-    let capabilities = composition
-        .open_capabilities(&declared, &storage, &identified)
-        .expect("the capabilities");
+    let capabilities = composition.open_capabilities(&declared, &storage, &identified)?;
     let prepared = composition
         .prepare(
             &host.file(),
@@ -238,13 +245,12 @@ async fn composed(
             &identified,
             &capabilities,
         )
-        .await
-        .expect("the Host");
+        .await?;
     let registered = composition
         .register_planes(&storage, &identified, &capabilities, prepared)
-        .await
-        .expect("the Planes");
+        .await?;
     reached(&registered.prepared.context.server);
+    Ok(())
 }
 
 /// SEC-018: no Plane reaches what a part hands the services of the Host, through which it would
@@ -310,6 +316,23 @@ async fn no_plane_reaches_what_the_host_keeps_on_a_shared_backend() {
         assert!(plane.extension::<Jobs>().is_some());
     })
     .await;
+}
+
+/// On a shared backend the task sessions are every instance's (WP-28.4): without what keeps them
+/// there, a member two instances hold at once would meet no clone alarm, and its tasks' concurrency
+/// would count this process alone. The Host refuses to start, and says what the backend lacks.
+#[tokio::test]
+async fn a_shared_backend_that_keeps_no_task_sessions_is_refused() {
+    let host = TestHost::new("no-sessions-shared");
+    host.administered();
+    let composition = host.on_a_shared_backend_without::<SharedSessions>(host.composition());
+    let refused = started(&host, composition, |_| ())
+        .await
+        .expect_err("no Host starts without them");
+    assert!(
+        format!("{refused:#}").contains("keeps no task sessions"),
+        "{refused:#}"
+    );
 }
 
 /// A Host whose Data Planes are a list imports their history on a pass of its own when an entry

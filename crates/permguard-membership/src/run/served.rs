@@ -351,13 +351,16 @@ fn coordinated(
         let handlers = memberships.task_slots.served_by(&plane_id, handlers)?;
         // On a backend other instances share, the open sessions are every instance's: the
         // clone alarm meets an incarnation another instance holds (WP-28.4).
-        let shared = match host.backend {
-            Backend::Volume(_) => None,
-            Backend::Shared(shared) => shared.host_handle::<SharedSessions>(),
+        let live = match host.backend {
+            Backend::Volume(_) => Arc::default(),
+            Backend::Shared(shared) => {
+                let sessions = shared.host_handle::<SharedSessions>().context(
+                    "the shared backend keeps no task sessions, so a member two instances hold at \
+                     once would be seen by neither",
+                )?;
+                Arc::new(LiveSessions::shared((sessions.0)(plane_id)))
+            }
         };
-        let live = shared.map_or_else(Arc::default, |sessions| {
-            Arc::new(LiveSessions::shared((sessions.0)(plane_id)))
-        });
         let tasks = Arc::new(Tasks {
             live,
             appraisal: Arc::new(approving.appraisal.clone()),

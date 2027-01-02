@@ -183,11 +183,36 @@ impl TestHost {
     /// Keeps the state of this Host on a shared backend in the place of its volume, and gives it its
     /// own ring.
     pub(super) fn on_a_shared_backend(&self, composition: Composition) -> Composition {
+        self.on_the_backend(composition, |_| ())
+    }
+
+    /// [`TestHost::on_a_shared_backend`], of a backend that gives the Host no `T`.
+    pub(super) fn on_a_shared_backend_without<T: 'static>(
+        &self,
+        composition: Composition,
+    ) -> Composition {
+        self.on_the_backend(composition, |shared| {
+            let held = shared.host_handles.len();
+            shared.host_handles.retain(|handle| !handle.is::<T>());
+            assert!(shared.host_handles.len() < held, "the backend gave none");
+        })
+    }
+
+    /// `composition` on a backend other instances share, once `changed`.
+    fn on_the_backend(
+        &self,
+        composition: Composition,
+        changed: impl Fn(&mut permguard_host::backend::Shared) + Send + Sync + 'static,
+    ) -> Composition {
         self.stating(shared::SECTIONS);
         let root = self.backend();
         composition
             .with_secrets(Box::new(shared::OneKey))
-            .with_shared_backend(move |_, _| Ok(shared::backend(&root)))
+            .with_shared_backend(move |_, _| {
+                let mut shared = shared::backend(&root);
+                changed(&mut shared);
+                Ok(shared)
+            })
     }
 
     /// Where [`TestHost::on_a_shared_backend`] keeps that state.
