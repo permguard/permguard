@@ -375,6 +375,10 @@ is cut.
   The fence of a tenant stays a difference: a Control Plane writes it when a Data Plane mirrors a tenant for the first time or acknowledges a fence that changed, and a backup taken across that is taken again.
 - **A verification a member satisfies while a backup is taken is consumed at its next session.**
   Its document was removed under the barrier, so the snapshot did not hold what the manifest binds.
+- **Every key of a revoked Host is denied, however many it registered.**
+  A Host registers a new key at each renewal of a credential, and its keys were reported to the Authority Plane in one request.
+  Past 1024 of them, or past the `limits.body_bytes` of the Authority Plane, the request was refused at every pass and none of the keys was denied: `the keys of a revoked Host are not reported yet`.
+  They go in as many requests as they need.
 - **The keys of a revoked Host are reported again to an Authority Plane that does not deny them.**
   A Control or Audit Plane reported them once, and an Authority Plane that started with new state since never denied them: such a key got a token.
   They are reported again while the Authority Plane lists the Host as revoked and one of its keys not as denied.

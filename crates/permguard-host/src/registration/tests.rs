@@ -825,6 +825,8 @@ fn a_new_host_key_for_a_known_host_is_refused() {
 struct AuthorityPlane {
     denied: Mutex<BTreeSet<String>>,
     refuse: std::sync::atomic::AtomicBool,
+    /// How many reports it reads before it answers no more; every one when absent.
+    answers: Mutex<Option<usize>>,
 }
 
 impl KeyReports for AuthorityPlane {
@@ -835,6 +837,25 @@ impl KeyReports for AuthorityPlane {
                     code: codes::common::UNAVAILABLE,
                     reason: "unreachable".to_owned(),
                 });
+            }
+            // Less than a server reads of one body, `limits.body_bytes`: 1 MiB as it ships.
+            let bytes = serde_json::to_vec(report).expect("JSON").len();
+            if bytes > 300 * 1024 {
+                return Err(Refusal {
+                    code: codes::common::INVALID_ARGUMENT,
+                    reason: format!("a body of {bytes} bytes"),
+                });
+            }
+            if let Some(left) = self
+                .answers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
+            {
+                *left = left.checked_sub(1).ok_or_else(|| Refusal {
+                    code: codes::common::UNAVAILABLE,
+                    reason: "unreachable".to_owned(),
+                })?;
             }
             let (_, keys) = report::verify(report).map_err(|reason| Refusal {
                 code: codes::common::INVALID_ARGUMENT,
@@ -1097,6 +1118,117 @@ async fn iso_017_a_revoked_host_is_reported_to_an_authority_plane_that_does_not_
         assert_eq!(denied(authority), BTreeSet::from([key.to_owned()]));
     }
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// Revocation: a Host registers a new credential key at each renewal and the coordinator keeps
+/// them all, so a Host of some years holds more than one body does: its keys go in as many reports
+/// as they need, and are acknowledged once every one is.
+#[tokio::test]
+async fn sec_003_the_keys_of_a_host_that_renewed_for_years_are_all_denied() {
+    let root = scratch("many-keys");
+    let host = TestHost::new(root.join("host"));
+    let coordinator = TestCoordinator::new(root.join("coordinator"));
+    enroll(&coordinator, &host);
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
+    // Written in the registry as the coordinator keeps them, and not registered one by one: each
+    // is a mutation. They are more bytes than one report has.
+    let store = VolumeRegistrations::new(&coordinator.root, coordinator.space);
+    let mut registry = super::registrar::RegistrationStore::load(&store).expect("loads");
+    let mut keys = BTreeSet::new();
+    for _ in 0..300 {
+        let space = data_space(&host);
+        let (renewed, signers) = body(
+            &host,
+            &space,
+            &[&data],
+            Generation::Claim(1),
+            None,
+            crate::first_contact::challenge().expect("random"),
+        );
+        let renewed = signed(&host, &space, renewed, &signers);
+        let key = space.key.thumbprint().to_owned();
+        registry.credentials.insert(
+            key.clone(),
+            super::registrar::ProvedCredential {
+                host_id: host.identity.host_id(),
+                registration: URL_SAFE_NO_PAD.encode(renewed.bytes()),
+                credential: space.key.jwk().clone(),
+            },
+        );
+        keys.insert(key);
+    }
+    let held = registry.revision;
+    registry.revision += 1;
+    super::registrar::RegistrationStore::store(&store, held, &registry).expect("stored");
+    let operator = principal(&format!(
+        "{ORG}/platform/identity-pool/default/identity/mario"
+    ));
+    coordinator
+        .registrar
+        .revoke_host(&operator, &host.identity.host_id(), NOW + 2_000)
+        .expect("revoked");
+    let listed = Revoked::default();
+    let send = |authority| report::send(&coordinator.registrar, authority, &operator, &listed);
+
+    let stopping = AuthorityPlane::default();
+    *stopping
+        .answers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(1);
+    assert_eq!(send(&stopping).await.expect("a pass"), 0, "one of several");
+    let whole = AuthorityPlane::default();
+    assert_eq!(send(&whole).await.expect("a pass"), 1);
+    let denied = |authority: &AuthorityPlane| {
+        authority
+            .denied
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    };
+    assert_eq!(denied(&whole), keys);
+    assert!(!denied(&stopping).is_empty() && denied(&stopping).len() < keys.len());
+    assert_eq!(send(&whole).await.expect("a pass"), 0, "acknowledged");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A report in parts carries every registration once and in order, each part within what one
+/// report takes: the count for small ones, the bytes for large ones, one at least.
+#[test]
+fn a_report_in_parts_keeps_every_registration() {
+    let host = TestHost::new(scratch("in-parts"));
+    for (count, bytes, parts) in [
+        (1, 10, 1),
+        (1_024, 10, 1),
+        (1_025, 10, 2),
+        (5, 100_000, 3),
+        (2, 300_000, 2),
+    ] {
+        let registrations: Vec<_> = (0..count)
+            .map(|at| report::ReportedRegistration {
+                registration: format!("{at} {}", "a".repeat(bytes)),
+                credential: serde_json::json!({}),
+            })
+            .collect();
+        let whole = KeyReport {
+            host: host.host_identifier(),
+            enrollment: "an enrollment".to_owned(),
+            registrations: registrations.clone(),
+        };
+        let split = whole.in_parts();
+        assert_eq!(split.len(), parts, "{count} of {bytes} bytes");
+        assert!(split.iter().all(|part| part.enrollment == "an enrollment"
+            && !part.registrations.is_empty()
+            && part.registrations.len() <= report::MAX_REGISTRATIONS));
+        let carried: Vec<_> = split
+            .into_iter()
+            .flat_map(|part| part.registrations)
+            .collect();
+        assert_eq!(carried, registrations, "{count} of {bytes} bytes");
+    }
+    let _ = std::fs::remove_dir_all(&host.root);
 }
 
 /// Revocation: a report denies a key only when the registration verifies under the Host's identity

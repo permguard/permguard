@@ -5995,6 +5995,7 @@ gate:
       - crates/permguard-host/src/membership/dormancy/tests.rs::sec_003_revocations_older_than_max_staleness_admit_no_lease
       - crates/permguard-host/src/membership/registrations.rs::sec_003_a_revoked_host_registers_no_more_at_the_control_plane_and_its_keys_are_reported
       - crates/permguard-host/src/registration/tests.rs::sec_003_a_revoked_host_and_its_instances_can_no_longer_register_join_or_ship
+      - crates/permguard-host/src/registration/tests.rs::sec_003_the_keys_of_a_host_that_renewed_for_years_are_all_denied
       - crates/permguard-host/src/membership/tests.rs::sec_003_a_revoked_host_enrolls_nowhere
       - crates/permguard-host/src/membership/tests.rs::sec_003_a_revoked_host_stays_recorded_across_a_restart_on_a_volume
       - crates/permguard-inventory-plane/src/tests.rs::sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_no_report

@@ -38,6 +38,9 @@ use crate::refusal::Refusal;
 
 /// The most registrations one report carries.
 pub const MAX_REGISTRATIONS: usize = 1024;
+/// The most bytes of registrations a coordinator puts in one report: a quarter of what a server
+/// reads of one body as it ships (`limits.body_bytes`).
+const MAX_BYTES: usize = 256 * 1024;
 
 /// One registration a coordinator accepted, and the credential key the call that carried it
 /// proved.
@@ -124,6 +127,40 @@ pub fn verify(report: &KeyReport) -> Result<(PermguardId, BTreeSet<String>), Str
     Ok((host, denied))
 }
 
+impl KeyReport {
+    /// This report in as many as its registrations need: a coordinator keeps every registration of
+    /// a Host, one more at each renewal, and the Authority Plane reads one body at a time.
+    pub(super) fn in_parts(self) -> Vec<Self> {
+        let Self {
+            host,
+            enrollment,
+            registrations,
+        } = self;
+        let mut parts: Vec<Self> = Vec::new();
+        let mut bytes = 0;
+        for reported in registrations {
+            let size = reported.registration.len() + reported.credential.to_string().len();
+            bytes += size;
+            match parts.last_mut() {
+                Some(part)
+                    if bytes <= MAX_BYTES && part.registrations.len() < MAX_REGISTRATIONS =>
+                {
+                    part.registrations.push(reported);
+                }
+                _ => {
+                    bytes = size;
+                    parts.push(Self {
+                        host: host.clone(),
+                        enrollment: enrollment.clone(),
+                        registrations: vec![reported],
+                    });
+                }
+            }
+        }
+        parts
+    }
+}
+
 /// How a coordinator reaches the Authority Plane: `keys.report` with its own token
 /// (`key-reporter@plane/authority`).
 pub trait KeyReports: Send + Sync {
@@ -132,8 +169,9 @@ pub trait KeyReports: Send + Sync {
 }
 
 /// Sends every report `registrar` holds pending for an Authority Plane that lists `listed`: each
-/// acknowledged is marked so, each refused or unanswered stays pending and goes again at the next
-/// pass. Answers how many were acknowledged.
+/// Host whose keys are all acknowledged is marked so, each with a part refused or unanswered stays
+/// pending and goes again whole at the next pass, where what is denied already changes nothing.
+/// Answers how many Hosts were acknowledged.
 pub async fn send(
     registrar: &Registrar,
     link: &dyn KeyReports,
@@ -142,7 +180,15 @@ pub async fn send(
 ) -> Result<usize, Refusal> {
     let mut acknowledged = 0;
     for (host_id, report) in registrar.pending_reports(listed)? {
-        match link.report(&report).await {
+        let host = report.host.clone();
+        let mut sent = Ok(());
+        for part in report.in_parts() {
+            sent = link.report(&part).await;
+            if sent.is_err() {
+                break;
+            }
+        }
+        match sent {
             Ok(()) => {
                 registrar.reported(reporter, &host_id)?;
                 acknowledged += 1;
@@ -151,7 +197,7 @@ pub async fn send(
                 tracing::warn!(
                     event.name = "host.registration.report_pending",
                     component = "host",
-                    host = %report.host,
+                    host = %host,
                     code = refusal.code,
                     reason = %refusal.reason,
                     "the keys of a revoked Host are not reported yet: sent again at the next pass"
