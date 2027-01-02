@@ -408,14 +408,10 @@ jobs:
       - name: this shard's targets
         run: |
           set -euo pipefail
-          sed -n 's/^name = "\(.*\)"$/\1/p' fuzz/Cargo.toml | grep -v '^permguard-fuzz$' |
-            awk -v shard="${SHARD}" -v shards="${SHARDS}" '(NR - 1) % shards == shard' > shard-targets.txt
+          ./scripts/fuzz.sh list --shard "${SHARD}/${SHARDS}" > shard-targets.txt
           cat shard-targets.txt
       - name: every target of the shard, ten minutes each
-        run: |
-          set -euo pipefail
-          mapfile -t targets < shard-targets.txt
-          ./scripts/fuzz.sh 600 "${targets[@]}"
+        run: ./scripts/fuzz.sh 600 --shard "${SHARD}/${SHARDS}"
       - name: the shard's record
         if: always()
         run: |
@@ -466,7 +462,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          expected="$(sed -n 's/^name = "\(.*\)"$/\1/p' fuzz/Cargo.toml | grep -v '^permguard-fuzz$' | jq -R . | jq -s 'sort')"
+          expected="$(./scripts/fuzz.sh list | jq -R . | jq -s 'sort')"
           if compgen -G 'shards/fuzz-shard-*.json' >/dev/null; then
             # Passed only when all six shards passed and together ran every target, each once.
             jq -s --arg commit "${GITHUB_SHA}" --arg tag "${GITHUB_REF_NAME}" --argjson expected "${expected}" \

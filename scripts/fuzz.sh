@@ -4,9 +4,13 @@
 #
 # Runs every coverage-guided fuzz target for a fixed budget.
 #
-#   scripts/fuzz.sh <seconds-per-target> [target ...]
+#   scripts/fuzz.sh <seconds-per-target> [--shard <n>/<shards> | target ...]
+#   scripts/fuzz.sh list [--shard <n>/<shards>]       the targets, one on each line
 #
-# The targets are the `[[bin]]`s of fuzz/Cargo.toml, or the ones named. Each runs with `-max_len`
+# The targets are the `[[bin]]`s of fuzz/Cargo.toml, or the ones named, or the share of a shard: the
+# list is dealt one target at a time to shards counted from 0, so that jobs side by side run every
+# target once. `fuzz_budget` of the conformance suite holds each workflow's shards to its limit.
+# Each runs with `-max_len`
 # set to the largest input crates/permguard-conformance/boundaries.json lets any decoder it covers
 # accept, so a target never spends its budget on inputs no deployment would read; a target the
 # registry does not name runs at 64 KiB. Pull requests run a short budget, the nightly job a long
@@ -16,7 +20,8 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-budget="${1:?usage: scripts/fuzz.sh <seconds-per-target> [target ...]}"
+usage="usage: scripts/fuzz.sh <seconds-per-target>|list [--shard <n>/<shards> | target ...]"
+budget="${1:?${usage}}"
 shift
 
 # AddressSanitizer's bookkeeping, bounded. By default it keeps a 30-frame stack trace of every
@@ -35,13 +40,36 @@ if [ -z "${toolchain}" ]; then
     echo "cannot read the fuzz toolchain from fuzz/rust-toolchain.toml" >&2
     exit 1
 fi
+shard=0
+shards=1
+if [ "${1:-}" = --shard ]; then
+    if [ "$#" -ne 2 ] || ! [[ "$2" =~ ^(0|[1-9][0-9]*)/([1-9][0-9]*)$ ]]; then
+        echo "${usage}" >&2
+        exit 2
+    fi
+    shard="${BASH_REMATCH[1]}"
+    shards="${BASH_REMATCH[2]}"
+    shift 2
+fi
 if [ "$#" -gt 0 ]; then
     targets=("$@")
 else
     targets=()
+    at=0
     while IFS= read -r target; do
-        targets+=("${target}")
+        if [ "$((at % shards))" -eq "${shard}" ]; then
+            targets+=("${target}")
+        fi
+        at=$((at + 1))
     done < <(sed -n 's/^name = "\(.*\)"$/\1/p' fuzz/Cargo.toml | grep -v '^permguard-fuzz$')
+    if [ "${#targets[@]}" -eq 0 ]; then
+        echo "shard ${shard}/${shards} of ${at} targets holds none" >&2
+        exit 2
+    fi
+fi
+if [ "${budget}" = list ]; then
+    printf '%s\n' "${targets[@]}"
+    exit 0
 fi
 
 failed=()

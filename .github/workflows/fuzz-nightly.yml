@@ -25,10 +25,21 @@ env:
   PERMGUARD_COPYRIGHT_HOLDER: "Nitro Agility S.r.l."
 
 jobs:
+  # The targets do not fit one job, so they are dealt to six, ten minutes for each target. The limit
+  # is on the step that fuzzes, below the job's: a shard that is cut ends as a failure, not as a
+  # cancelled run, and the step after it still keeps what crashed. `fuzz_budget` of the conformance
+  # suite fails when the targets no longer fit.
   fuzz:
-    name: fuzz every untrusted decoder (long budget)
+    name: fuzz every untrusted decoder (long budget, shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    env:
+      SHARD: ${{ matrix.shard }}
+      SHARDS: 6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The fuzz targets build the Plane crates, whose generated gRPC code needs `protoc`.
@@ -46,14 +57,16 @@ jobs:
           workspaces: fuzz
       - name: cargo-fuzz
         run: cargo install cargo-fuzz@0.13.2 --locked
-      - name: every target, ten minutes each, bounded by the boundary registry
-        run: ./scripts/fuzz.sh 600
+      - name: every target of the shard, ten minutes each, bounded by the boundary registry
+        timeout-minutes: 100
+        run: ./scripts/fuzz.sh 600 --shard "${SHARD}/${SHARDS}"
       - name: keep what crashed
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-artifacts
+          name: fuzz-artifacts-${{ matrix.shard }}
           path: fuzz/artifacts/
+          if-no-files-found: ignore
 
   crash:
     name: kill -9 the spool and the journal, many times

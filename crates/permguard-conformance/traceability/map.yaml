@@ -1249,6 +1249,8 @@ sections:
       - crates/permguard-all-in-one/tests/planes_on_one_host.rs::the_control_plane_gets_what_it_declared_and_nothing_else
       - crates/permguard-data-plane-server/tests/composition.rs::the_data_plane_signs_its_evidence_and_nothing_else
       - crates/permguard-conformance/tests/boundaries.rs::test_the_boundary_registry_matches_the_exported_decoders_and_the_fuzz_targets
+      - crates/permguard-conformance/tests/fuzz_budget.rs::every_job_that_fuzzes_has_the_time_for_its_targets
+      - crates/permguard-conformance/tests/fuzz_budget.rs::the_shards_together_run_every_target_once
       - crates/permguard-host/src/api/backups/tests.rs::a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consistent
   "1-architecture/7-architecture-security.md#adversaries-considered":
     paths:

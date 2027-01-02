@@ -158,11 +158,12 @@ fn the_tagged_source_is_fuzzed_for_the_release_budget() {
     assert_eq!(fuzz["env"]["SHARDS"].as_u64(), Some(6));
     assert_eq!(fuzz["strategy"]["fail-fast"].as_bool(), Some(false));
     let run = scripts(fuzz);
-    assert!(run.contains("(NR - 1) % shards == shard"), "{run}");
-    assert!(
-        run.contains("./scripts/fuzz.sh 600 \"${targets[@]}\""),
-        "{run}"
-    );
+    for part in [
+        "./scripts/fuzz.sh list --shard \"${SHARD}/${SHARDS}\" > shard-targets.txt",
+        "./scripts/fuzz.sh 600 --shard \"${SHARD}/${SHARDS}\"",
+    ] {
+        assert!(run.contains(part), "{part} in:\n{run}");
+    }
     assert!(run.contains("fuzz-shard-${SHARD}.json"), "{run}");
     assert_eq!(
         permission(&release, fuzz, "contents").as_deref(),
