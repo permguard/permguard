@@ -35,6 +35,7 @@ use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
 use serde::{Deserialize, Serialize};
 
+use super::exports::{self, Exported};
 use super::plans::{self, Controlled};
 use super::{
     Authority, ChangeError, DEFAULT_PAGE, MAX_PAGE, Refusal, RevokedTokens, conflict, invalid,
@@ -1045,6 +1046,8 @@ impl Authority {
 
     /// `GET …/identities:export`: every identity of `tenant` the caller reaches, with its type,
     /// and the tenant's revision `apply` compares, in the format `apply` reads; no credential.
+    /// Refused where the store would not write them back at once; what the transport that answers
+    /// it would not read back is its own to refuse ([`exports::fits_apply`]).
     pub fn export_identities(
         &self,
         actor: &Actor,
@@ -1059,6 +1062,11 @@ impl Authority {
             .filter(|identity| reach.admits(identity))
             .collect();
         identities.sort_by(|a, b| a.name.cmp(&b.name));
+        let heavy = self
+            .identities
+            .past_one_change(&between(&[], &identities))
+            .map_err(unavailable)?;
+        exports::fits_store(Exported::Identities, tenant, heavy)?;
         Ok(IdentitiesDocument {
             version: 1,
             tenant: tenant.to_string(),

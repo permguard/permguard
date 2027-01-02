@@ -19,6 +19,7 @@ use permguard_authority_contract::management::{
 use permguard_client::authority::{
     ApplyTerms, Detached, IdentityFilter, Management, Removal, SourceTerms,
 };
+use permguard_core::ErrorClass;
 use permguard_core::identifier::Tenant;
 use permguard_peer_client::tls::Secret;
 
@@ -47,8 +48,13 @@ fn shown(
     crate::session::render(&Shown::new(answer, view)?, globals.output, trace)
 }
 
-/// The largest source file, anchor, CRL or bundle the CLI reads.
+/// The largest anchor, CRL or bundle the CLI reads: one file a document names.
 const MOST_READ: usize = 1024 * 1024;
+
+/// The largest document `--file` reads, a source's, an `apply`'s or the bootstrap bundle: as much
+/// as a client reads in one answer, so what `export` wrote is read back. What the Authority
+/// Plane's API takes is its own to judge, `limits.body_bytes`.
+const MOST_DOCUMENT: usize = permguard_peer_client::MAX_RESPONSE_BYTES as usize;
 
 /// The Authority Plane's management, as the configured client: its own connection, showing the
 /// client's credential and its token toward the Authority Plane, or the token a file gives.
@@ -739,7 +745,7 @@ fn material(base: &Path, member: &mut serde_json::Value, label: &str) -> Result<
 /// `bundle.initial`.
 fn source_file(globals: &Globals, path: &Path) -> Result<IdentitySource, Failure> {
     let path = rooted_file(globals, path);
-    let bytes = crate::confirm::read_named(&path, "--file", "Identity Source", MOST_READ)?;
+    let bytes = crate::confirm::read_named(&path, "--file", "Identity Source", MOST_DOCUMENT)?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| Failure::usage(format!("{}: not UTF-8", path.display())))?;
     let mut source: IdentitySource = serde_norway::from_str(text)
@@ -894,7 +900,7 @@ fn apply_file<T>(
     take: impl FnOnce(ApplyFile) -> Option<T>,
 ) -> Result<T, Failure> {
     let path = rooted_file(globals, path);
-    let bytes = crate::confirm::read_named(&path, "--file", label, MOST_READ)?;
+    let bytes = crate::confirm::read_named(&path, "--file", label, MOST_DOCUMENT)?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| Failure::usage(format!("{}: not UTF-8", path.display())))?;
     let file: ApplyFile = serde_norway::from_str(text)
@@ -942,6 +948,18 @@ fn exported<T: serde::Serialize>(
     let reserved = Reserved::claim(&rooted_file(globals, out))?;
     let document = export().map_err(failed)?;
     let text = serde_norway::to_string(&document).map_err(Failure::internal)?;
+    if text.len() > MOST_DOCUMENT {
+        return Err(Failure::usage(format!(
+            "{} would take {} bytes, past the {MOST_DOCUMENT} bytes `--file` reads: no file is \
+             written; list them by page or one by one",
+            out.display(),
+            text.len()
+        ))
+        .named(
+            ErrorClass::Conflict.as_str(),
+            permguard_core::codes::iam::EXPORT_TOO_LARGE,
+        ));
+    }
     reserved.fill(text.as_bytes())?;
     let mut summary = said(&document);
     summary["file"] = serde_json::Value::String(out.display().to_string());
@@ -1593,7 +1611,7 @@ fn bootstrap(
     use permguard_authority_plane::identity_sources::local::LocalSources;
 
     let path = rooted_file(globals, file);
-    let bytes = crate::confirm::read_named(&path, "--file", "bootstrap bundle", MOST_READ)?;
+    let bytes = crate::confirm::read_named(&path, "--file", "bootstrap bundle", MOST_DOCUMENT)?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| Failure::usage(format!("{}: not UTF-8", path.display())))?;
     let bundle: Bundle = serde_norway::from_str(text)
@@ -1996,6 +2014,71 @@ mod tests {
         let read = source_file(&globals_in(&dir), Path::new("corp-idp.yml"))
             .unwrap_or_else(|_| unreachable!("the file reads"));
         assert_eq!(read.settings["issuer"], "https://idp.acme.com");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder of its own for the test `tag`.
+    fn folder(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("permguard-cli-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        dir
+    }
+
+    /// D-050: the file of an `apply` is read up to what a client reads in one answer, so what
+    /// `export` wrote is read back, and the Authority Plane alone judges what its API takes; past
+    /// that the refusal says both figures.
+    #[test]
+    fn a_file_is_read_as_far_as_an_answer_is() {
+        let dir = folder("heavy-file");
+        let globals = globals_in(&dir);
+        let taken = |bytes: usize| {
+            let text = format!(
+                "version: 1\ntenant: platform\nidentities: []\n# {}\n",
+                "-".repeat(bytes)
+            );
+            std::fs::write(dir.join("identities.yaml"), text).expect("written");
+            apply_file(
+                &globals,
+                Path::new("identities.yaml"),
+                "identities",
+                "platform",
+                "identities",
+                ApplyFile::identities,
+            )
+            .map(|document| document.tenant)
+            .map_err(|refused| refused.message)
+        };
+        assert_eq!(taken(2 * 1024 * 1024), Ok("platform".to_owned()));
+        let refused = taken(64 * 1024 * 1024).expect_err("past an answer");
+        assert!(refused.contains("past the 67108864 bytes"), "{refused}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D-050: an export whose file `--file` would not read, YAML writing more bytes than the
+    /// answer, is refused and leaves no file.
+    #[test]
+    fn an_export_no_file_would_give_back_is_refused_and_leaves_none() {
+        let dir = folder("heavy-export");
+        let globals = globals_in(&dir);
+        let out = Path::new("identities.yaml");
+        let written = |bytes: usize| {
+            exported(
+                &globals,
+                out,
+                || Ok(serde_json::json!({ "description": "-".repeat(bytes) })),
+                |_| serde_json::json!({}),
+                &Trace::new(false),
+            )
+            .map_err(|refused| refused.code)
+        };
+        assert_eq!(
+            written(64 * 1024 * 1024),
+            Err(permguard_core::codes::iam::EXPORT_TOO_LARGE.to_owned())
+        );
+        assert!(!dir.join(out).exists(), "a file is left");
+        written(1024).expect("written");
+        assert!(dir.join(out).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -425,6 +425,24 @@ pub fn serve_with(
     asking: bool,
     dual_control: bool,
 ) -> Served {
+    let added = dual_control.then(|| {
+        (
+            permguard_core::config::SETTING_ASSURANCE_ADDED_CONTROLS,
+            permguard_core::domains::assurance::OPERATIONS_DUAL_CONTROL.to_owned(),
+        )
+    });
+    serve_configured(dir, certificate, key, asking, added.into_iter().collect())
+}
+
+/// [`serve`], its configuration stating the settings `added` too: what the Plane and its listener
+/// follow, its `limits` among them.
+pub fn serve_configured(
+    dir: &Path,
+    certificate: &Path,
+    key: &Path,
+    asking: bool,
+    added: Vec<(&'static str, String)>,
+) -> Served {
     let root = dir.join("volume");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     let operators = Ca::new("operators");
@@ -534,12 +552,11 @@ pub fn serve_with(
                     (keys.key.to_owned(), own_key.to_string_lossy().into_owned()),
                 ]
                 .into_iter()
-                .chain(dual_control.then(|| {
-                    (
-                        permguard_core::config::SETTING_ASSURANCE_ADDED_CONTROLS.to_owned(),
-                        permguard_core::domains::assurance::OPERATIONS_DUAL_CONTROL.to_owned(),
-                    )
-                })),
+                .chain(
+                    added
+                        .into_iter()
+                        .map(|(setting, value)| (setting.to_owned(), value)),
+                ),
             ),
         )
         .expect("the configuration builds"),
@@ -641,6 +658,7 @@ pub fn serve_with(
             let surface =
                 permguard_transport::Surface::listener("authority-plane", "127.0.0.1:0", router)
                     .tls(Some(&settings))
+                    .limits(config.limits())
                     .authenticator(Some(authenticator))
                     // Tokens for the Authority Plane: its identifier, from its credential.
                     .serving(vec![

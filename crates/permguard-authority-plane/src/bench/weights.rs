@@ -150,3 +150,40 @@ fn no_plan_is_made_for_a_change_past_what_one_change_takes() {
         "{refused:?}"
     );
 }
+
+/// D-050: an export the store would not take back at once is refused `export_too_large`, saying
+/// what it weighs, the bound and that no setting raises it: the Identity Sources of a tenant and
+/// its identities alike. Each of them is still read on its own.
+#[test]
+fn an_export_past_what_the_store_takes_at_once_is_refused() {
+    let bench = bench("heavy-export");
+    let refused = |refusal: Refusal| {
+        assert_eq!(refusal.code(), codes::iam::EXPORT_TOO_LARGE, "{refusal:?}");
+        let said = refusal.message();
+        assert!(
+            said.contains("16777216 bytes") && said.contains("no setting"),
+            "{said}"
+        );
+    };
+    exported(&bench).expect("the sources as the bench starts");
+    trust_heavy(&bench);
+    refused(exported(&bench).expect_err("past one change"));
+    bench
+        .authority
+        .get_identity_source(&operator(), "platform", "heavy-0")
+        .expect("read on its own");
+
+    let identities = || {
+        bench
+            .authority
+            .export_identities(&operator(), Tenant::Platform)
+    };
+    identities().expect("the identities as the bench starts");
+    for host in [CP, DP] {
+        bench.seed(Identity {
+            description: "-".repeat(9 * 1024 * 1024),
+            ..identity(host, &[])
+        });
+    }
+    refused(identities().expect_err("past one change"));
+}

@@ -27,7 +27,7 @@ use permguard_authority_plane::identity_sources::{
     Verified,
 };
 use permguard_authority_plane::ports::{
-    BackendError, Backends, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
+    BackendError, Backends, Heavy, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
     IdentitySourcesChange, PermissionCatalog,
 };
 use permguard_authority_plane::subject;
@@ -190,6 +190,10 @@ impl IdentityDirectory for Memory {
         ))
     }
 
+    fn past_one_change(&self, _change: &IdentitiesChange) -> Result<Option<Heavy>, BackendError> {
+        Ok(None)
+    }
+
     fn operation(&self, operation_id: &OperationId) -> Result<Option<(u64, String)>, BackendError> {
         Ok(self.identities().operations.get(operation_id).cloned())
     }
@@ -251,6 +255,13 @@ impl IdentitySourceRegistry for Memory {
                 .map(|source| (source.tenant, source.name))
                 .collect(),
         ))
+    }
+
+    fn past_one_change(
+        &self,
+        _change: &IdentitySourcesChange,
+    ) -> Result<Option<Heavy>, BackendError> {
+        Ok(None)
     }
 
     fn operation(&self, operation_id: &OperationId) -> Result<Option<(u64, String)>, BackendError> {

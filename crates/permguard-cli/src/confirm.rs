@@ -39,7 +39,7 @@ pub fn read_named(path: &Path, flag: &str, what: &str, most: usize) -> Result<Ve
     }
     if size > most as u64 {
         return Err(Failure::usage(format!(
-            "{flag} {} is {size} bytes; a {what} takes up to {most}",
+            "{flag} {} is {size} bytes, past the {most} bytes the command reads of it: {what}",
             path.display()
         )));
     }
@@ -82,7 +82,7 @@ mod tests {
             panic!("over its bound")
         };
         assert!(
-            refused.message.contains("takes up to 16"),
+            refused.message.contains("past the 16 bytes"),
             "{}",
             refused.message
         );

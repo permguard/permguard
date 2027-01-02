@@ -70,7 +70,7 @@ use crate::identity_sources::local::LocalSources;
 use crate::identity_sources::{IdentitySource, Settings, SourceRef, SourceState};
 use crate::issuing::Issuing;
 use crate::ports::{
-    BackendError, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
+    BackendError, Heavy, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
     IdentitySourcesChange,
 };
 use crate::state::files::FileTable;
@@ -200,6 +200,10 @@ impl IdentityDirectory for Pausing {
         now: u64,
     ) -> Result<u64, BackendError> {
         self.inner.change(applying, change, by, now)
+    }
+
+    fn past_one_change(&self, change: &IdentitiesChange) -> Result<Option<Heavy>, BackendError> {
+        self.inner.past_one_change(change)
     }
 
     fn operation(

@@ -85,8 +85,28 @@ A CRL the Authority Plane fetches and that would pass it is not kept: the one he
 A change that makes the document smaller is never refused for it.
 
 - **Give the Hosts and the Planes a CA of their own**, in a source of its own: its CRL lists their certificates alone.
-  A source that no identity of theirs admits is not published, and may hold 16 full CRLs.
+  A source that no identity of theirs admits is not published, and may hold 16 full CRLs: see what its request weighs, below.
 - **Publish shorter CRLs**, or fewer: a certificate that has ended leaves the next CRL, so certificates that end sooner make it shorter.
+
+## What a tenant's Identity Sources weigh together
+
+Each source has its bounds, and a tenant holds up to 64 of them.
+What they weigh together has none of its own: a CRL that has grown is never refused for the sources beside it.
+Two limits still meet that weight, in one request and in one change.
+
+**One request is read up to `limits.body_bytes`**, 1048576 bytes unless the Authority Plane's configuration says otherwise.
+A create, an update or an `apply` past it is refused `body_too_large`, `413` over HTTP and `INVALID_ARGUMENT` over gRPC, and the refusal names the setting.
+A source with its 16 CRLs of 256 KiB each makes a request of some 5.8 MB, so it takes a `limits.body_bytes` of 6291456, 6 MiB, or more.
+`limits.inflight_body_bytes`, 16777216 unless it is set, is what every request being read holds together: a server does not start with one below `limits.body_bytes`, and several large requests at once need more of it.
+
+**An `export` that its own `apply` would not take back is refused** `export_too_large`, and no file is written.
+The refusal says what the document weighs and the value of `limits.body_bytes` that takes it: set it, restart the Authority Plane and export again.
+`permguard authority … --file` reads 64 MiB, 67108864 bytes, and leaves the rest to the Authority Plane.
+
+**One change is written up to 16777216 bytes, 16 MiB, when the Authority Plane keeps its state on a volume.**
+No setting raises it, and PostgreSQL has no such limit.
+A change past it, such as an `apply` with `--prune` that retires many heavy sources, is refused `invalid_argument` before anything of it is written, dry run included.
+Make it in two: apply a file that still holds some of the sources to retire, then the file without them.
 
 ## On every Plane
 
@@ -110,6 +130,7 @@ These are the codes of identities, Identity Sources, permissions, tenants and me
 | `assignment_widening`       |  409 | `FAILED_PRECONDITION` | a removal that would let a shorter identity or destination give more, without `--allow-widen`                                                                                              |
 | `cluster_conflict`          |  409 | `FAILED_PRECONDITION` | a second Control Plane destination for a Data Plane's identity                                                                                                                             |
 | `barrier_unmet`             |  409 | `FAILED_PRECONDITION` | a moved Data Plane's new Control Plane, or a fence exclusion, without a barrier that holds                                                                                                 |
+| `export_too_large`          |  409 | `FAILED_PRECONDITION` | an `export` that its own `apply` would not take back: see What a tenant's Identity Sources weigh together, above                                                                           |
 | `plan_approvals_missing`    |  409 | `FAILED_PRECONDITION` | a change dual control holds, asked without an approved plan: the plan is named                                                                                                             |
 | `identity_source_forbidden` |  403 | `PERMISSION_DENIED`   | a tenant's Identity Source whose rules map outside that tenant's identity pool; a source of type `application` toward an identity of type `administration`, a Host or a Plane              |
 | `trust_widening`            |  409 | `FAILED_PRECONDITION` | a removal that would let a source the removed identity did not admit prove what it covered, without `--allow-widen`                                                                        |

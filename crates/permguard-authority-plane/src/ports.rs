@@ -140,11 +140,8 @@ pub trait IdentityDirectory: Send + Sync {
 
     /// Whether the backend takes `change` at once: none, or what it weighs and the most it takes,
     /// read before anything of the change is written, so a change past it is refused whole. A
-    /// backend that bounds no change keeps this answer.
-    fn past_one_change(&self, change: &IdentitiesChange) -> Result<Option<Heavy>, BackendError> {
-        let _ = change;
-        Ok(None)
-    }
+    /// backend that bounds no change answers none, and one around another asks it.
+    fn past_one_change(&self, change: &IdentitiesChange) -> Result<Option<Heavy>, BackendError>;
 
     /// The revision `operation_id` produced and what it named, when the backend holds it: what
     /// recovery of the mutation journal reads.
@@ -187,14 +184,12 @@ pub trait IdentitySourceRegistry: Send + Sync {
 
     /// Whether the backend takes `change` at once: none, or what it weighs and the most it takes,
     /// read before anything of the change is written, so a change past it is refused whole, and an
-    /// export its `apply` would not write. A backend that bounds no change keeps this answer.
+    /// export its `apply` would not write. A backend that bounds no change answers none, and one
+    /// around another asks it.
     fn past_one_change(
         &self,
         change: &IdentitySourcesChange,
-    ) -> Result<Option<Heavy>, BackendError> {
-        let _ = change;
-        Ok(None)
-    }
+    ) -> Result<Option<Heavy>, BackendError>;
 
     /// The revision `operation_id` produced and what it named, when the backend holds it: what
     /// recovery of the mutation journal reads.

@@ -1294,6 +1294,16 @@
               }
             }
           },
+          "413": {
+            "description": "The body is larger than `limits.body_bytes`, 1 MiB by default (`body_too_large`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
             "content": {
@@ -1514,6 +1524,16 @@
               }
             }
           },
+          "404": {
+            "description": "No source of that name (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
           "409": {
             "description": "The revision stated is not the current one (`revision_conflict`), or the change would break a rule (`conflict`).",
             "content": {
@@ -1524,8 +1544,8 @@
               }
             }
           },
-          "503": {
-            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
+          "413": {
+            "description": "The body is larger than `limits.body_bytes`, 1 MiB by default (`body_too_large`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1534,8 +1554,8 @@
               }
             }
           },
-          "404": {
-            "description": "No source of that name (`not_found`).",
+          "503": {
+            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2138,7 +2158,7 @@
       "get": {
         "operationId": "exportIdentitySources",
         "summary": "Export one tenant's Identity Sources",
-        "description": "Under `identity-sources.read` on `plane/authority`, or `plane/authority/tenant/<tenant>` for one of type `application`: the tenant's sources in the format `apply` reads, version 1, with the tenant's revision.",
+        "description": "Under `identity-sources.read` on `plane/authority`, or `plane/authority/tenant/<tenant>` for one of type `application`: the tenant's sources in the format `apply` reads, version 1, with the tenant's revision. Refused when the document is one its own `apply` would not take (`export_too_large`).",
         "parameters": [
           {
             "name": "tenant",
@@ -2213,6 +2233,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The sources take more bytes to apply, in the form `apply` sends over this transport, than `limits.body_bytes` lets the Authority Plane read, and the refusal says the value that takes them; or than its store writes in one change, or a client reads in one answer, which no setting raises (`export_too_large`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
           }
         },
         "x-grpc-rpc": "permguard.authority.v1.IdentitySourceService/ExportIdentitySources",
@@ -2229,7 +2259,7 @@
       "post": {
         "operationId": "applyIdentitySources",
         "summary": "Apply one tenant's Identity Sources",
-        "description": "Under `identity-sources.write` on `plane/authority`, or `plane/authority/tenant/<tenant>` for one of type `application`: every source of the document, its state included, in one change, all of it or nothing; a retired one never comes back, a document of another tenant is refused, and `prune` retires, never deletes, a source of the tenant the document lacks.",
+        "description": "Under `identity-sources.write` on `plane/authority`, or `plane/authority/tenant/<tenant>` for one of type `application`: every source of the document, its state included, in one change, all of it or nothing; a retired one never comes back, a document of another tenant is refused, and `prune` retires, never deletes, a source of the tenant the document lacks. A change the store does not write at once is refused before anything of it is written (`invalid_argument`).",
         "parameters": [
           {
             "name": "tenant",
@@ -2316,6 +2346,16 @@
           },
           "409": {
             "description": "The revision stated is not the current one (`revision_conflict`), or the change would break a rule (`conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than `limits.body_bytes`, 1 MiB by default (`body_too_large`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3507,7 +3547,7 @@
       "get": {
         "operationId": "exportIdentities",
         "summary": "Export one tenant's identities",
-        "description": "Under `identities.read` on `plane/authority`, or `plane/authority/tenant/<tenant>` for one of type `application`: the tenant's identities with their assignments in the format `apply` reads, version 1, with the tenant's revision; no credential.",
+        "description": "Under `identities.read` on `plane/authority`, or `plane/authority/tenant/<tenant>` for one of type `application`: the tenant's identities with their assignments in the format `apply` reads, version 1, with the tenant's revision; no credential. Refused when the document is one its own `apply` would not take (`export_too_large`).",
         "parameters": [
           {
             "name": "tenant",
@@ -3568,6 +3608,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The identities take more bytes to apply, in the form `apply` sends over this transport, than `limits.body_bytes` lets the Authority Plane read, and the refusal says the value that takes them; or than its store writes in one change, or a client reads in one answer, which no setting raises (`export_too_large`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
           }
         },
         "x-grpc-rpc": "permguard.authority.v1.IdentityService/ExportIdentities",
@@ -3584,7 +3634,7 @@
       "post": {
         "operationId": "applyIdentities",
         "summary": "Apply one tenant's identities",
-        "description": "Under `identities.write` on `plane/authority`, or `plane/authority/tenant/<tenant>` for one of type `application`: every identity of the document with its assignments in one change, all of it or nothing; `prune` removes an identity of the tenant the document lacks; `dry_run` answers the effective result, prefixes included, applying nothing.",
+        "description": "Under `identities.write` on `plane/authority`, or `plane/authority/tenant/<tenant>` for one of type `application`: every identity of the document with its assignments in one change, all of it or nothing; `prune` removes an identity of the tenant the document lacks; `dry_run` answers the effective result, prefixes included, applying nothing. A change the store does not write at once is refused before anything of it is written (`invalid_argument`).",
         "parameters": [
           {
             "name": "tenant",
@@ -3671,6 +3721,16 @@
           },
           "409": {
             "description": "The revision stated is not the current one (`revision_conflict`), or the change would break a rule (`conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than `limits.body_bytes`, 1 MiB by default (`body_too_large`).",
             "content": {
               "application/json": {
                 "schema": {

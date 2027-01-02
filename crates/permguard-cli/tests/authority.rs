@@ -31,8 +31,8 @@ mod support;
 use support::authority::{
     ADMIN, AUTHORITY_PLANE, AUTHORITY_PLANE_ROOT, Ca, DATA_PLANE, ISSUER, Issued, MARIO, OPERATORS,
     Served, answered, as_holder, authority_space, cli, credential, in_terminal, jti_of, pki,
-    platform_document, printed_a_jwt, refusal, scratch, serve, serve_platform, serve_with,
-    server_credential, workload,
+    platform_document, printed_a_jwt, refusal, scratch, serve, serve_configured, serve_platform,
+    serve_with, server_credential, workload,
 };
 
 #[test]
@@ -1969,6 +1969,234 @@ fn the_client_reads_the_sources_whatever_their_crls_weigh_over_both_transports()
                 .all(|(_, crls)| crls.is_some_and(|bytes| bytes > 600 * 1024)),
             "each with its CRLs: {heavy:?}"
         );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An Identity Source of `administration`, `name`, of a CA of its own that signed `crls` CRLs of
+/// some 300 KB each in PEM.
+fn heavy_source(
+    name: &str,
+    crls: usize,
+) -> permguard_authority_contract::management::IdentitySource {
+    let anchor = permguard_host_core::x509::testing::Ca::new(name, None);
+    let crl = anchor.crl_pem_listing(12_400);
+    permguard_authority_contract::management::IdentitySource {
+        name: name.to_owned(),
+        kind: "x509".to_owned(),
+        r#type: Some("administration".to_owned()),
+        state: None,
+        settings: serde_json::from_value(serde_json::json!({
+            "anchor": { "pem": anchor.pem() },
+            "crl": vec![serde_json::json!({ "pem": crl }); crls],
+        }))
+        .expect("settings"),
+    }
+}
+
+/// Four sources of one CRL each, every one created within the default `limits.body_bytes` and the
+/// four together past it, as 0.4.4 let a tenant hold them (D-050).
+fn four_sources(client: &(dyn permguard_client::authority::Management + Send + Sync)) {
+    for at in 0..4 {
+        client
+            .create_identity_source(
+                &format!("create-{at}"),
+                "platform",
+                &heavy_source(&format!("heavy-{at}"), 1),
+                &permguard_client::authority::SourceTerms::default(),
+            )
+            .unwrap_or_else(|failure| panic!("heavy-{at}: {}", failure.detail));
+    }
+}
+
+/// D-050: at the default `limits.body_bytes` an export its own `apply` could not send is refused
+/// over REST and over gRPC alike, naming the setting and the value that takes it, and the command
+/// writes no file. With that value both transports export, and apply back what they exported; so
+/// does the command, from its file.
+#[test]
+fn an_export_is_refused_where_its_apply_would_be_and_applied_back_where_it_is_given() {
+    use permguard_client::authority::ApplyTerms;
+    const TYPE: Option<&str> = Some("administration");
+
+    let dir = scratch("client-heavy-export");
+    let (ca, certificate, key) = pki(&dir);
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let served = serve(&dir, &certificate, &key, true);
+    let transports = ["https", "grpcs"].map(|scheme| managing(scheme, &served, &ca));
+    four_sources(transports[0].as_ref());
+    for client in &transports {
+        let refused = client
+            .export_identity_sources("platform", TYPE)
+            .expect_err("past `limits.body_bytes`");
+        assert_eq!(refused.class, "conflict", "{refused:?}");
+        assert_eq!(refused.reason, "export_too_large", "{refused:?}");
+        for said in [
+            "1048576 bytes",
+            "limits.body_bytes",
+            "limits.inflight_body_bytes",
+        ] {
+            assert!(refused.detail.contains(said), "{refused:?}");
+        }
+    }
+    let out = dir.join("heavy.yaml");
+    let file = out.to_str().expect("a UTF-8 path").to_owned();
+    let export = [
+        "authority",
+        "identity-sources",
+        "export",
+        "--type",
+        "administration",
+        "--out",
+        &file,
+    ];
+    let endpoint = format!("https://localhost:{}", served.address.port());
+    let refused = refusal(&as_holder(
+        &dir,
+        &endpoint,
+        &ca,
+        &served.administrator,
+        &export,
+    ));
+    assert_eq!(refused["code"], "export_too_large", "{refused}");
+    assert!(!out.exists(), "a file is left");
+
+    let wider = scratch("client-heavy-export-wider");
+    let served = serve_configured(
+        &wider,
+        &certificate,
+        &key,
+        true,
+        vec![(
+            permguard_core::config::SETTING_LIMITS_BODY_BYTES,
+            (2 * 1024 * 1024).to_string(),
+        )],
+    );
+    let transports = ["https", "grpcs"].map(|scheme| managing(scheme, &served, &ca));
+    four_sources(transports[0].as_ref());
+    for (at, client) in transports.iter().enumerate() {
+        let document = client
+            .export_identity_sources("platform", TYPE)
+            .unwrap_or_else(|failure| panic!("exported: {}", failure.detail));
+        assert!(document.identity_sources.len() > 4);
+        let applied = client
+            .apply_identity_sources(&format!("apply-{at}"), &document, &ApplyTerms::default())
+            .unwrap_or_else(|failure| panic!("applied back: {}", failure.detail));
+        assert_eq!(applied.changes, [], "nothing to change");
+    }
+    let endpoint = format!("https://localhost:{}", served.address.port());
+    let run = |args: &[&str]| {
+        answered(&as_holder(
+            &wider,
+            &endpoint,
+            &ca,
+            &served.administrator,
+            args,
+        ))
+    };
+    run(&export);
+    assert!(std::fs::metadata(&out).expect("the file").len() > 1024 * 1024);
+    run(&[
+        "authority",
+        "identity-sources",
+        "apply",
+        "--type",
+        "administration",
+        "--file",
+        &file,
+    ]);
+    for dir in [dir, wider] {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// D-050: a body past `limits.body_bytes` is refused with the same class, code and words over REST
+/// and over gRPC, each naming the setting: just past it, and past the 4 MiB a surface reads of a
+/// body it refuses, where REST's connection is closed before the body is sent.
+#[test]
+fn a_body_too_large_is_refused_in_the_same_words_over_both_transports() {
+    use permguard_authority_contract::management::IdentitySourcesDocument;
+
+    let dir = scratch("client-heavy-body");
+    let (ca, certificate, key) = pki(&dir);
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let served = serve(&dir, &certificate, &key, true);
+    let transports = ["https", "grpcs"].map(|scheme| managing(scheme, &served, &ca));
+    for crls in [4, 16] {
+        let document = IdentitySourcesDocument {
+            version: 1,
+            tenant: "platform".to_owned(),
+            r#type: Some("administration".to_owned()),
+            revision: None,
+            identity_sources: vec![heavy_source("heavy", crls)],
+        };
+        let refused = transports.each_ref().map(|client| {
+            let refused = client
+                .apply_identity_sources("apply", &document, &Default::default())
+                .expect_err("past `limits.body_bytes`");
+            (refused.class, refused.reason, refused.detail)
+        });
+        assert_eq!(refused[0], refused[1], "{crls} CRLs");
+        let (class, reason, detail) = &refused[0];
+        assert_eq!(
+            (class.as_str(), reason.as_str()),
+            ("validation", "body_too_large")
+        );
+        assert!(
+            detail.contains("1048576 bytes (`limits.body_bytes`)"),
+            "{detail}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// D-050: with a `limits.body_bytes` of 6 MiB, what `refusals.md` says takes it, one source with
+/// every CRL it may hold near its bound is created, exported and applied back over both transports:
+/// over gRPC too, whose codec takes 4 MiB of one message unless it is told.
+#[test]
+fn a_source_with_every_crl_it_may_hold_is_written_and_read_over_both_transports() {
+    let dir = scratch("client-heaviest-source");
+    let (ca, certificate, key) = pki(&dir);
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let served = serve_configured(
+        &dir,
+        &certificate,
+        &key,
+        true,
+        vec![(
+            permguard_core::config::SETTING_LIMITS_BODY_BYTES,
+            (6 * 1024 * 1024).to_string(),
+        )],
+    );
+    for (at, scheme) in ["https", "grpcs"].iter().enumerate() {
+        let client = managing(scheme, &served, &ca);
+        let name = format!("heaviest-{at}");
+        client
+            .create_identity_source(
+                &format!("create-{at}"),
+                "platform",
+                &heavy_source(&name, 16),
+                &permguard_client::authority::SourceTerms::default(),
+            )
+            .unwrap_or_else(|failure| panic!("{scheme}: {}", failure.detail));
+        let document = client
+            .export_identity_sources("platform", Some("administration"))
+            .unwrap_or_else(|failure| panic!("{scheme}: {}", failure.detail));
+        client
+            .apply_identity_sources(&format!("apply-{at}"), &document, &Default::default())
+            .unwrap_or_else(|failure| panic!("{scheme}: {}", failure.detail));
+        for act in ["retire", "delete"] {
+            let key = format!("{act}-{at}");
+            let terms = permguard_client::authority::SourceTerms::default();
+            match act {
+                "retire" => client
+                    .retire_identity_source(&key, "platform", &name, &terms)
+                    .map(drop),
+                _ => client
+                    .delete_identity_source(&key, "platform", &name, &terms)
+                    .map(drop),
+            }
+            .unwrap_or_else(|failure| panic!("{scheme}: {act}: {}", failure.detail));
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

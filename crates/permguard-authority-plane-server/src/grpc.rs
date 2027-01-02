@@ -15,8 +15,10 @@
 
 use std::sync::Arc;
 
+use prost::Message as _;
 use tonic::{Request, Response, Status};
 
+use permguard_core::idempotency::MAX_KEY_BYTES;
 use permguard_core::{Disclosure, Refusal};
 
 use permguard_authority_contract::management::{
@@ -28,9 +30,9 @@ use permguard_authority_contract::management::{
 use crate::WIRE;
 use crate::authority::{
     ApplyIdentities, ApplyIdentitySources, ApprovePlan, AttachPermission, Authority,
-    ChangeIdentity, CreateIdentity, DetachPermission, IdentitiesDocument, IdentityDocument,
-    IdentitySourceAction, IdentitySourcesDocument, ReportKeys, RevokeHost, RevokeToken,
-    TokenRefusal, UpdateIdentity, WriteIdentitySource,
+    ChangeIdentity, CreateIdentity, DetachPermission, Exported, IdentitiesDocument,
+    IdentityDocument, IdentitySourceAction, IdentitySourcesDocument, ReportKeys, RevokeHost,
+    RevokeToken, TokenRefusal, UpdateIdentity, WriteIdentitySource, fits_apply,
 };
 use crate::v1;
 use permguard_authority_contract::claims;
@@ -67,6 +69,8 @@ pub(crate) struct Served {
     /// The composition, whose trust fetcher reads an `oidc` source's JWKS after its create or
     /// its update.
     pub(crate) composition: Arc<permguard_authority_plane::plane::Composition>,
+    /// The most bytes a request's body takes, `limits.body_bytes`: an export past it is refused.
+    pub(crate) body_bytes: usize,
 }
 
 impl Served {
@@ -301,6 +305,55 @@ fn sources_document_out(document: IdentitySourcesDocument) -> v1::IdentitySource
             .map(source_out)
             .collect(),
     }
+}
+
+/// The bytes gRPC writes before each message: whether it is compressed, and its length.
+const MESSAGE_PREFIX: usize = 5;
+
+/// `document`, where the message that applies it back is one this surface reads.
+fn sources_apply_back(
+    document: v1::IdentitySourcesDocument,
+    body_bytes: usize,
+) -> Result<v1::IdentitySourcesDocument, Refusal> {
+    let tenant = document.tenant.clone();
+    let apply = v1::ApplyIdentitySourcesRequest {
+        tenant: tenant.clone(),
+        document: Some(document),
+        prune: true,
+        dry_run: true,
+        plan: crate::http::WIDEST_PLAN.to_owned(),
+        idempotency_key: "-".repeat(MAX_KEY_BYTES),
+    };
+    fits_apply(
+        Exported::IdentitySources,
+        &tenant,
+        apply.encoded_len() + MESSAGE_PREFIX,
+        body_bytes,
+    )?;
+    Ok(apply.document.unwrap_or_default())
+}
+
+/// The same, of a tenant's identities.
+fn identities_apply_back(
+    document: v1::IdentitiesDocument,
+    body_bytes: usize,
+) -> Result<v1::IdentitiesDocument, Refusal> {
+    let tenant = document.tenant.clone();
+    let apply = v1::ApplyIdentitiesRequest {
+        tenant: tenant.clone(),
+        document: Some(document),
+        prune: true,
+        dry_run: true,
+        allow_widen: true,
+        idempotency_key: "-".repeat(MAX_KEY_BYTES),
+    };
+    fits_apply(
+        Exported::Identities,
+        &tenant,
+        apply.encoded_len() + MESSAGE_PREFIX,
+        body_bytes,
+    )?;
+    Ok(apply.document.unwrap_or_default())
 }
 
 fn sources_document_in(
@@ -979,16 +1032,18 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
     ) -> Answer<v1::IdentitySourcesDocument> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
+        let body_bytes = self.body_bytes;
         self.read(
             self.pooled(move |authority| {
-                authority.export_identity_sources(
+                let document = authority.export_identity_sources(
                     &actor,
                     &asked.tenant,
                     given(asked.r#type).as_deref(),
-                )
+                )?;
+                sources_apply_back(sources_document_out(document), body_bytes)
             })
             .await,
-            sources_document_out,
+            |document| document,
         )
     }
 
@@ -1374,10 +1429,14 @@ impl v1::identity_service_server::IdentityService for Served {
     ) -> Answer<v1::IdentitiesDocument> {
         let actor = permguard_transport::actor_of(request.extensions());
         let tenant = self.tenant(&request.into_inner().tenant).await?;
+        let body_bytes = self.body_bytes;
         self.read(
-            self.pooled(move |authority| authority.export_identities(&actor, tenant))
-                .await,
-            identities_document_out,
+            self.pooled(move |authority| {
+                let document = authority.export_identities(&actor, tenant)?;
+                identities_apply_back(identities_document_out(document), body_bytes)
+            })
+            .await,
+            |document| document,
         )
     }
 
@@ -1581,5 +1640,69 @@ impl v1::revocation_service_server::RevocationService for Served {
             answer: Some(answer_out(reported.answer)),
             denied: reported.denied.into_iter().map(revocation_out).collect(),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_core::codes;
+
+    use super::*;
+    use crate::http::tests::{heaviest_source, heavy_identities};
+
+    /// What the bound counts of a unary message: the message and the prefix gRPC writes before it.
+    fn framed(message: &impl prost::Message) -> usize {
+        message.encode_to_vec().len() + 5
+    }
+
+    /// D-050: an export is given where the message that applies it is one the surface reads, with
+    /// a plan and the longest idempotency key or neither, and refused one byte past that, with the
+    /// value of `limits.body_bytes` that takes it.
+    #[test]
+    fn an_export_is_given_where_the_message_that_applies_it_is_read() {
+        let document = sources_document_out(heaviest_source());
+        let message = framed(&v1::ApplyIdentitySourcesRequest {
+            tenant: "platform".to_owned(),
+            document: Some(document.clone()),
+            prune: true,
+            dry_run: true,
+            plan: "d258de98a80f45aacc81a37bffd391a4".to_owned(),
+            idempotency_key: "k".repeat(MAX_KEY_BYTES),
+        });
+        // `website/authority-plane/refusals.md` says 6 MiB takes it.
+        assert_eq!(message, 5_768_484);
+        let given = sources_apply_back(document.clone(), message).expect("a message of the bound");
+        assert_eq!(given, document);
+        let refused = sources_apply_back(document, message - 1).expect_err("past the bound");
+        assert_eq!(refused.code(), codes::iam::EXPORT_TOO_LARGE);
+        assert!(
+            refused.message().contains(&message.to_string()),
+            "{refused}"
+        );
+    }
+
+    /// The same of a tenant's identities.
+    #[test]
+    fn an_export_of_identities_is_given_where_the_message_that_applies_it_is_read() {
+        let document = identities_document_out(heavy_identities());
+        let message = framed(&v1::ApplyIdentitiesRequest {
+            tenant: "platform".to_owned(),
+            document: Some(document.clone()),
+            prune: true,
+            dry_run: true,
+            allow_widen: true,
+            idempotency_key: "k".repeat(MAX_KEY_BYTES),
+        });
+        let given =
+            identities_apply_back(document.clone(), message).expect("a message of the bound");
+        assert_eq!(given, document);
+        let refused = identities_apply_back(document, message - 1).expect_err("past the bound");
+        assert_eq!(refused.code(), codes::iam::EXPORT_TOO_LARGE);
+        assert!(
+            refused.message().contains(&message.to_string()),
+            "{refused}"
+        );
     }
 }

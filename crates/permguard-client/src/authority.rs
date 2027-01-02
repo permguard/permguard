@@ -1219,11 +1219,9 @@ fn plan_in(plan: Option<proto::Plan>) -> Result<Plan, Failure> {
 }
 
 /// A client reads, over REST and over gRPC, an answer of [`permguard_peer_client::MAX_RESPONSE_BYTES`]:
-/// the largest page the Authority Plane sends, and as much again for what gRPC and the members
-/// around the items add to it.
-#[cfg(feature = "grpc")]
+/// the largest the Authority Plane sends.
 const _: () = assert!(
-    permguard_authority_contract::management::MAX_PAGE_BYTES * 2
+    permguard_authority_contract::management::MAX_ANSWER_BYTES
         <= permguard_peer_client::MAX_RESPONSE_BYTES
 );
 

@@ -52,11 +52,11 @@ Your product's crate depends on the Authority Plane and the server kit, and on n
 
 The Authority Plane reads and writes its governed state through three ports, public traits of `permguard-authority-plane`:
 
-| Port                     | What it holds                                                           | Its methods                                                                                                  |
-| ------------------------ | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `IdentityDirectory`      | the identities, each whole with its assignments                         | `revision`, `tenant_revision`, `all`, `of_tenant`, `get`, `covering`, `change`, `operation`, `remove_tenant` |
-| `IdentitySourceRegistry` | the Identity Sources, with their settings and the material they fetched | `revision`, `tenant_revision`, `all`, `of_tenant`, `get`, `change`, `operation`, `remove_tenant`             |
-| `PermissionCatalog`      | the permission catalogue, read-only                                     | `version`, `permissions`, `permission`                                                                       |
+| Port                     | What it holds                                                           | Its methods                                                                                                                     |
+| ------------------------ | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `IdentityDirectory`      | the identities, each whole with its assignments                         | `revision`, `tenant_revision`, `all`, `of_tenant`, `get`, `covering`, `change`, `past_one_change`, `operation`, `remove_tenant` |
+| `IdentitySourceRegistry` | the Identity Sources, with their settings and the material they fetched | `revision`, `tenant_revision`, `all`, `of_tenant`, `get`, `change`, `past_one_change`, `operation`, `remove_tenant`             |
+| `PermissionCatalog`      | the permission catalogue, read-only                                     | `version`, `permissions`, `permission`                                                                                          |
 
 The tokens, the status lists, the revocations and the plans stay in the Authority Plane's own store, whatever your backends.
 
@@ -84,14 +84,15 @@ impl PermissionCatalog for Catalog {
 
 A directory and a registry follow the same rules, which the test's in-memory `Memory` keeps:
 
-| Rule                  | What it means                                                                                                                                                         |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| One revision          | every read answers at one revision; `revision` is the whole state's, `tenant_revision` each tenant's                                                                  |
-| Every change, checked | `change` writes and removes in one change what the Authority Plane already checked, and raises the revision and the revision of every tenant it touches               |
-| Retried once          | `change` records the revision its `Applying` operation produced, and `operation` answers it, so a retry after a timeout applies once                                  |
-| The longest match     | `covering(identifier)` answers every identity whose identifier or prefix covers it; the Authority Plane picks the longest                                             |
-| A tenant deleted      | `remove_tenant` removes what the tenant held, once its deletion reaches the Authority Plane                                                                           |
-| Changed elsewhere     | a backend whose state changes outside the Authority Plane needs a change feed that raises the revision and revokes the tokens a change narrows: Community offers none |
+| Rule                  | What it means                                                                                                                                                                                                              |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One revision          | every read answers at one revision; `revision` is the whole state's, `tenant_revision` each tenant's                                                                                                                       |
+| Every change, checked | `change` writes and removes in one change what the Authority Plane already checked, and raises the revision and the revision of every tenant it touches                                                                    |
+| Refused whole         | `past_one_change` answers what a change weighs when your store would not write it at once, none when it bounds no change: the Authority Plane refuses it before anything is written, and an export it could not apply back |
+| Retried once          | `change` records the revision its `Applying` operation produced, and `operation` answers it, so a retry after a timeout applies once                                                                                       |
+| The longest match     | `covering(identifier)` answers every identity whose identifier or prefix covers it; the Authority Plane picks the longest                                                                                                  |
+| A tenant deleted      | `remove_tenant` removes what the tenant held, once its deletion reaches the Authority Plane                                                                                                                                |
+| Changed elsewhere     | a backend whose state changes outside the Authority Plane needs a change feed that raises the revision and revokes the tokens a change narrows: Community offers none                                                      |
 
 The permission catalogue is Permguard's, `contracts/permissions.json`, a versioned document of the contract: a catalogue of your own still writes `authorization_details` every Plane reads.
 Every assignment is read against the catalogue your backend serves, when it is attached or applied, when a change is checked and at `/token`: a permission it adds, a set of registered operations, resolves into those operations, and one it does not hold is `permission_unknown`.

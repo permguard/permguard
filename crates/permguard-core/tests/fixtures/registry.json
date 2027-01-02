@@ -338,6 +338,7 @@
     "iam.BARRIER_UNMET": "barrier_unmet",
     "iam.IDENTITY_SOURCE_FORBIDDEN": "identity_source_forbidden",
     "iam.TRUST_WIDENING": "trust_widening",
+    "iam.EXPORT_TOO_LARGE": "export_too_large",
     "iam.SUBJECT_OUTSIDE_SOURCE": "subject_outside_source",
     "iam.INFRASTRUCTURE_MISMATCH": "infrastructure_mismatch",
     "iam.INVALID_TARGET": "invalid_target",

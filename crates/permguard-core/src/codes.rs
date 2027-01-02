@@ -645,6 +645,10 @@ pub mod iam {
     /// Removing an identity would let a source the removed identity did not admit prove an
     /// identifier it covered, through a shorter identity, and `allow_widen` was not given. `409`.
     pub const TRUST_WIDENING: &str = "trust_widening";
+    /// An `export` of a tenant's Identity Sources or identities that its own `apply` would not
+    /// read, past `limits.body_bytes`, or would not write at once: the document is not given.
+    /// `409`.
+    pub const EXPORT_TOO_LARGE: &str = "export_too_large";
     /// An exact identity of an `x509` or a `spiffe` source whose subject its source's rules do
     /// not map to its Permguard ID: the subject lies outside its source, the CA's domain or the
     /// trust domain (SEC-052), at `identities create` and `identities apply`. `400`.
@@ -1110,6 +1114,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         iam::BARRIER_UNMET,
         iam::IDENTITY_SOURCE_FORBIDDEN,
         iam::TRUST_WIDENING,
+        iam::EXPORT_TOO_LARGE,
         iam::SUBJECT_OUTSIDE_SOURCE,
         iam::INFRASTRUCTURE_MISMATCH,
         iam::INVALID_TARGET,

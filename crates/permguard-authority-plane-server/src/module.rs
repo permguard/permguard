@@ -245,6 +245,7 @@ impl PlaneModule for AuthorityPlaneModule {
                 disclosure: context.config().error_detail(),
                 pool: store_pool(context),
                 composition: Arc::clone(&self.composition),
+                body_bytes: self.limits(context.config()).body_bytes(),
             }))
     }
 
@@ -279,32 +280,43 @@ impl PlaneModule for AuthorityPlaneModule {
             plane,
             pool: store_pool(context),
             composition: Arc::clone(&self.composition),
+            body_bytes: self.limits(context.config()).body_bytes(),
         };
+        // `limits.body_bytes` is the one bound of what the API reads, as over HTTP: the codec's
+        // own, 4 MiB unless it is told, would keep a larger one from a message.
+        let most = served.body_bytes;
         let mut grpc = GrpcServices::default();
         // The gRPC Health Checking Protocol, beside the plane's own services.
         grpc.add_service(permguard_server::plane::health::service(context));
         grpc.add_service(
-            crate::v1::authority_plane_server::AuthorityPlaneServer::new(served.clone()),
+            crate::v1::authority_plane_server::AuthorityPlaneServer::new(served.clone())
+                .max_decoding_message_size(most),
         );
-        grpc.add_service(crate::v1::token_service_server::TokenServiceServer::new(
-            served.clone(),
-        ));
+        grpc.add_service(
+            crate::v1::token_service_server::TokenServiceServer::new(served.clone())
+                .max_decoding_message_size(most),
+        );
         grpc.add_service(
             crate::v1::identity_source_service_server::IdentitySourceServiceServer::new(
                 served.clone(),
-            ),
+            )
+            .max_decoding_message_size(most),
         );
         grpc.add_service(
-            crate::v1::identity_service_server::IdentityServiceServer::new(served.clone()),
+            crate::v1::identity_service_server::IdentityServiceServer::new(served.clone())
+                .max_decoding_message_size(most),
         );
         grpc.add_service(
-            crate::v1::permission_service_server::PermissionServiceServer::new(served.clone()),
+            crate::v1::permission_service_server::PermissionServiceServer::new(served.clone())
+                .max_decoding_message_size(most),
         );
-        grpc.add_service(crate::v1::plan_service_server::PlanServiceServer::new(
-            served.clone(),
-        ));
         grpc.add_service(
-            crate::v1::revocation_service_server::RevocationServiceServer::new(served),
+            crate::v1::plan_service_server::PlanServiceServer::new(served.clone())
+                .max_decoding_message_size(most),
+        );
+        grpc.add_service(
+            crate::v1::revocation_service_server::RevocationServiceServer::new(served)
+                .max_decoding_message_size(most),
         );
         grpc.routes()
     }

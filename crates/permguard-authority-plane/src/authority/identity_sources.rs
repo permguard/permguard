@@ -44,6 +44,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ChangeError;
 use super::answers::state_failure;
+use super::exports::{self, Exported};
 use super::identities::type_named;
 use super::plans::{self, Controlled};
 use super::{
@@ -574,7 +575,8 @@ impl Authority {
 
     /// `GET …/identity-sources:export[?type=…]`: one tenant's sources, of the type `type` names
     /// for `platform`, in the format `apply` reads, with the tenant's revision, one for both
-    /// types.
+    /// types. Refused where the store would not write them back at once; what the transport that
+    /// answers it would not read back is its own to refuse ([`exports::fits_apply`]).
     pub fn export_identity_sources(
         &self,
         actor: &Actor,
@@ -596,6 +598,21 @@ impl Authority {
             .filter(|source| source.r#type == tenant_type)
             .collect();
         sources.sort_by(|a, b| a.name.cmp(&b.name));
+        // Applied where none of them is, each is written, and what its addresses give comes after.
+        let heavy = self
+            .identity_sources
+            .past_one_change(&IdentitySourcesChange {
+                written: sources
+                    .iter()
+                    .map(|source| IdentitySource {
+                        material: None,
+                        ..source.clone()
+                    })
+                    .collect(),
+                removed: Vec::new(),
+            })
+            .map_err(unavailable)?;
+        exports::fits_store(Exported::IdentitySources, tenant, heavy)?;
         Ok(IdentitySourcesDocument {
             version: 1,
             tenant: tenant.to_string(),

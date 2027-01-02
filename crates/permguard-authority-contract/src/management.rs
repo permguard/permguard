@@ -41,6 +41,10 @@ pub const EVERY_TENANT: &str = "-";
 /// transport.
 pub const MAX_PAGE_BYTES: u64 = 32 * 1024 * 1024;
 
+/// The most bytes a client reads in one answer of a management API, over either transport: the
+/// largest page, and as much again for what surrounds its items. An `export` past it is refused.
+pub const MAX_ANSWER_BYTES: u64 = 2 * MAX_PAGE_BYTES;
+
 /// What every change of a management API answers (Management APIs).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManagementAnswer {

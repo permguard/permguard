@@ -21,6 +21,7 @@ use permguard_authority_contract::paths::{
 };
 use permguard_authority_contract::status::StatusListIds;
 use permguard_authority_contract::token::TokenAnswer;
+use permguard_core::idempotency::Idempotency;
 use permguard_core::{ApiError, Disclosure, ErrorClass, Refusal, codes};
 use permguard_host::blocking::Blocking;
 use permguard_transport::{ActorOf, Idempotent};
@@ -29,8 +30,9 @@ use zeroize::{Zeroize as _, Zeroizing};
 use crate::WIRE;
 use crate::authority::{
     ApplyIdentities, ApplyIdentitySources, AttachPermission, Authority, ChangeIdentity,
-    CreateIdentity, DetachPermission, DpopProof, IdentitySourceAction, ReportKeys, RevokeHost,
-    RevokeToken, TokenRefusal, TokenRequest, UpdateIdentity, WriteIdentitySource,
+    CreateIdentity, DetachPermission, DpopProof, Exported, IdentitiesDocument,
+    IdentitySourceAction, IdentitySourcesDocument, ReportKeys, RevokeHost, RevokeToken,
+    TokenRefusal, TokenRequest, UpdateIdentity, WriteIdentitySource, fits_apply,
 };
 use permguard_authority_plane::identities::IdentityState;
 use permguard_server::plane::routes::{self, Routes, get, post};
@@ -58,6 +60,8 @@ pub(crate) struct Served {
     /// The composition, whose trust fetcher reads an `oidc` source's JWKS after its create or
     /// its update.
     pub(crate) composition: Arc<permguard_authority_plane::plane::Composition>,
+    /// The most bytes a request's body takes, `limits.body_bytes`: an export past it is refused.
+    pub(crate) body_bytes: usize,
 }
 
 impl Served {
@@ -922,14 +926,87 @@ async fn export_identity_sources(
     RawQuery(query): RawQuery,
 ) -> Response {
     let found = query_members(query.as_deref(), &["type"]);
+    let body_bytes = served.body_bytes;
     answer(
         &served,
         StatusCode::OK,
         blocking(&served, move |authority| {
-            authority.export_identity_sources(&actor, &tenant, found[0].as_deref())
+            let document =
+                authority.export_identity_sources(&actor, &tenant, found[0].as_deref())?;
+            sources_apply_back(document, body_bytes)
         })
         .await,
     )
+}
+
+/// `document`, where the body that applies it back is one this surface reads.
+fn sources_apply_back(
+    document: IdentitySourcesDocument,
+    body_bytes: usize,
+) -> Result<IdentitySourcesDocument, Refusal> {
+    let apply = ApplyIdentitySources {
+        document,
+        prune: false,
+        dry_run: false,
+        plan: Some(WIDEST_PLAN.to_owned()),
+        idempotency: Idempotency::none(),
+    };
+    let bytes = json_bytes(&apply)?;
+    fits_apply(
+        Exported::IdentitySources,
+        &apply.document.tenant,
+        bytes,
+        body_bytes,
+    )?;
+    Ok(apply.document)
+}
+
+/// The same, of a tenant's identities.
+fn identities_apply_back(
+    document: IdentitiesDocument,
+    body_bytes: usize,
+) -> Result<IdentitiesDocument, Refusal> {
+    let apply = ApplyIdentities {
+        document,
+        prune: false,
+        dry_run: false,
+        allow_widen: false,
+        idempotency: Idempotency::none(),
+    };
+    let bytes = json_bytes(&apply)?;
+    fits_apply(
+        Exported::Identities,
+        &apply.document.tenant,
+        bytes,
+        body_bytes,
+    )?;
+    Ok(apply.document)
+}
+
+/// A plan's id, as wide as one is: what the request that applies a document under one carries.
+pub(crate) const WIDEST_PLAN: &str = "00000000000000000000000000000000";
+
+/// How many bytes `value` takes as the JSON of a request's body, counted and not kept.
+fn json_bytes(value: &impl Serialize) -> Result<usize, Refusal> {
+    struct Counted(usize);
+    impl std::io::Write for Counted {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counted = Counted(0);
+    serde_json::to_writer(&mut counted, value).map_err(|why| {
+        Refusal::new(
+            ErrorClass::Internal,
+            codes::common::INTERNAL,
+            why.to_string(),
+        )
+    })?;
+    Ok(counted.0)
 }
 
 /// `POST …/tenants/{tenant}/identity-sources:apply`.
@@ -1172,10 +1249,10 @@ async fn export_identities(
     ActorOf(actor): ActorOf,
     Path(tenant): Path<String>,
 ) -> Response {
+    let body_bytes = served.body_bytes;
     let result = blocking(&served, move |authority| {
-        authority
-            .tenant(&tenant)
-            .and_then(|tenant| authority.export_identities(&actor, tenant))
+        let tenant = authority.tenant(&tenant)?;
+        identities_apply_back(authority.export_identities(&actor, tenant)?, body_bytes)
     })
     .await;
     answer(&served, StatusCode::OK, result)
@@ -1274,7 +1351,7 @@ async fn detach(
     (tenant, name): (String, String),
     id: Option<String>,
     query: Option<String>,
-    idempotency: permguard_core::idempotency::Idempotency,
+    idempotency: Idempotency,
 ) -> Response {
     let found = query_members(
         query.as_deref(),
@@ -1443,7 +1520,12 @@ async fn plan_action(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    #![allow(clippy::expect_used)]
+
+    use permguard_authority_contract::management::IdentitySource;
+    use permguard_authority_plane::identity_sources::settings::{MAX_CRL_BYTES, MAX_CRLS};
+
     use super::*;
 
     /// SEC-059: a form reads each member once; a client secret, `client_secret_post`, is
@@ -1610,5 +1692,104 @@ mod tests {
         assert_eq!(flag(Some("true"), "allow_widen").ok(), Some(true));
         assert_eq!(flag(None, "allow_widen").ok(), Some(false));
         assert!(flag(Some("yes"), "allow_widen").is_err());
+    }
+
+    /// A source of `platform` with every CRL it may hold, each of the most bytes it may have: the
+    /// heaviest document one source is.
+    pub(crate) fn heaviest_source() -> IdentitySourcesDocument {
+        let der = vec![0xa5_u8; MAX_CRL_BYTES];
+        let crl = pem_text("X509 CRL", &der);
+        let settings =
+            serde_json::json!({ "crl": vec![serde_json::json!({ "pem": crl }); MAX_CRLS] });
+        IdentitySourcesDocument {
+            version: 1,
+            tenant: "platform".to_owned(),
+            r#type: Some("application".to_owned()),
+            revision: Some(7),
+            identity_sources: vec![IdentitySource {
+                name: "workloads-ca".to_owned(),
+                kind: "x509".to_owned(),
+                r#type: Some("application".to_owned()),
+                state: Some("active".to_owned()),
+                settings: settings.as_object().expect("an object").clone(),
+            }],
+        }
+    }
+
+    /// The PEM of `der`, in lines of 64 characters as RFC 7468 writes it.
+    fn pem_text(label: &str, der: &[u8]) -> String {
+        use base64::Engine as _;
+        let body = base64::engine::general_purpose::STANDARD.encode(der);
+        let lines: Vec<_> = body
+            .as_bytes()
+            .chunks(64)
+            .map(String::from_utf8_lossy)
+            .collect();
+        format!(
+            "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+            lines.join("\n")
+        )
+    }
+
+    /// D-050: an export is given where the body that applies it is one the surface reads, under a
+    /// plan or none, and refused one byte past that, with the value of `limits.body_bytes` that
+    /// takes it. The body is the one `permguard-client` writes.
+    #[test]
+    fn an_export_is_given_where_the_body_that_applies_it_is_read() {
+        let document = heaviest_source();
+        let body = serde_json::to_vec(&serde_json::json!({
+            "document": document,
+            "prune": false,
+            "dry_run": false,
+            "plan": WIDEST_PLAN,
+        }))
+        .expect("the body")
+        .len();
+        // `website/authority-plane/refusals.md` says 6 MiB takes it.
+        assert_eq!(body, 5_768_465);
+        let given = sources_apply_back(document.clone(), body).expect("a body of the bound");
+        assert_eq!(given, document);
+        let refused = sources_apply_back(document, body - 1).expect_err("past the bound");
+        assert_eq!(refused.code(), codes::iam::EXPORT_TOO_LARGE);
+        assert!(refused.message().contains(&body.to_string()), "{refused}");
+    }
+
+    /// The same of a tenant's identities.
+    #[test]
+    fn an_export_of_identities_is_given_where_the_body_that_applies_it_is_read() {
+        let document = heavy_identities();
+        let body = serde_json::to_vec(&serde_json::json!({
+            "document": document,
+            "prune": false,
+            "dry_run": false,
+            "allow_widen": false,
+        }))
+        .expect("the body")
+        .len();
+        let given = identities_apply_back(document.clone(), body).expect("a body of the bound");
+        assert_eq!(given, document);
+        let refused = identities_apply_back(document, body - 1).expect_err("past the bound");
+        assert_eq!(refused.code(), codes::iam::EXPORT_TOO_LARGE);
+        assert!(refused.message().contains(&body.to_string()), "{refused}");
+    }
+
+    /// Identities enough to pass a small bound.
+    pub(crate) fn heavy_identities() -> IdentitiesDocument {
+        let identities: Vec<_> = (0..64)
+            .map(|at| {
+                serde_json::json!({
+                    "name": format!("service-{at}"),
+                    "identifier": format!("acme.com/global/eu-west-1/platform/workload/service-{at}"),
+                    "sources": ["workloads-ca"],
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "tenant": "platform",
+            "revision": 7,
+            "identities": identities,
+        }))
+        .expect("a document")
     }
 }

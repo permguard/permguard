@@ -161,6 +161,7 @@ permguard authority identity-sources retire legacy-ca --type administration
 
 In the terminal each command prints the form shown on this page; `-o json` prints the Authority Plane's answer itself, and `-o yaml` the same as YAML.
 A change prints one line, with the revision it left and the tokens it revoked; an `export` prints nothing, its file being the answer.
+An `export` whose file the Authority Plane would not take back with `apply` is refused, and no file is written: [what a tenant's Identity Sources weigh together](../authority-plane/refusals.md#what-a-tenant-s-identity-sources-weigh-together) says the setting to raise.
 A create or an update of an `oidc` source that holds no JWKS yet reads its JWKS once, after the change is committed, and its line says what it read, or why it read nothing yet; a failing read never fails the change, and the Authority Plane reads the JWKS again on its schedule.
 A create revokes no token, so its line names the JWKS in their place.
 

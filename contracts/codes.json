@@ -945,6 +945,12 @@
       "kind": "refusal",
       "class": "conflict"
     },
+    "iam.EXPORT_TOO_LARGE": {
+      "code": "export_too_large",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
     "iam.USE_DPOP_NONCE": {
       "code": "use_dpop_nonce",
       "contract": "req1-iam-community.md",

@@ -94,7 +94,9 @@ service IdentitySourceService {
   // `POST /authority/v1/tenants/{tenant}/identity-sources/{name}:retire`: `disabled` for good.
   rpc RetireIdentitySource(IdentitySourceActionRequest) returns (IdentitySourceResponse);
   // `GET /authority/v1/tenants/{tenant}/identity-sources:export[?type=…]`: one tenant's sources,
-  // of one type for `platform`, in the format `apply` reads.
+  // of one type for `platform`, in the format `apply` reads. `FAILED_PRECONDITION`,
+  // `export_too_large`, when `ApplyIdentitySources` would not take them back: past
+  // `limits.body_bytes`, or past what the store writes in one change.
   rpc ExportIdentitySources(ExportIdentitySourcesRequest) returns (IdentitySourcesDocument);
   // `POST /authority/v1/tenants/{tenant}/identity-sources:apply`, body the document, `prune`,
   // `dry_run`: the document in one change, all of it or nothing.
@@ -152,7 +154,8 @@ service IdentityService {
   // `tokens.read`.
   rpc ListIdentityTokens(ListIdentityTokensRequest) returns (ListTokensResponse);
   // `GET /authority/v1/tenants/{tenant}/identities:export`: one tenant's identities, in the
-  // format `apply` reads.
+  // format `apply` reads. `FAILED_PRECONDITION`, `export_too_large`, when `ApplyIdentities` would
+  // not take them back, as for `ExportIdentitySources`.
   rpc ExportIdentities(ExportIdentitiesRequest) returns (IdentitiesDocument);
   // `POST /authority/v1/tenants/{tenant}/identities:apply`, body the document, `prune`,
   // `dry_run`, `allow_widen`: the document in one change, all of it or nothing.

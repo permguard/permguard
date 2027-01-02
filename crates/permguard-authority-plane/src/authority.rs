@@ -19,6 +19,7 @@
 mod answers;
 mod assertion;
 mod deletion;
+mod exports;
 mod fetched;
 mod identities;
 mod identity_sources;
@@ -30,6 +31,7 @@ mod revocations;
 mod token;
 
 pub use deletion::TenantRemoved;
+pub use exports::{Exported, fits_apply};
 pub use fetched::{FirstJwks, Kept, NotKept, merged};
 pub use identities::{
     ApplyIdentities, AttachPermission, Bootstrapped, ChangeIdentity, CreateIdentity,

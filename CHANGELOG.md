@@ -318,6 +318,13 @@ is cut.
 - **A server whose `limits.body_bytes` is above its `limits.inflight_body_bytes` does not start.**
   Before, the second was silently read as the first.
   The default of the second is 16 MiB: whoever set a body larger than that sets the second too, to the same value or more.
+- **An `export` that its own `apply` would not take back is refused, `export_too_large`, and writes no file.**
+  Until now `permguard authority identity-sources export` and `identities export` wrote a document past `limits.body_bytes`, 1 MiB by default, and only its `apply` said so.
+  The refusal says what the document weighs and the value of `limits.body_bytes` that takes it: set it on the Authority Plane, restart it, and export again.
+  A source with 16 CRLs of 256 KiB takes a `limits.body_bytes` of 6291456.
+  No create, update or `apply` is refused that was not.
+- **For Rust callers, a backend says what it would not write in one change.**
+  `IdentityDirectory` and `IdentitySourceRegistry` each have `past_one_change`: a backend that bounds no change answers `Ok(None)`.
 - **A change refused because every Host would read too much says the way out.**
   Sixteen full CRLs on a source that proves Hosts or Planes pass the 1 MiB a Host reads: the refusal names what counts towards it, and to give the Hosts and the Planes a CA of their own.
 
@@ -373,6 +380,10 @@ is cut.
   A change of a tenant's Identity Sources or identities is one record of 16 MiB at most on a volume: three Identity Sources, each with every CRL it may hold, pass it when `apply --prune` retires them together.
   Before, it was answered `mutation_unrecorded`, as if it might have been made, after its records were written in the trail.
   It is now refused `invalid_argument`, its dry run alike, with what it weighs and the bound, before anything is written: make it in two.
+- **`permguard authority … --file` reads what `export` wrote, whatever it weighs.**
+  A document past 1 MiB was refused by the command itself; it now reads 64 MiB, and the Authority Plane judges the rest.
+- **Over gRPC, `limits.body_bytes` is what one request of the Authority Plane takes.**
+  Set above 4 MiB, it was followed over HTTP alone.
 - **A request far past `limits.body_bytes` is answered so, not as an outage.**
   Past 4 MiB the server closes the connection on a body it does not read, and a client of Permguard over HTTP reported `transport_failed`.
   It now asks first, `Expect: 100-continue`, and reads the refusal, which names the setting, as over gRPC.

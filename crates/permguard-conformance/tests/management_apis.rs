@@ -659,7 +659,7 @@ type Row = (&'static str, &'static str, Option<(u16, GrpcCode)>);
 
 #[test]
 fn every_code_of_the_specification_travels_as_its_table_says() {
-    let table: [Row; 40] = [
+    let table: [Row; 41] = [
         (
             "TENANT_FORBIDDEN",
             iam::TENANT_FORBIDDEN,
@@ -825,6 +825,11 @@ fn every_code_of_the_specification_travels_as_its_table_says() {
             "GRANT_OUTSIDE_LINEAGE",
             iam::GRANT_OUTSIDE_LINEAGE,
             Some((400, GrpcCode::InvalidArgument)),
+        ),
+        (
+            "EXPORT_TOO_LARGE",
+            iam::EXPORT_TOO_LARGE,
+            Some((409, GrpcCode::FailedPrecondition)),
         ),
         (
             "RESTORE_NOT_RECONCILED",
