@@ -12194,7 +12194,7 @@ fn a_second_revocation_in_the_middle_of_a_carry_loses_nothing() {
     let counter = Arc::clone(&allowed);
     producer.carry_with(Arc::new(move |bytes: &[u8], _, _| {
         counter
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                 left.checked_sub(1)
             })
             .map_err(|_| "stopped".to_owned())?;
