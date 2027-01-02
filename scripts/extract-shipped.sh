@@ -6,15 +6,20 @@
 # `scripts/build-cross.sh` stages, so `scripts/compare-rebuild.sh` compares a rebuild with what a
 # user downloads rather than with an intermediate artifact.
 #
-#   scripts/extract-shipped.sh <archives-directory> <out-directory>
+#   scripts/extract-shipped.sh <archives-directory> <out-directory> [os_arch ...]
 #
+# The targets named, or all four: the archives of each must all be there, and of no other.
 # An archive is named `<archive id>_<Os>_<arch>.tar.gz` (or `.zip` for Windows). Its binary is
 # written to `<out>/<os>_<arch>/<binary>`, without the `.exe` a Windows binary carries, as the build
 # stages it. An archive whose name or content does not match is an error, never skipped.
 set -euo pipefail
 
-archives="${1:?usage: scripts/extract-shipped.sh <archives> <out>}"
-out="${2:?usage: scripts/extract-shipped.sh <archives> <out>}"
+archives="${1:?usage: scripts/extract-shipped.sh <archives> <out> [os_arch ...]}"
+out="${2:?usage: scripts/extract-shipped.sh <archives> <out> [os_arch ...]}"
+targets=(linux_amd64 linux_arm64 windows_amd64 windows_arm64)
+[ "$#" -le 2 ] || targets=("${@:3}")
+# The binaries of one target, as many as `binary_of` names.
+binaries=8
 
 binary_of() {
     case "$1" in
@@ -41,6 +46,13 @@ for archive in "${archives}"/*; do
     os="$(tr '[:upper:]' '[:lower:]' <<<"${BASH_REMATCH[2]}")"
     arch="${BASH_REMATCH[3]}"
     [ "${arch}" = x86_64 ] && arch=amd64
+    case " ${targets[*]} " in
+        *" ${os}_${arch} "*) ;;
+        *)
+            printf 'error: %s is not of a target asked for: %s\n' "${name}" "${targets[*]}" >&2
+            exit 1
+            ;;
+    esac
     if ! binary="$(binary_of "${id}")"; then
         printf 'error: no binary is known for the archive id %s\n' "${id}" >&2
         exit 1
@@ -64,8 +76,10 @@ for archive in "${archives}"/*; do
     count=$((count + 1))
 done
 
-if [ "${count}" -ne 32 ]; then
-    printf 'error: extracted %s binaries; the release publishes 32 for Linux and Windows\n' "${count}" >&2
+expected=$((binaries * ${#targets[@]}))
+if [ "${count}" -ne "${expected}" ]; then
+    printf 'error: extracted %s binaries; the release publishes %s for %s\n' \
+        "${count}" "${expected}" "${targets[*]}" >&2
     exit 1
 fi
-printf 'ok: 32 published binaries extracted into %s\n' "${out}"
+printf 'ok: %s published binaries extracted into %s\n' "${count}" "${out}"

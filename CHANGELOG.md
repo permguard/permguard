@@ -279,6 +279,10 @@ is cut.
   Before, one command built all eight, and the crates they share were compiled once, with the features any of them asked for.
   So the Control Plane's binary carried the evaluation of policies, which it never does.
   It is about a tenth smaller, and the other seven keep their size; no setting, route or command of any changes.
+- **`reproducibility.txt` of a release says what it found of each target apart.**
+  The Linux and Windows binaries are rebuilt by one job for each of the four targets, and the release claims to be reproducible only when each of them compared its own binaries and they matched.
+  A target whose rebuild died, and sent nothing, is a `MISSING` line under its name and a `reproducible: no`.
+  The last line is the one to read, as before.
 
 ### Fixed
 

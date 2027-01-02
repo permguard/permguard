@@ -24,8 +24,8 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 output="${1:?usage: scripts/build-cross.sh <output-directory> [target ...]}"
-# The targets named, or every one below. A release builds them one per job, in parallel;
-# the reproducible rebuild builds them all in one.
+# The targets named, or every one below. A release builds them one per job, in parallel, and so does
+# the reproducible rebuild.
 only=("${@:2}")
 # The tag, unless the caller stamped a version already — CI stamps none, so the lab's binaries
 # report the workspace version as they always did.

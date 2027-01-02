@@ -21,7 +21,11 @@ fn repository() -> PathBuf {
 }
 
 fn release() -> Value {
-    let path = repository().join(".github/workflows/release-pipeline.yml");
+    workflow("release-pipeline.yml")
+}
+
+fn workflow(name: &str) -> Value {
+    let path = repository().join(".github/workflows").join(name);
     serde_norway::from_str(&std::fs::read_to_string(&path).expect("the workflow is readable"))
         .expect("the workflow is YAML")
 }
@@ -186,6 +190,62 @@ fn the_tagged_source_is_fuzzed_for_the_release_budget() {
     );
 }
 
+/// Each target `cross-binaries` ships is rebuilt by a job of its own, and the verdict waits for no
+/// good end of any: it is written of all four, one that sent nothing included.
+#[test]
+fn every_target_that_ships_is_rebuilt_and_has_a_part_in_the_verdict() {
+    let targets = |job: &Value| {
+        assert_eq!(job["strategy"]["fail-fast"].as_bool(), Some(false));
+        job["strategy"]["matrix"]["include"]
+            .as_sequence()
+            .expect("a matrix of targets")
+            .iter()
+            .map(|leg| {
+                let said = |key: &str| leg[key].as_str().expect("a value").to_owned();
+                (said("target"), said("staged"))
+            })
+            .collect::<Vec<_>>()
+    };
+    let release = release();
+    let rebuild = job(&release, "reproducible-rebuild");
+    let rebuilt = targets(rebuild);
+    let build = workflow("release-build.yml");
+    assert_eq!(rebuilt, targets(job(&build, "cross-binaries")));
+    for part in [
+        "./scripts/build-cross.sh rebuilt \"${TARGET}\"",
+        "./scripts/extract-shipped.sh published shipped \"${STAGED}\"",
+        "./scripts/compare-rebuild.sh shipped rebuilt \"verdict/${STAGED}.txt\"",
+    ] {
+        assert!(scripts(rebuild).contains(part), "{part}");
+    }
+    assert!(using(rebuild, "Swatinem/rust-cache").is_empty());
+    assert_eq!(
+        using(rebuild, "actions/upload-artifact")[0]["with"]["name"].as_str(),
+        Some("reproducibility-${{ matrix.staged }}")
+    );
+
+    let publish = job(&release, "publish-reproducibility");
+    assert_eq!(needs(publish), ["build", "reproducible-rebuild"]);
+    assert_eq!(
+        publish["if"].as_str(),
+        Some("always() && needs.build.result == 'success'")
+    );
+    let download = &using(publish, "actions/download-artifact")[0];
+    assert_eq!(download["continue-on-error"].as_bool(), Some(true));
+    assert_eq!(
+        download["with"]["pattern"].as_str(),
+        Some("reproducibility-*")
+    );
+    assert!(
+        scripts(publish)
+            .contains("./scripts/join-rebuild-verdicts.sh verdicts reproducibility.txt")
+    );
+    let staged: Vec<&str> = rebuilt.iter().map(|(_, staged)| staged.as_str()).collect();
+    let joined = std::fs::read_to_string(repository().join("scripts/join-rebuild-verdicts.sh"))
+        .expect("the script");
+    assert!(joined.contains(&format!("\ntargets=({})\n", staged.join(" "))));
+}
+
 #[test]
 fn the_last_job_pins_attests_and_verifies_the_evidence_of_the_release() {
     let release = release();
@@ -286,6 +346,7 @@ fn the_evidence_scripts_are_executable() {
         "scripts/evidence-manifest.sh",
         "scripts/verify-evidence.sh",
         "scripts/fuzz.sh",
+        "scripts/join-rebuild-verdicts.sh",
     ] {
         let path = repository().join(script);
         let metadata = std::fs::metadata(&path).unwrap_or_else(|_| panic!("no {script}"));

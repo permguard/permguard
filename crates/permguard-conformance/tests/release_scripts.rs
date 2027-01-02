@@ -7,8 +7,9 @@
 //! | ---------------------------- | ------------------------------------------------------------------------------------ |
 //! | `scripts/verify-provenance.sh` | both phases pass on a complete release and name the builder; an empty, malformed or short listing fails; an image is verified once per digest; a slow attestation is retried, a missing one fails |
 //! | `scripts/image-digests.sh` | every image and tag of the configuration, both registries, `latest` included, as `<hex>  <image>:<tag>` — the form `actions/attest` reads; a `sha256:` prefix never reaches it |
-//! | `scripts/extract-shipped.sh` | the 16 published Linux and Windows archives become the layout the build stages; a stray file fails |
-//! | `scripts/compare-rebuild.sh` | identical builds read `reproducible: yes`; one altered byte reads `reproducible: no` and exits 3 |
+//! | `scripts/extract-shipped.sh` | the 32 published Linux and Windows archives, or the eight of one target, become the layout the build stages; a stray file, another target's archive and one missing fail |
+//! | `scripts/compare-rebuild.sh` | identical builds read `reproducible: yes`; one altered byte, or nothing to compare, reads `reproducible: no` and exits 3 |
+//! | `scripts/join-rebuild-verdicts.sh` | the four targets' verdicts make one yes; one missing, empty, of another target or that says no makes a no that names it |
 //! | `scripts/evidence-manifest.sh`, `scripts/verify-evidence.sh` | a complete release pins every file and verifies, its build attestation first; a changed, missing or unnamed file and an incomplete gate are refused |
 //!
 //! Each script runs under `bash`, whichever the machine has: the release runners carry bash 5, a
@@ -405,6 +406,162 @@ fn test_published_archives_round_trip_into_a_reproducibility_verdict() {
         None,
     );
     assert!(!stray.status.success(), "a stray file was skipped silently");
+}
+
+/// The targets of the independent rebuild, each with what the name of its archives ends with.
+const REBUILT: [(&str, &str); 4] = [
+    ("linux_amd64", "_Linux_x86_64.tar.gz"),
+    ("linux_arm64", "_Linux_arm64.tar.gz"),
+    ("windows_amd64", "_Windows_x86_64.zip"),
+    ("windows_arm64", "_Windows_arm64.zip"),
+];
+
+/// Each target is rebuilt and compared by a job of its own: the release reads reproducible when all
+/// four say so about their own binaries, and one that sent nothing is a no and is named.
+#[test]
+fn a_rebuild_by_target_is_reproducible_only_when_every_target_says_so() {
+    let root = scratch("by-target");
+    let (archives, staged) = published(&root);
+    let verdicts = root.join("verdicts");
+    std::fs::create_dir_all(&verdicts).expect("the verdicts directory");
+    let path = |path: &Path| path.to_str().expect("a path of this test").to_owned();
+    let script = |name: &str, arguments: &[String]| {
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        run(name, &arguments, None)
+    };
+
+    // As the workflow runs it: the archives of one target, extracted and compared alone.
+    for (target, ends) in REBUILT {
+        let job = root.join(target);
+        let own = job.join("published");
+        std::fs::create_dir_all(&own).expect("the job's archives");
+        for archive in std::fs::read_dir(&archives).expect("the archives") {
+            let archive = archive.expect("an archive");
+            let name = archive.file_name().into_string().expect("UTF-8");
+            if name.ends_with(ends) {
+                std::fs::copy(archive.path(), own.join(name)).expect("downloaded");
+            }
+        }
+        let extract = |from: &Path, out: &str| {
+            script(
+                "extract-shipped.sh",
+                &[path(from), path(&job.join(out)), target.to_owned()],
+            )
+        };
+        let extracted = extract(&own, "shipped");
+        assert!(extracted.status.success(), "{}", text(&extracted));
+        let of_others = extract(&archives, "of-others");
+        assert!(!of_others.status.success(), "{}", text(&of_others));
+        std::fs::create_dir_all(job.join("rebuilt")).expect("the job's rebuild");
+        std::fs::rename(staged.join(target), job.join("rebuilt").join(target)).expect("rebuilt");
+        let compared = script(
+            "compare-rebuild.sh",
+            &[
+                path(&job.join("shipped")),
+                path(&job.join("rebuilt")),
+                path(&verdicts.join(format!("{target}.txt"))),
+            ],
+        );
+        assert!(compared.status.success(), "{}", text(&compared));
+
+        let first = std::fs::read_dir(&own).expect("the archives").next();
+        std::fs::remove_file(first.expect("one").expect("an archive").path()).expect("removed");
+        let short = extract(&own, "short");
+        assert!(
+            text(&short).contains("extracted 7 binaries"),
+            "{}",
+            text(&short)
+        );
+        assert!(!short.status.success());
+    }
+
+    let join = || {
+        let joined = script(
+            "join-rebuild-verdicts.sh",
+            &[path(&verdicts), path(&root.join("reproducibility.txt"))],
+        );
+        let verdict = std::fs::read_to_string(root.join("reproducibility.txt")).expect("a verdict");
+        (joined.status.code(), verdict)
+    };
+    let claims = |verdict: &str| {
+        verdict
+            .lines()
+            .filter(|line| line.starts_with("reproducible: "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let refused = "reproducible: no — this release does not claim to be reproducible";
+
+    let (status, verdict) = join();
+    assert_eq!(status, Some(0), "{verdict}");
+    assert_eq!(claims(&verdict), ["reproducible: yes"]);
+    for (target, _) in REBUILT {
+        for binary in BINARIES {
+            assert!(
+                verdict.lines().any(|line| {
+                    line.starts_with("match ") && line.ends_with(&format!("  {target}/{binary}"))
+                }),
+                "{target}/{binary} is not in {verdict}"
+            );
+        }
+    }
+
+    // One target, each way it can prove nothing, the other three saying yes.
+    let (target, other) = ("windows_arm64", "linux_amd64");
+    let sent = verdicts.join(format!("{target}.txt"));
+    let good = std::fs::read_to_string(&sent).expect("its verdict");
+    let of_another = std::fs::read_to_string(verdicts.join(format!("{other}.txt"))).expect("one");
+    let did_not_run = format!("the comparison did not run: rebuild failure\n{refused}\n");
+    for (how, left, said) in [
+        ("its job died", None, "MISSING   no comparison"),
+        (
+            "it sent nothing",
+            Some(String::new()),
+            "MISSING   no comparison",
+        ),
+        (
+            "it is another's",
+            Some(of_another),
+            "MISSING   the comparison that arrived",
+        ),
+        (
+            "it did not run",
+            Some(did_not_run),
+            "the comparison did not run: rebuild failure",
+        ),
+        (
+            "one differs",
+            Some(
+                good.replacen("match    ", "MISMATCH ", 1)
+                    .replace("reproducible: yes", refused),
+            ),
+            "MISMATCH ",
+        ),
+        (
+            "it is cut",
+            Some(good.replace("reproducible: yes\n", "")),
+            target,
+        ),
+    ] {
+        match left {
+            Some(text) => std::fs::write(&sent, text).expect("left"),
+            None => std::fs::remove_file(&sent).expect("removed"),
+        }
+        let (status, verdict) = join();
+        assert_eq!(status, Some(3), "{how}: {verdict}");
+        assert_eq!(claims(&verdict), [refused], "{how}");
+        let about = verdict.split(&format!("\n{target}\n")).nth(1);
+        assert!(about.expect("its part").contains(said), "{how}: {verdict}");
+    }
+
+    // A job whose two folders are empty compared nothing.
+    let empty = root.join("empty");
+    std::fs::create_dir_all(&empty).expect("an empty directory");
+    let nothing = script(
+        "compare-rebuild.sh",
+        &[path(&empty), path(&empty), path(&root.join("nothing.txt"))],
+    );
+    assert_eq!(nothing.status.code(), Some(3), "{}", text(&nothing));
 }
 
 /// A release directory holding every piece of evidence the exit gate requires, each passing.

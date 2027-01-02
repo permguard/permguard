@@ -8,9 +8,11 @@
 #
 # Both directories hold the `<os>_<arch>/<binary>` layout `scripts/build-cross.sh` stages. The
 # verdict lists every binary with both SHA-256 digests and ends with one line: `reproducible: yes`
-# only when every binary matched and both sides hold the same set, `reproducible: no` otherwise —
-# in which case the release does not claim to be reproducible. The macOS binaries are built on
-# Apple hardware by another job and are not part of this comparison; the verdict says so.
+# only when there is a shipped binary, every one matched and both sides hold the same set,
+# `reproducible: no` otherwise — in which case the release does not claim to be reproducible. The
+# macOS binaries are built on Apple hardware by another job and are not part of this comparison; the
+# verdict says so. The release compares each target in a job of its own, and joins what they say with
+# `scripts/join-rebuild-verdicts.sh`.
 #
 # Exits 0 on a match and 3 on a mismatch, so a caller can publish the verdict either way and still
 # report the mismatch.
@@ -32,6 +34,10 @@ matched=1
     printf 'commit %s, tag %s\n\n' "${GITHUB_SHA:-unknown}" "${GITHUB_REF_NAME:-unknown}"
     if [ "$(list "${shipped}")" != "$(list "${rebuilt}")" ]; then
         printf 'the two builds do not hold the same set of binaries\n'
+        matched=0
+    fi
+    if [ -z "$(list "${shipped}")" ]; then
+        printf 'there is no shipped binary to compare\n'
         matched=0
     fi
     while IFS= read -r binary; do
