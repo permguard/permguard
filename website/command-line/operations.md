@@ -277,6 +277,11 @@ A Control Plane, with the Authority Plane beside it, can keep its state in a Pos
 Several instances then serve behind one address, and any of them answers any request.
 A Data Plane keeps its own volume, as always.
 
+The database is PostgreSQL 13 or later: an older server is refused when a connection opens, with its version in the refusal.
+From PostgreSQL 14 on, the server also notices that an instance was lost while one of its statements waits; 13 notices it once the statement has ended.
+A pooler that shares one connection between transactions, as PgBouncer does in its transaction mode, is not supported: an instance sets what it needs on a connection when it opens it, holds locks across transactions and listens for changes, and all three belong to one session.
+Connect the instances to the server itself.
+
 Before the first start the operator creates the database, a user that may create tables in it, or in the schema `storage.postgresql.schema` names, which must exist, and the bucket.
 
 The database and the bucket are named under `storage.postgresql` and `storage.s3`, each key also as the variable beside it.
@@ -289,7 +294,7 @@ A connection in the clear is accepted only under `development_mode`, and only to
 | `storage.postgresql.database`     | `PERMGUARD_STORAGE_POSTGRESQL_DATABASE`     | required                                                                             |
 | `storage.postgresql.user`         | `PERMGUARD_STORAGE_POSTGRESQL_USER`         | required: the role the process connects as                                           |
 | `storage.postgresql.password_ref` | `PERMGUARD_STORAGE_POSTGRESQL_PASSWORD_REF` | a secret reference to the role's password                                            |
-| `storage.postgresql.schema`       | `PERMGUARD_STORAGE_POSTGRESQL_SCHEMA`       | the schema the tables live in, which must exist                                      |
+| `storage.postgresql.schema`       | `PERMGUARD_STORAGE_POSTGRESQL_SCHEMA`       | the schema of the tables, which must exist; else the one the database gives the role |
 | `storage.postgresql.ca`           | `PERMGUARD_STORAGE_POSTGRESQL_CA`           | the roots the database's certificate is verified against                             |
 | `storage.postgresql.pool`         | `PERMGUARD_STORAGE_POSTGRESQL_POOL`         | `16`: the connections kept open at most                                              |
 | `storage.postgresql.tls`          | `PERMGUARD_STORAGE_POSTGRESQL_TLS`          | `verified`; `disabled` only in development, to a loopback address                    |

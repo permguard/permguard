@@ -992,21 +992,35 @@ fn a_unit_s_connection_is_kept_alive_by_the_server() {
     // One connection, no scope ever held on it.
     let database =
         Database::connect(config(&server, Some(scratch.schema.clone()), 1)).expect("connects");
-    let settings = database
+    let (version, settings) = database
         .transaction::<_, ()>(|unit| {
-            Ok([
-                "tcp_keepalives_idle",
-                "tcp_keepalives_interval",
-                "tcp_keepalives_count",
-                "tcp_user_timeout",
-                "client_connection_check_interval",
-            ]
-            .map(|name| shown(unit, name)))
+            Ok((
+                shown(unit, "server_version_num"),
+                [
+                    "tcp_keepalives_idle",
+                    "tcp_keepalives_interval",
+                    "tcp_keepalives_count",
+                    "tcp_user_timeout",
+                ]
+                .map(|name| shown(unit, name)),
+            ))
         })
         .expect("the database answered")
-        .expect("read")
-        .map(|setting| setting.expect("shown"));
-    assert_eq!(settings, ["10", "5", "3", "30000", "5s"]);
+        .expect("read");
+    assert_eq!(
+        settings.map(|setting| setting.expect("shown")),
+        ["10", "5", "3", "30000"]
+    );
+    // PostgreSQL 13 has no such setting.
+    let version: i32 = version.expect("shown").parse().expect("a number");
+    if version >= 140_000 {
+        let checked = database
+            .transaction::<_, ()>(|unit| Ok(shown(unit, "client_connection_check_interval")))
+            .expect("the database answered")
+            .expect("read")
+            .expect("shown");
+        assert_eq!(checked, "5s");
+    }
 }
 
 /// A transaction's scope is waited for within the same bound, and its work's own statements

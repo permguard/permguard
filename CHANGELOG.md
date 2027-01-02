@@ -35,6 +35,9 @@ is cut.
   A start, `permguard database migrate` and every offline command that opens the backend refuse a database an earlier release set up, and change nothing in it; `permguard database status` and `plan` say so, with exit status `2`.
   Before the upgrade, **export the ledgers with the release that wrote it**, for nothing converts it; then state an empty `storage.postgresql.schema` and an empty `storage.s3.prefix`.
   A backup of such a database is restored with the release that made it.
+- **On `postgresql-s3`, a server older than PostgreSQL 13 is refused when a connection opens, with its version.**
+  Before, a start on PostgreSQL 12 stopped at `function gen_random_uuid() does not exist`, perhaps with some tables made.
+  The documentation states the oldest version, and that a pooler in transaction mode is not supported.
 - **A Plane that serves a route no contract states does not start.**
   Before, such a route was served, and only its own handler decided who may ask it.
   Every route of the shipped Planes, of the Operations API and of the Peer API is stated, so nothing changes for them.

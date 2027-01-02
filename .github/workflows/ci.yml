@@ -261,6 +261,12 @@ jobs:
         run: ./scripts/test-s3.sh
       - name: every test of the backend, against PostgreSQL and S3 with TLS on
         run: ./scripts/test-s3.sh --then ./scripts/test-postgres.sh
+      # The oldest server the Planes take, as the documentation states it and a connection checks it
+      # (`OLDEST_SERVER`): the number stands while this passes.
+      - name: the tests of the database, on the oldest PostgreSQL the Planes take
+        run: ./scripts/test-postgres.sh
+        env:
+          PERMGUARD_TEST_POSTGRES_IMAGE: postgres:13
       - name: the table of a Plane assembled outside the workspace, against the same servers
         run: ./scripts/test-s3.sh --then ./scripts/test-postgres.sh --then ./scripts/check-external-plane-fixture.sh
 

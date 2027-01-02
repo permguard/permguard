@@ -42,6 +42,9 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::database::{Config, DbError, SqlError, Tls};
 
+/// The oldest server the Planes are served on: their statements and their tables use what
+/// PostgreSQL 13 brought, and the tests of the backend are run on it (`.github/workflows/ci.yml`).
+pub const OLDEST_SERVER: u32 = 13;
 /// How long a connection is silent before its first keepalive (WP-29.1).
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(10);
 /// Between two unanswered keepalives.
@@ -415,6 +418,22 @@ impl std::fmt::Display for Unopened {
     }
 }
 
+/// Why a server that says it is `version`, `12.22 (Debian 12.22-1.pgdg120+1)` or `17beta1`, is not
+/// used: it is older than [`OLDEST_SERVER`]. One that says no number is not judged.
+fn too_old(version: &str) -> Option<String> {
+    let major: u32 = version
+        .split(|character: char| !character.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()?;
+    (major < OLDEST_SERVER).then(|| {
+        format!(
+            "the database is PostgreSQL {version}, and this build needs PostgreSQL \
+             {OLDEST_SERVER} or later: upgrade the server"
+        )
+    })
+}
+
 /// What the server is asked of each connection: to watch the client as the client watches the
 /// server. What a connection holds, a turn, a row, a scope, is given back when the server ends it,
 /// and a server left to the system's own keepalives learns that a host died two hours later on
@@ -449,18 +468,25 @@ where
         tls,
         accepted: &accepted,
     };
+    let refused = |error| Unopened::Refused(SqlError::Db(error).to_string());
     let opened = async {
-        let (asking, mut connection) = settings.connect(tls).await?;
+        let (asking, mut connection) = settings.connect(tls).await.map_err(refused)?;
+        // Before the first statement, one of which an older server does not know.
+        if let Some(why) = connection.parameter("server_version").and_then(too_old) {
+            return Err(Unopened::Refused(why));
+        }
         let mut driven = Driven {
             wire: Box::new(move |context| connection.poll_message(context)),
             notified: VecDeque::new(),
         };
-        driven.until(asking.batch_execute(&watched())).await?;
+        driven
+            .until(asking.batch_execute(&watched()))
+            .await
+            .map_err(refused)?;
         Ok((asking, driven))
     };
     match timeout(share, opened).await {
-        Ok(Ok(opened)) => Ok(opened),
-        Ok(Err(error)) => Err(Unopened::Refused(SqlError::Db(error).to_string())),
+        Ok(opened) => opened,
         Err(_) if accepted.get() => Err(Unopened::Silent),
         Err(_) => Err(Unopened::Unreached),
     }
@@ -491,6 +517,29 @@ mod tests {
     use super::*;
 
     const WAIT: Duration = Duration::from_secs(12);
+
+    /// A server older than the oldest the Planes are served on is refused by its own version, when
+    /// a connection opens, and not by a function it lacks half way through a migration.
+    #[test]
+    fn a_server_older_than_the_oldest_is_refused_by_its_version() {
+        let refused = too_old("12.22 (Debian 12.22-1.pgdg120+1)").expect("refused");
+        assert!(
+            refused.contains("PostgreSQL 12.22 (Debian 12.22-1.pgdg120+1)")
+                && refused.contains("PostgreSQL 13 or later"),
+            "{refused}"
+        );
+        assert!(too_old("9.6.24").is_some());
+        for taken in [
+            "13.0",
+            "13.23 (Debian 13.23-1.pgdg130+1)",
+            "17beta1",
+            "18",
+            "",
+            "next",
+        ] {
+            assert_eq!(too_old(taken), None, "{taken}");
+        }
+    }
 
     fn address(last: u8) -> SocketAddr {
         SocketAddr::from(([192, 0, 2, last], 5432))
