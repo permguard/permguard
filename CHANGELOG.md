@@ -344,6 +344,8 @@ is cut.
 
 ### Fixed
 
+- **On PostgreSQL 13, CRLs that list many thousands of certificates are written about four times as fast.**
+  A token asked while they are written waits for them, and past 60 seconds it is refused: with the largest CRLs a source may have, a slow database reached that.
 - **After a restore, a replica that may still serve a tenant is no longer excluded as `expired`.**
   `permguard tenants fence exclude --barrier expired` read the replica's last mirror round alone, and a Control Plane restored for disaster recovery holds the rounds of its snapshot: a Data Plane that went on mirroring from the lost one could be excluded, and the tenant deleted, while it still decided from its mirrors.
   The barrier now counts from no sooner than the moment `restore reconcile` settled the Control Plane's space, on a volume and on `postgresql-s3`, and answers `barrier_unmet` with when it holds.

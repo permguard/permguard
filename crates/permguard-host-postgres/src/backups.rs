@@ -437,8 +437,12 @@ pub fn rows_told(
     database.write(|unit| {
         unit.batch_execute(READ_ALIKE)?;
         let (quoted, key) = (quoted(table), key_of(unit, table)?);
+        // Joined, and not `= ANY`: a PostgreSQL before 14 compares each row with every key.
         let found = unit.query(
-            &format!("SELECT {key}, t.ctid::text FROM {quoted} t WHERE {key} = ANY ($1)"),
+            &format!(
+                "SELECT named.key, t.ctid::text FROM {quoted} t
+                 JOIN (SELECT DISTINCT unnest($1::text[]) AS key) AS named ON {key} = named.key"
+            ),
             &[&keys],
         )?;
         let mut yes = Vec::new();

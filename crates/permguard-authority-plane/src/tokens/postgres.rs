@@ -743,10 +743,13 @@ impl TokenStore for PostgresTokens {
             let mut found = Vec::new();
             for (issuer_key, serials) in listed {
                 let serials: Vec<&str> = serials.iter().map(String::as_str).collect();
+                // Joined, and not `= ANY`: a CRL lists thousands, and a PostgreSQL before 14 compares
+                // each row with every one of them.
                 for row in unit.query(
-                    "SELECT source, certificate, serial, key, until
-                     FROM permguard_authority_certificates
-                     WHERE plane_id = $1 AND issuer_key = $2 AND serial = ANY($3) AND until > $4",
+                    "SELECT held.source, held.certificate, held.serial, held.key, held.until
+                     FROM unnest($3::text[]) AS listed(serial)
+                     JOIN permguard_authority_certificates AS held ON held.serial = listed.serial
+                     WHERE held.plane_id = $1 AND held.issuer_key = $2 AND held.until > $4",
                     &[&self.plane(), issuer_key, &serials, &kept(now)?],
                 )? {
                     found.push(SeenCertificate {
@@ -815,9 +818,11 @@ impl TokenStore for PostgresTokens {
             };
             let revision = raise(unit, plane)?;
             let jtis: Vec<&[u8]> = marked.iter().map(|token| token.jti.as_slice()).collect();
+            // Joined, as the certificates a CRL lists are: a revocation may mark every token.
             unit.execute(
-                "UPDATE permguard_authority_tokens SET status = $2
-                 WHERE plane_id = $3 AND jti = ANY($1) AND status <> $2",
+                "UPDATE permguard_authority_tokens AS held SET status = $2
+                 FROM unnest($1::bytea[]) AS marked(jti)
+                 WHERE held.plane_id = $3 AND held.jti = marked.jti AND held.status <> $2",
                 &[&jtis, &invalid, &plane],
             )?;
             let lists: Vec<&[u8]> = marked

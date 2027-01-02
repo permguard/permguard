@@ -299,9 +299,11 @@ impl<T: Item> PostgresTable<T> {
             .map(|written| (written.key.as_str(), written.item.as_ref()))
             .collect();
         let replaced: Vec<&str> = last.keys().copied().collect();
+        // Joined, and not `= ANY`: a PostgreSQL before 14 compares each row with every key.
         unit.execute(
-            "DELETE FROM permguard_authority_state
-             WHERE plane_id = $3 AND store = $1 AND key = ANY($2)",
+            "DELETE FROM permguard_authority_state AS held
+             USING unnest($2::text[]) AS replaced(key)
+             WHERE held.plane_id = $3 AND held.store = $1 AND held.key = replaced.key",
             &[&self.store, &replaced, &plane],
         )?;
         let (mut keys, mut values) = (Vec::new(), Vec::new());
