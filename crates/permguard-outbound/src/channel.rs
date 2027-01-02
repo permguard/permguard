@@ -3,7 +3,7 @@
 
 //! The PeerChannel between two Hosts, `permguard.host.v1.IdentityService/PeerChannel`, as both of
 //! its halves speak it: its path, its limits, and its frames between the session and the wire. Who
-//! dials is [`crate::peer`]; who answers is the server.
+//! dials is `permguard_membership::dial`; who answers is the server.
 
 use std::time::Duration;
 
