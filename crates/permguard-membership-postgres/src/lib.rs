@@ -58,6 +58,7 @@ pub const OWNER: Owner = Owner {
         }],
         ..Unpaused::NONE
     },
+    published: None,
 };
 
 /// Their steps, from 1 with no gap. A step is never edited once released: a change is a new

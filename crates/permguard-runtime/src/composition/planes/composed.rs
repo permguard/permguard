@@ -78,6 +78,8 @@ pub(super) fn composed(
     for placed in by_key(&identified.placed) {
         host = host.space(placed.key, placed.space.clone());
     }
+    // What the spaces removed had published, which those added since publish above.
+    host = host.floors(identified.floors.clone());
     // Each space's key sets sign for the Plane of that space alone.
     for (plane_id, ring, keys) in &capabilities.rings.of_spaces {
         host = host.space_ring(*plane_id, *ring, Arc::clone(keys) as Arc<dyn KeyManager>);

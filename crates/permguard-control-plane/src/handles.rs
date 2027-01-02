@@ -90,6 +90,7 @@ pub const STORAGE: StorageRules = StorageRules {
     ],
     awaits_reconcile: true,
     layouts: &[],
+    documents: &[],
 };
 
 /// The task that feeds the mirrors of the Data Planes that follow this Plane.

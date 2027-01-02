@@ -613,6 +613,7 @@ mod tests {
             import,
             left: None,
             unpaused: Unpaused::NONE,
+            published: None,
         }
     }
 

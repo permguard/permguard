@@ -13,6 +13,7 @@
 //! | A name                                  | Its number           |
 //! | --------------------------------------- | -------------------- |
 //! | the kind of a ring, `authority.tokens`  | the ring's epoch     |
+//! | a document, `identity-sources`          | its `revision`       |
 //!
 //! They are kept with the registry of the spaces, in the write that takes the space out of it, and
 //! recorded with the removal, so `restore reconcile` puts them back. A clone is another Host and

@@ -29,6 +29,7 @@ pub const PLANE: Owner = Owner {
     import: None,
     left: None,
     unpaused: Unpaused::NONE,
+    published: None,
 };
 
 /// The Audit Plane's store, opened for its space by its plane id.

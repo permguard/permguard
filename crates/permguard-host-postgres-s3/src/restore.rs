@@ -32,7 +32,7 @@ use permguard_host_core::records::Boot;
 use permguard_host_postgres::host_state::SharedShipped;
 use permguard_postgres as pg;
 
-use crate::Connected;
+use crate::{Connected, Owner};
 
 /// The fence of a restore: the Host's lease, held by the restore under a holder of its own, its
 /// generation the one the plan binds. While the restore runs, every unit of work it opens checks
@@ -89,14 +89,21 @@ impl Fence {
     /// The space `plane_id` removed again, its rows and its objects, under this holding: what
     /// `restore reconcile` does when it replays a `host spaces remove`. Answers whether the
     /// registry held it. The registry holds from then on what the record of the removal says the
-    /// space had `published`, and what it had in the restored database.
+    /// space had `published`, and what it had in the restored database, which the one of `owners`,
+    /// those the program links, that keeps its Plane's tables reads.
     pub fn retire_space(
         &self,
         connected: &Connected,
+        owners: &[Owner],
         plane_id: PlaneId,
         published: &Floors,
     ) -> Result<bool> {
-        let mut floors = published_by(connected, plane_id).map_err(anyhow::Error::msg)?;
+        let registry = permguard_host_postgres::host_state::SharedSpaces::read(&self.database)
+            .map_err(anyhow::Error::msg)?;
+        let mut floors = match registry.get(plane_id) {
+            Some(space) => published_by(connected, owners, space).map_err(anyhow::Error::msg)?,
+            None => Floors::default(),
+        };
         floors.merge(published);
         let held = permguard_host_postgres::host_state::retire_space(
             &self.database,
@@ -144,14 +151,15 @@ impl Fence {
 }
 
 /// Removes the space `plane_id` of the Host this backend keeps (`req1-iam-community.md`
-/// Configuration and runtime state: `permguard host spaces remove`), offline, under the Host's
-/// lease taken as `holder` and held to the end: refused while an instance holds it. One operation
-/// of `engine`, a security mutation of the Host's own space, deletes every row of the space, its keys
-/// and its registry row with them. Its objects in the bucket are the caller's to remove once this
-/// answered, with [`retire_space_objects`]: removed before the commit, a crash would put back rows
-/// whose objects are gone.
+/// Configuration and runtime state: `permguard host spaces remove`), `owners` those of the tables
+/// the program links, offline, under the Host's lease taken as `holder` and held to the end: refused
+/// while an instance holds it. One operation of `engine`, a security mutation of the Host's own
+/// space, deletes every row of the space, its keys and its registry row with them. Its objects in
+/// the bucket are the caller's to remove once this answered, with [`retire_space_objects`]: removed
+/// before the commit, a crash would put back rows whose objects are gone.
 pub fn remove_space(
     connected: &Connected,
+    owners: &[Owner],
     engine: &dyn permguard_host::operations::mutation::Engine,
     plane_id: PlaneId,
     initiator: &str,
@@ -165,6 +173,7 @@ pub fn remove_space(
     let state = SharedState {
         store: &store,
         connected,
+        owners,
     };
     permguard_host::spaces::remove(engine, &store, plane_id, initiator, &state)
 }
@@ -182,12 +191,27 @@ pub fn removal_recorded(connected: &Connected, plane_id: PlaneId) -> Result<bool
 struct SharedState<'a> {
     store: &'a permguard_host_postgres::host_state::SharedSpaces,
     connected: &'a Connected,
+    owners: &'a [Owner],
 }
 
-/// The highest epoch each ring of the space `plane_id` was published at, by the ring's kind.
-fn published_by(connected: &Connected, plane_id: PlaneId) -> std::result::Result<Floors, String> {
-    permguard_host_postgres::ring::published_in(&connected.database, plane_id)
-        .map_err(|error| format!("reading the keys it signed with: {error}"))
+/// The highest number `space` published under each name: the epochs of its rings, and its documents
+/// as the one of `owners` that keeps its Plane's tables reads them.
+fn published_by(
+    connected: &Connected,
+    owners: &[Owner],
+    space: &permguard_host::spaces::Space,
+) -> std::result::Result<Floors, String> {
+    let plane_id = space.plane_id();
+    let mut floors = permguard_host_postgres::ring::published_in(&connected.database, plane_id)
+        .map_err(|error| format!("reading the keys it signed with: {error}"))?;
+    for owner in owners.iter().filter(|owner| owner.keeps(space.kind())) {
+        if let Some(published) = owner.published {
+            let documents = published(connected, plane_id)
+                .map_err(|error| format!("reading what it published: {error:#}"))?;
+            floors.merge(&documents);
+        }
+    }
+    Ok(floors)
 }
 
 impl permguard_host::spaces::SpaceState for SharedState<'_> {
@@ -195,7 +219,7 @@ impl permguard_host::spaces::SpaceState for SharedState<'_> {
         &self,
         space: &permguard_host::spaces::Space,
     ) -> std::result::Result<Floors, String> {
-        published_by(self.connected, space.plane_id())
+        published_by(self.connected, self.owners, space)
     }
 
     fn unlay(

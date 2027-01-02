@@ -492,3 +492,87 @@ fn a_space_added_after_a_removal_publishes_above_the_one_removed() {
     drop(volume);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// The one document the test's Plane publishes, `data/note`: its number, as text.
+const NOTE: rules::Document = rules::Document {
+    name: "note",
+    last: |data| match std::fs::read_to_string(data.join("note")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error.to_string()),
+        Ok(number) => number.parse().map_err(|_| "it is no number".to_owned()),
+    },
+};
+
+/// D-039: the number of each document the Plane of a space publishes is kept as the epochs of its
+/// key sets are, and a document that does not read keeps the space from being removed.
+#[test]
+fn what_a_removed_space_published_is_kept_by_its_document() {
+    let (root, volume) = volume("document");
+    let store = VolumeSpaces::new(&volume);
+    let planes = rules::PlaneRules::default().with(
+        Kind::AuthorityPlane,
+        rules::StorageRules {
+            documents: &[NOTE],
+            ..rules::StorageRules::default()
+        },
+    );
+    let engine = crate::operations::mutation::Mutations::open_offline(
+        &volume,
+        crate::audit::REGISTRY,
+        "test",
+    )
+    .expect("a journal");
+    let removed = |written: Option<&str>| {
+        let space = open(&store, &[id(AUTHORITY)], 1_797_096_425_000)
+            .expect("opened")
+            .spaces
+            .of(&id(AUTHORITY))
+            .expect("its space")
+            .clone();
+        if let Some(written) = written {
+            let data = state_dir(volume.root(), &space).expect("its data");
+            std::fs::write(data.path().join("note"), written).expect("written");
+        }
+        let state = VolumeState {
+            root: volume.root(),
+            planes: &planes,
+        };
+        remove(&engine, &store, space.plane_id(), "test", &state).map(|_| ())
+    };
+    let kept = || {
+        store
+            .load()
+            .expect("read")
+            .expect("a registry")
+            .floors()
+            .of("note")
+    };
+
+    removed(None).expect("removed");
+    assert_eq!(kept(), 0, "nothing was published");
+    removed(Some("7")).expect("removed");
+    assert_eq!(kept(), 7);
+    removed(Some("3")).expect("removed");
+    assert_eq!(kept(), 7, "the highest stays");
+
+    let refused = removed(Some("seven"));
+    assert!(
+        matches!(
+            &refused,
+            Err(crate::operations::mutation::MutationError::Refused(why))
+                if why.contains("its `note`") && why.contains("it is no number")
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        store
+            .load()
+            .expect("read")
+            .expect("a registry")
+            .of(&id(AUTHORITY))
+            .is_some(),
+        "the space stays"
+    );
+    drop(volume);
+    std::fs::remove_dir_all(root).expect("removed");
+}

@@ -14,7 +14,8 @@
 //! The document's `revision` is the revision of what it publishes: the Identity Sources'
 //! revision and the identities' revision together, their sum. Each only rises, so the sum rises
 //! with every change of a source or of an identity that admits one, and a Plane never meets one
-//! revision with two digests.
+//! revision with two digests. An Authority Plane added to a Host that removed another counts from
+//! past the last document of that one ([`Publishing::above`]), which the same Planes hold.
 //!
 //! The document is one for every replica: it is kept in the Authority Plane's shared state, the
 //! table [`STORE`], signed by one replica at a time once per revision or refresh, and served by
@@ -26,13 +27,15 @@ use std::sync::PoisonError;
 use permguard_authority_contract::published::PublishedIdentitySource;
 use permguard_host::authz::published::{self, REPUBLISH_EVERY};
 use permguard_host::composition::{IdentitySourcesV1, Jws, RingPresentation, Signer};
+use permguard_host::spaces::rules::Document;
 
 use serde::{Deserialize, Serialize};
 
 use super::{Authority, Refusal, unavailable};
 use crate::identities::Identity;
 use crate::identity_sources::IdentitySource;
-use crate::state::{Item, Table, Written};
+use crate::state::files::FileTable;
+use crate::state::{Item, StateError, Table, Written};
 
 /// The table of the document among the Authority Plane's state.
 pub const STORE: &str = "published";
@@ -40,6 +43,21 @@ pub const STORE: &str = "published";
 pub const DIRECTORY: &str = "trust/published";
 /// The key of the one document it holds.
 const DOCUMENT: &str = "identity-sources";
+
+/// The document as the Host keeps its number: a space added after this one is removed publishes
+/// above it.
+pub const PUBLISHED_DOCUMENT: Document = Document {
+    name: DOCUMENT,
+    last: |data| {
+        let items = FileTable::<Published>::held_in(data, DIRECTORY).map_err(|e| e.to_string())?;
+        Ok(items.iter().map(|held| held.revision).max().unwrap_or(0))
+    },
+};
+
+/// The revision of the document `published` holds, the last one signed: 0 when none was.
+pub fn last_published(published: &dyn Table<Published>) -> Result<u64, StateError> {
+    Ok(published.get(DOCUMENT)?.map_or(0, |held| held.revision))
+}
 
 /// How often the sources, the identities and their revisions are read again when a change lands
 /// between the two reads.
@@ -55,6 +73,9 @@ pub struct Publishing {
     pub tokens: RingPresentation,
     pub trust: RingPresentation,
     pub published: std::sync::Arc<dyn Table<Published>>,
+    /// The highest revision an Authority Plane this Host removed had published, 0 for none: every
+    /// Host that held it refuses a document at or below it.
+    pub above: u64,
 }
 
 /// The sources' document last signed, as the shared state keeps it.
@@ -114,7 +135,7 @@ impl Authority {
         let fresh = |held: &Published, revision: u64| {
             held.revision == revision && now < held.issued_at.saturating_add(REPUBLISH_EVERY)
         };
-        let revision = self.published_revision()?;
+        let revision = self.published_revision(publishing)?;
         if let Some(held) = publishing
             .published
             .get(DOCUMENT)
@@ -130,7 +151,7 @@ impl Authority {
         self.issuing
             .alone(|| {
                 let held = publishing.published.get(DOCUMENT).map_err(unavailable)?;
-                let (revision, sources) = self.sources_as_of()?;
+                let (revision, sources) = self.sources_as_of(publishing)?;
                 if let Some(held) = held.as_ref().filter(|held| fresh(held, revision)) {
                     return Ok(held.compact.clone());
                 }
@@ -186,22 +207,30 @@ impl Authority {
     }
 
     /// The revision of what the document publishes: the Identity Sources' revision and the
-    /// identities' revision together, which rises with every change of either.
-    fn published_revision(&self) -> Result<u64, Refusal> {
+    /// identities' revision together, which rises with every change of either, counted from past
+    /// what an Authority Plane removed published.
+    fn published_revision(&self, publishing: &Publishing) -> Result<u64, Refusal> {
         let sources = self.identity_sources.revision().map_err(unavailable)?;
         let identities = self.identities.revision().map_err(unavailable)?;
-        Ok(sources.saturating_add(identities))
+        let from = match publishing.above {
+            0 => 0,
+            above => above.saturating_add(1),
+        };
+        Ok(from.saturating_add(sources).saturating_add(identities))
     }
 
     /// Every source a peer shows, published with the revision it stands at: the revision read on
     /// both sides of the sources and the identities, so the document never names a revision with
     /// what another one holds; each with the identities of Hosts and Planes that admit it.
-    fn sources_as_of(&self) -> Result<(u64, Vec<PublishedIdentitySource>), Refusal> {
+    fn sources_as_of(
+        &self,
+        publishing: &Publishing,
+    ) -> Result<(u64, Vec<PublishedIdentitySource>), Refusal> {
         for _ in 0..READS {
-            let revision = self.published_revision()?;
+            let revision = self.published_revision(publishing)?;
             let sources = self.identity_sources.all().map_err(unavailable)?;
             let identities = self.identities.all().map_err(unavailable)?;
-            if self.published_revision()? == revision {
+            if self.published_revision(publishing)? == revision {
                 let mut published = Vec::new();
                 for source in &sources {
                     if let Some(source) =

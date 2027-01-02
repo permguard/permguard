@@ -29,6 +29,7 @@ pub const PLANE: Owner = Owner {
     import: None,
     left: None,
     unpaused: Unpaused::NONE,
+    published: None,
 };
 
 /// The Inventory Plane's Hosts, a row each of its space by its plane id.

@@ -456,6 +456,30 @@ impl Snapshot {
             .epoch
     }
 
+    /// Publishes the Identity Sources of the Authority Plane's space `plane_id` at `revision`.
+    fn publish(&self, plane_id: PlaneId, revision: u64) {
+        let (_, shared) = self.backend();
+        let stores = shared
+            .handle::<permguard_authority_plane::plane::AuthorityStores>()
+            .expect("the Authority Plane's stores");
+        (stores.space)(plane_id)
+            .expect("the space's stores")
+            .published
+            .change(
+                None,
+                vec![permguard_authority_plane::state::Written::put(
+                    permguard_authority_plane::authority::Published {
+                        revision,
+                        issued_at: 1,
+                        compact: "signed".to_owned(),
+                    },
+                )],
+                "test",
+                1,
+            )
+            .expect("published");
+    }
+
     /// Whether the bucket holds the object `key`.
     fn holds(&self, key: &str) -> bool {
         self.bucket
@@ -1543,6 +1567,8 @@ fn a_space_added_after_a_removal_publishes_above_the_one_removed_on_postgresql_a
         let spaces = snapshot.start(&[AUTHORITY, CONTROL]);
         let authority = plane(&spaces, AUTHORITY);
         assert_eq!(snapshot.epoch_of_tokens(authority), epoch);
+        // Each published fewer changes than the one before it: what is kept is the highest.
+        snapshot.publish(authority, 40 - epoch);
         let space = authority.to_string();
         json(&snapshot.run(&[
             "host",
@@ -1553,6 +1579,11 @@ fn a_space_added_after_a_removal_publishes_above_the_one_removed_on_postgresql_a
             "--confirm",
             AUTHORITY,
         ]));
+        assert_eq!(
+            snapshot.registry().floors().of("identity-sources"),
+            39,
+            "the revision of its Identity Sources is kept"
+        );
     }
 }
 

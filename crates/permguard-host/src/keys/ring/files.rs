@@ -439,13 +439,9 @@ pub fn stores(volume: &Volume, ring: &str) -> Result<Stores, StorageError> {
 /// journals below `root`, its volume's, say. Reads only.
 pub fn published_in(root: &std::path::Path, plane_id: PlaneId) -> Result<Floors, RingError> {
     let mut floors = Floors::default();
-    let mut dir = Dir::open(root)?;
-    for name in [crate::spaces::DIRECTORY, &plane_id.to_string(), DIRECTORY] {
-        if !dir.subdirs()?.iter().any(|held| held == name) {
-            return Ok(floors);
-        }
-        dir = dir.subdir(name, false)?;
-    }
+    let Some(dir) = crate::spaces::area_held(root, plane_id, DIRECTORY)? else {
+        return Ok(floors);
+    };
     for set in dir.subdirs()? {
         let set = dir.subdir(&set, false)?;
         if let (Some(ring), Some(last)) = (name_in(&set)?, journal_entries(&set)?.last()) {

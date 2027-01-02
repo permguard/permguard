@@ -45,7 +45,8 @@ pub use plans::{
     STORE as PLANS_STORE,
 };
 pub use publication::{
-    DIRECTORY as PUBLISHED_DIRECTORY, Published, Publishing, STORE as PUBLISHED_STORE,
+    DIRECTORY as PUBLISHED_DIRECTORY, PUBLISHED_DOCUMENT, Published, Publishing,
+    STORE as PUBLISHED_STORE, last_published,
 };
 pub use revocations::{KeysReported, ReportKeys, RevokeHost};
 pub use token::{DEFAULT_LIFETIME, WORKLOAD_LIFETIME, scope_words};

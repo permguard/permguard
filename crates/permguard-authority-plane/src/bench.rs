@@ -744,6 +744,7 @@ fn build_bench(
         .expect("declared")
         .expect("composed");
     let publishing = Publishing {
+        above: 0,
         published: stores.published,
         signer: registration
             .signer::<IdentitySourcesV1>()

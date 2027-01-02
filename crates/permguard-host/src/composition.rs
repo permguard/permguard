@@ -642,8 +642,8 @@ impl Declaration {
 
     /// Declares this Plane's part in a backup, in a restore and in the removal of the space it runs
     /// in: what it writes there past the backup's barrier, whether a restore for disaster recovery
-    /// leaves it awaiting a reconcile, and the layouts it lays out on a volume, of which the start
-    /// serves the version it reads alone (`req1-iam-community.md` Files on the volume). The CLI's offline commands read the same rules from the Plane's
+    /// leaves it awaiting a reconcile, the layouts it lays out on a volume, of which the start
+    /// serves the version it reads alone, and the documents it publishes to other Hosts (`req1-iam-community.md` Files on the volume). The CLI's offline commands read the same rules from the Plane's
     /// crate, so a Plane states them once, as a constant.
     pub fn storage(mut self, rules: crate::spaces::rules::StorageRules) -> Self {
         self.storage = Some(rules);
@@ -1056,6 +1056,7 @@ pub struct Host {
         permguard_host_core::storage::journal::Options,
     )>,
     spaces: BTreeMap<String, crate::spaces::Space>,
+    floors: crate::spaces::Floors,
     space_members: BTreeMap<permguard_host_core::ids::PlaneId, SpaceMembers>,
     claimed: std::sync::Mutex<Claims>,
 }
@@ -1137,6 +1138,7 @@ pub struct HostBuilder {
         permguard_host_core::storage::journal::Options,
     )>,
     spaces: BTreeMap<String, crate::spaces::Space>,
+    floors: crate::spaces::Floors,
     space_members: BTreeMap<permguard_host_core::ids::PlaneId, SpaceMembers>,
 }
 
@@ -1155,6 +1157,13 @@ impl HostBuilder {
     /// or, beside others of its kind, one of the space's own ([`crate::spaces::qualified`]).
     pub fn space(mut self, plane: impl Into<String>, space: crate::spaces::Space) -> Self {
         self.spaces.insert(plane.into(), space);
+        self
+    }
+
+    /// The highest number the spaces this Host removed published under each name, from its
+    /// registry: what a Plane publishes its documents above ([`Registration::published_above`]).
+    pub fn floors(mut self, floors: crate::spaces::Floors) -> Self {
+        self.floors = floors;
         self
     }
 
@@ -1356,6 +1365,7 @@ impl HostBuilder {
             authority_trust: self.authority_trust,
             volume: self.volume,
             spaces: self.spaces,
+            floors: self.floors,
             space_members: self.space_members,
             claimed: std::sync::Mutex::new(Claims::default()),
         }
@@ -1820,6 +1830,12 @@ impl Host {
                 .then(|| self.gc_jobs.clone())
                 .flatten(),
             declared_gc_jobs: declaration.gc_jobs.clone(),
+            documents: declaration
+                .storage
+                .map_or(&[][..], |rules| rules.documents)
+                .iter()
+                .map(|document| (document.name, self.floors.of(document.name)))
+                .collect(),
             run_receipts: declaration
                 .receives_runs
                 .then(|| members.run_receipts.clone())
@@ -1896,6 +1912,8 @@ pub struct Registration {
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     declared_gc_jobs: Vec<&'static str>,
+    /// Each document the Plane publishes under a number, with the highest a space removed reached.
+    documents: BTreeMap<&'static str, u64>,
     run_receipts: Option<Arc<RunReceipts>>,
     import_receipts: Option<Arc<RunReceipts>>,
     tenant_fences: Option<Arc<FenceGate>>,
@@ -2103,6 +2121,15 @@ impl Registration {
             recorder,
             schema: PhantomData,
         }))
+    }
+
+    /// The number this Plane publishes its document `name` above, which its storage rules declare:
+    /// the highest a space this Host removed had published it at, 0 for none.
+    pub fn published_above(&self, name: &str) -> Result<u64, CompositionError> {
+        self.documents
+            .get(name)
+            .copied()
+            .ok_or_else(|| self.undeclared(format!("the document `{name}`")))
     }
 
     /// The space this Plane runs in, its plane id and identifier, as the Host's registry holds it,
@@ -5912,6 +5939,44 @@ mod tests {
                 .signer::<LedgerExportV1>()
                 .expect("declared")
                 .is_some()
+        );
+    }
+
+    /// D-039: a Plane is told the number it publishes each document it declared above, and of no
+    /// other.
+    #[test]
+    fn a_plane_is_told_what_it_publishes_its_documents_above() {
+        use crate::spaces::rules::{Document, StorageRules};
+
+        const DOCUMENTS: &[Document] = &[
+            Document {
+                name: "notes",
+                last: |_| Ok(0),
+            },
+            Document {
+                name: "first",
+                last: |_| Ok(0),
+            },
+        ];
+        let mut floors = crate::spaces::Floors::default();
+        floors.raise("notes", 41);
+        floors.raise("another", 7);
+        let registration = Host::builder()
+            .floors(floors)
+            .build()
+            .register(Declaration::new("data").storage(StorageRules {
+                documents: DOCUMENTS,
+                ..StorageRules::default()
+            }))
+            .expect("registers");
+        assert_eq!(registration.published_above("notes").expect("declared"), 41);
+        assert_eq!(registration.published_above("first").expect("declared"), 0);
+        let refused = registration
+            .published_above("another")
+            .expect_err("not declared");
+        assert!(
+            matches!(refused, CompositionError::Undeclared { .. }),
+            "{refused}"
         );
     }
 

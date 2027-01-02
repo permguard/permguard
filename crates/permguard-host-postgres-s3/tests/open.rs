@@ -232,6 +232,7 @@ macro_rules! owner {
             import: None,
             left: None,
             unpaused: Unpaused::NONE,
+            published: None,
         }
     };
 }

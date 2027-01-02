@@ -528,8 +528,8 @@ The space is confirmed by its identifier, typed at the terminal or given with `-
 The removal is a security mutation recorded in the Host's trail, which `restore reconcile` replays.
 On a volume the last space of a Plane takes its layout with it, `host/layout/<subsystem>/`, so a server that runs the other Planes alone starts on the volume.
 
-The Host keeps the highest epoch each kind of key set of the space had reached, and a space added since publishes above it: every Host that knew the first refuses a lower epoch as a rollback.
-A space whose key sets do not read is not removed, with nothing changed: the Host could not number what comes after it.
+The Host keeps the highest epoch each key set of the space had reached, and the revision of an Authority Plane's Identity Sources, and a space added since publishes above them: every Host that knew the first refuses a lower one as a rollback.
+A space whose key sets or Identity Sources do not read is not removed, with nothing changed: the Host could not number what comes after it.
 
 On a volume, a removal stopped half way, by a crash or a disk that failed, is finished by the same command or by the next start.
 When the space had left the registry, the command removes what was left of it, its keys first, and answers its `plane_id` with no `identifier`.

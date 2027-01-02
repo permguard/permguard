@@ -584,6 +584,13 @@ fn compose(
     // The key sets and the Identity Sources are published with the `trust` ring and the Host's
     // presentation of both sets: without either, nothing is published, and no Plane elsewhere
     // takes a key set.
+    let above = match registration.published_above(crate::authority::PUBLISHED_DOCUMENT.name) {
+        Ok(above) => above,
+        Err(error) => {
+            fail("its Identity Sources have no number to start above", &error);
+            return None;
+        }
+    };
     let publishing = match (
         registration.signer::<IdentitySourcesV1>().ok().flatten(),
         registration
@@ -600,6 +607,7 @@ fn compose(
             tokens,
             trust,
             published,
+            above,
         }),
         _ => {
             tracing::warn!(
@@ -813,13 +821,15 @@ fn seed_development(
 /// The Authority Plane's part in a backup and in a restore. A token is issued outside the mutation
 /// transaction, so its journal grows while a backup's barrier holds; the status lists' marks are
 /// written again at each signing of the same revocations (BUG-0206); and a restore starts it once
-/// `restore reconcile` replayed what it knew after the snapshot.
+/// `restore reconcile` replayed what it knew after the snapshot. Its Identity Sources are published
+/// above those of an Authority Plane this Host removed.
 pub const STORAGE: StorageRules = StorageRules {
     issued_outside_the_barrier_in_a_tenant: &["tokens/"],
     signed_again: &["data/lists/signed.json"],
     meanwhile: &[],
     awaits_reconcile: true,
     layouts: &[(crate::layout::SUBSYSTEM, crate::layout::VERSION)],
+    documents: &[crate::authority::PUBLISHED_DOCUMENT],
 };
 
 /// What the Authority Plane declares to the Host: the three artifacts it signs, the two key sets

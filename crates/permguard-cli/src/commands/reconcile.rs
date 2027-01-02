@@ -460,7 +460,7 @@ fn reconciled_shared(
                 let (fence, connected) = (fence.clone(), Arc::clone(&host.connected));
                 move |plane_id, published| {
                     fence
-                        .retire_space(&connected, plane_id, published)
+                        .retire_space(&connected, crate::backend::OWNERS, plane_id, published)
                         .map_err(|error| format!("{error:#}"))
                 }
             }),

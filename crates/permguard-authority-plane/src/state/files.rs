@@ -41,7 +41,7 @@ use permguard_core::identifier::Tenant;
 use permguard_host::operations::mutation::Applying;
 use permguard_host_core::ids::OperationId;
 use permguard_host_core::storage::dir::Dir;
-use permguard_host_core::storage::journal::{Journal, Options, Recovery};
+use permguard_host_core::storage::journal::{Frame, Journal, Options, Recovery, read_frames};
 use permguard_objects::cbor::Value;
 
 use super::{Item, Revised, StateError, Table, Written, applied, named, placed, tenants};
@@ -276,6 +276,35 @@ fn below(dir: &Dir, path: &str) -> Result<Dir, StateError> {
     at.ok_or_else(|| StateError::Unavailable("a table is named by its directory".to_owned()))
 }
 
+/// The table of the space's own state `frames` hold, its journal's.
+fn of_the_space<T: Item>(frames: Vec<Frame>) -> Result<State<T>, StateError> {
+    let mut state = State::default();
+    for frame in frames {
+        if frame.kind != FRAME_CHANGE {
+            return Err(StateError::Unavailable(format!(
+                "the journal holds a frame of kind {}",
+                frame.kind
+            )));
+        }
+        let change = Change::decode(&frame.payload)?;
+        if change.revision != state.revision + 1 {
+            return Err(StateError::Unavailable(format!(
+                "the journal at revision {} follows revision {}",
+                change.revision, state.revision
+            )));
+        }
+        let written = read_items(&change, None)?;
+        replay(
+            &mut state,
+            change.revision,
+            change.operation_id,
+            &[],
+            &written,
+        );
+    }
+    Ok(state)
+}
+
 impl<T: Item> FileTable<T> {
     /// Opens the table of the space's own state kept under `directory`, below `dir`, the space's
     /// `data/`, replaying its journal. A frame the replay cannot apply is corruption, never
@@ -287,31 +316,23 @@ impl<T: Item> FileTable<T> {
     ) -> Result<(Arc<Self>, Recovery), StateError> {
         let (journal, recovery) =
             Journal::open(below(dir, directory)?.subdir(JOURNAL, true)?, options)?;
-        let mut state = State::default();
-        for frame in journal.frames()? {
-            if frame.kind != FRAME_CHANGE {
-                return Err(StateError::Unavailable(format!(
-                    "the journal holds a frame of kind {}",
-                    frame.kind
-                )));
-            }
-            let change = Change::decode(&frame.payload)?;
-            if change.revision != state.revision + 1 {
-                return Err(StateError::Unavailable(format!(
-                    "the journal at revision {} follows revision {}",
-                    change.revision, state.revision
-                )));
-            }
-            let written = read_items(&change, None)?;
-            replay(
-                &mut state,
-                change.revision,
-                change.operation_id,
-                &[],
-                &written,
-            );
-        }
+        let state = of_the_space(journal.frames()?)?;
         Ok((Self::held(Journals::Space(journal), state), recovery))
+    }
+
+    /// Every item of the table of the space's own state kept under `directory`, below `data`, the
+    /// space's `data/`, as its journal says: none where the table never was. Nothing is made and
+    /// nothing repaired.
+    pub fn held_in(data: &std::path::Path, directory: &str) -> Result<Vec<T>, StateError> {
+        let mut dir = Dir::open(data)?;
+        for part in directory.split('/').chain([JOURNAL]) {
+            if !dir.subdirs()?.iter().any(|name| name == part) {
+                return Ok(Vec::new());
+            }
+            dir = dir.subdir(part, false)?;
+        }
+        let frames = read_frames(&dir)?;
+        Ok(of_the_space::<T>(frames)?.items.into_values().collect())
     }
 
     /// Opens the table of the tenants' data `directory`, below `dir`, the space's `data/`: each
@@ -628,6 +649,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch");
         Dir::open(&root).expect("a directory")
+    }
+
+    /// D-039: the revision of the Identity Sources last published is read from a stopped volume
+    /// with nothing made there, and refused when their journal does not read.
+    #[test]
+    fn the_last_document_is_read_from_a_stopped_volume() {
+        use crate::authority::{PUBLISHED_DIRECTORY, PUBLISHED_DOCUMENT, Published};
+
+        let data = scratch("last-document");
+        let last = || (PUBLISHED_DOCUMENT.last)(data.path());
+        assert_eq!(last(), Ok(0), "none was published");
+        assert!(data.subdirs().expect("read").is_empty(), "nothing was made");
+
+        let (table, _) =
+            FileTable::<Published>::open(&data, PUBLISHED_DIRECTORY, Options::default())
+                .expect("opens");
+        for revision in [3, 9] {
+            table
+                .change(
+                    None,
+                    vec![Written::put(Published {
+                        revision,
+                        issued_at: 1,
+                        compact: "signed".to_owned(),
+                    })],
+                    "test",
+                    1,
+                )
+                .expect("published");
+        }
+        assert_eq!(
+            crate::authority::last_published(table.as_ref()).expect("read"),
+            9
+        );
+        drop(table);
+        assert_eq!(last(), Ok(9));
+
+        let journal = data.path().join(PUBLISHED_DIRECTORY).join(JOURNAL);
+        let segment = std::fs::read_dir(&journal)
+            .expect("read")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .max_by_key(|path| std::fs::metadata(path).map_or(0, |held| held.len()))
+            .expect("a segment");
+        let mut bytes = std::fs::read(&segment).expect("read");
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0xff;
+        std::fs::write(&segment, bytes).expect("written");
+        last().expect_err("a journal that does not read");
     }
 
     /// The file backend keeps the contract's suite, both kinds of table.

@@ -107,7 +107,7 @@ is cut.
   1. With 0.4.4 running, export the Identity Sources and the identities, of `platform` and of each tenant, then the audit trails, and last the revoked Hosts.
   2. Annotate the claims of 0.4.4 with `helm.sh/resource-policy=keep`, and turn no workload off in this upgrade.
   3. Stop the Control Plane, or the all-in-one, and copy its volume: it is the only way back.
-  4. Take the Authority Plane off that volume with this version's `permguard host spaces remove`, never with that of 0.4.4.
+  4. Take the Authority Plane off that volume with this version's `permguard host spaces remove`, never with that of 0.4.4: this one keeps what the next Authority Plane of that Host publishes above.
   5. Upgrade with `--reset-then-reuse-values` or the release's own values file, and **neither `--wait` nor `--atomic`**, `--rollback-on-failure` in Helm 4: the new Authority Plane waits for a credential issued with the `host_id` it makes, and the second would roll the release back.
   6. Run `permguard authority bootstrap`, apply the exports without their `revision:`, and at once the revoked Hosts.
   7. On every Host that keeps its state, `permguard host --host <Host> authority trust --identity sha256:<fingerprint>`, with the fingerprint of the new Authority Plane's Host: until then that Host accepts no token.
@@ -250,6 +250,7 @@ is cut.
   `Declaration::holds_tenants` says which tenants the Host reports for it, `Declaration::spools` which gauge and bounds `spool_headroom` is judged by, and `Declaration::keeps_files_alone` that it runs on no shared backend.
   A Plane that has no space and declares what the Host holds in one is refused when it registers.
   `backup::Backups::open`, `backup::inventory`, `backup::verify` and `restore::awaiting` take the rules of the Planes the process knows; a space of any other is read strictly.
+  `StorageRules::documents` names the documents it publishes to other Hosts under a number each of them keeps, and `Registration::published_above` answers the number a space removed had reached.
 - **For Rust callers, a Plane that runs in no space may keep tables on `postgresql-s3`.**
   `permguard_host_postgres_s3::Plane` is `Owner`, what keeps tables there beside the Host, and `owners` is `schemas`; its `of` is `OwnerOf::Plane`, whose `kind` is `None` for such a Plane and `Some` of the kind it was before.
   Its `dormant` says when the Plane, though selected, has nothing to serve, `never_dormant` for one that always has, and its `needs` names the capabilities it keeps state with; `served` answers the owners a configuration serves, which `open_with` opens.
@@ -259,6 +260,7 @@ is cut.
 - **For Rust callers, the memberships and the streams are no longer the Host's on `postgresql-s3`.**
   What keeps them there is in two packages of their own, `permguard-membership-postgres` and `permguard-stream-postgres-s3`, and a binary hands each one's `OWNER` to `open_with` beside the Planes that name it in `needs`.
   A backend opened without them gives no memberships, task sessions, secrets of the spaces, hints nor received streams, and a Plane that asks for one does not start.
+  `Owner::published` says the number each document of its space was last published at, which a removal of the space keeps; `None` for an owner that publishes none.
   `Owner::stores` answers `Stores`, what the Planes are given apart from what the Host keeps to itself, and may fail.
   `Unpaused` has the field `left_out`, the tables that say what runs now and that no backup's manifest binds, and `SharedBackups::new` takes the owners.
   Its field `in_part` names the tables of which some rows alone are written past a backup's barrier, each an `InPart` that says of a row, and of when the backup started, whether it is one: `&[]` for an owner that has none.
@@ -394,12 +396,13 @@ is cut.
 - **On `postgresql-s3`, the objects of a space removed go once its removal is committed.**
   Before, they went first, and a crash between the two left a space whose rows named objects that were gone.
   A removal stopped before its objects went is finished by the same command, which answers the `plane_id` and how many `objects` it removed; so does the removal itself.
-- **A space added after a removal publishes its key sets above those of the space removed.**
-  Every Host keeps the epoch of each key set of its Authority Plane, by the Host that publishes it, and refuses a lower one as a rollback and the same one with other keys.
-  A new Authority Plane on a Host that had removed one began again at 1, so every Host that knew the first refused the keys of the second, and with them every token it signed.
-  The Host now keeps, with the registry of its spaces, the highest epoch each kind of key set reached, and a space added since starts above it.
+- **An Authority Plane added after one was removed is taken by every Host that knew the first.**
+  Every Host keeps the epoch of each key set of its Authority Plane and the revision of its Identity Sources, by the Host that publishes them, and refuses a lower one as a rollback and the same one with other content.
+  A new Authority Plane on a Host that had removed one began both again from the start, so those Hosts, its own first, refused its keys and its Identity Sources, and answered `503` to every token it signed.
+  The Host now keeps, with the registry of its spaces, the highest number each of them reached, and a space added since publishes above it.
   They are in `host/spaces.cbor` on a volume, in the table `permguard_floors` on `postgresql-s3`, and in the record of the removal as `published`, which `restore reconcile` replays.
-  A space whose key sets do not read is not removed, for what comes after it could not be numbered: restore the volume or the database first.
+  A space whose key sets or whose Identity Sources do not read is not removed, for what comes after it could not be numbered: restore the volume or the database first.
+  0.4.4 keeps no such number, so remove the space with this version.
 - **Every key of a revoked Host is denied, however many it registered.**
   A Host registers a new key at each renewal of a credential, and its keys were reported to the Authority Plane in one request.
   Past 1024 of them, or past the `limits.body_bytes` of the Authority Plane, the request was refused at every pass and none of the keys was denied: `the keys of a revoked Host are not reported yet`.

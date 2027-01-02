@@ -51,6 +51,8 @@ pub(super) struct Identified {
     pub(super) credentials: Vec<permguard_host::credential::SpaceCredential>,
     /// Each Plane under its key and in its space: several of one kind, each in its own.
     pub(super) placed: Vec<Placed>,
+    /// The highest number the spaces the Host removed published under each name.
+    pub(super) floors: permguard_host::spaces::Floors,
     pub(super) host: ServedSpace,
     pub(super) identity: Arc<permguard_host::identity::Identity>,
     pub(super) custodian: Arc<permguard_host::keys::custody::Custodian>,
@@ -205,6 +207,7 @@ impl Composition {
             pseudonymizer,
             credentials,
             placed,
+            floors: registry.floors().clone(),
             host: host_served,
             identity: host_identity,
             custodian,

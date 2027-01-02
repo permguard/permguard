@@ -460,6 +460,23 @@ pub fn state_dir(
         .subdir(DATA, true)
 }
 
+/// The directory `area` of the space `plane_id` on the volume at `root`, `None` when it is not
+/// there: nothing is made.
+pub(crate) fn area_held(
+    root: &std::path::Path,
+    plane_id: PlaneId,
+    area: &str,
+) -> Result<Option<permguard_host_core::storage::Dir>, permguard_host_core::storage::StorageError> {
+    let mut dir = permguard_host_core::storage::Dir::open(root)?;
+    for name in [DIRECTORY, &plane_id.to_string(), area] {
+        if !dir.subdirs()?.iter().any(|held| held == name) {
+            return Ok(None);
+        }
+        dir = dir.subdir(name, false)?;
+    }
+    Ok(Some(dir))
+}
+
 /// Removes the directories of `tenant` the Plane of `space` keeps on the volume at `root`,
 /// `data/tenants/<tenant>/` and `secrets/tenants/<tenant>/`, each whole: what deleting a tenant
 /// removes of a space (`req1-iam-community.md` Tenants on the volume, steps 3 and 6); the runs its

@@ -4,13 +4,14 @@
 //! What a Plane declares of its space for the backup, the restore and the removal of a space, which
 //! the Host does as a whole and which know no Plane.
 //!
-//! | Rule                                     | Read by                                          |
-//! | ---------------------------------------- | ------------------------------------------------ |
-//! | what its tenants' stores issue meanwhile | the backup's inventory, and its verification     |
-//! | what it signs again                      | the backup's verification                        |
-//! | what it writes while a backup is taken   | the backup's verification                        |
-//! | whether it awaits `restore reconcile`    | the restore for disaster recovery                |
-//! | the layouts it lays out                  | the start, and the removal of the space          |
+//! | Rule                                     | Read by                                            |
+//! | ---------------------------------------- | -------------------------------------------------- |
+//! | what its tenants' stores issue meanwhile | the backup's inventory, and its verification       |
+//! | what it signs again                      | the backup's verification                          |
+//! | what it writes while a backup is taken   | the backup's verification                          |
+//! | whether it awaits `restore reconcile`    | the restore for disaster recovery                  |
+//! | the layouts it lays out                  | the start, and the removal of the space            |
+//! | the documents it publishes to Hosts      | the removal of the space, and the next one's start |
 //!
 //! A rule holds in the spaces of its Plane alone: one Plane's never excuses a difference in
 //! another's. A space whose Plane declares nothing, or whose Plane this process does not know, is
@@ -42,6 +43,19 @@ pub struct StorageRules {
     /// each at the one version this build reads: one for every space of the Plane, so it goes with
     /// the last of them.
     pub layouts: &'static [(&'static str, u16)],
+    /// The documents it publishes to other Hosts under a number each of them keeps, refusing a
+    /// lower one: a space added after one was removed publishes above it ([`super::Floors`]).
+    pub documents: &'static [Document],
+}
+
+/// A document a Plane publishes to other Hosts under a number that only rises.
+#[derive(Debug, Clone, Copy)]
+pub struct Document {
+    /// The name its number is kept under, beside the kinds of the key sets.
+    pub name: &'static str,
+    /// The number it was last published at, 0 for never, as the space's `data/` on a volume holds
+    /// it, which is there. Reads only.
+    pub last: fn(&Path) -> Result<u64, String>,
 }
 
 /// Files of a space a writer outside the mutation transaction goes on writing while a backup's
@@ -165,6 +179,7 @@ pub mod testing {
                 meanwhile: &[],
                 awaits_reconcile: true,
                 layouts: &[("notes", 1)],
+                documents: &[],
             },
         )
     }

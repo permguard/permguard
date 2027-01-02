@@ -895,6 +895,7 @@ pub(crate) fn remove_space(
     };
     let removed = restore::remove_space(
         &host.connected,
+        crate::backend::OWNERS,
         ordered.as_deref().unwrap_or(host.mutations.as_ref()),
         plane_id,
         super::host::INITIATOR,

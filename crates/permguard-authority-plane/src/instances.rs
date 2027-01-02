@@ -297,6 +297,7 @@ fn parts(
     // The Authority Plane's space: its stores and its `security_seq` are the space's.
     let space = crate::state::postgres::space(database);
     let publishing = crate::authority::Publishing {
+        above: 0,
         published: Arc::new(PostgresTable::new(
             database.clone(),
             space,

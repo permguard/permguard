@@ -89,8 +89,22 @@ impl VolumeState<'_> {
 
 impl SpaceState for VolumeState<'_> {
     fn published(&self, space: &Space) -> Result<Floors, String> {
-        crate::keys::ring::files::published_in(self.root, space.plane_id())
-            .map_err(|error| format!("reading the keys it signed with: {error}"))
+        let mut floors = crate::keys::ring::files::published_in(self.root, space.plane_id())
+            .map_err(|error| format!("reading the keys it signed with: {error}"))?;
+        let documents = self.planes.of(space).documents;
+        if documents.is_empty() {
+            return Ok(floors);
+        }
+        let data = super::area_held(self.root, space.plane_id(), super::DATA)
+            .map_err(|error| format!("reading what it published: {error}"))?;
+        if let Some(data) = data {
+            for document in documents {
+                let last = (document.last)(data.path())
+                    .map_err(|error| format!("reading its `{}`: {error}", document.name))?;
+                floors.raise(document.name, last);
+            }
+        }
+        Ok(floors)
     }
 
     fn unlay(&self, space: &Space, left: &Spaces) -> Result<(), String> {

@@ -52,6 +52,7 @@ pub const PLANE: Owner = Owner {
         }],
         ..Unpaused::NONE
     },
+    published: None,
 };
 
 /// The Control Plane's stores, each made for the space it is of by its plane id: its catalog, its

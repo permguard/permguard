@@ -13,6 +13,8 @@ use permguard_core::identifier::Kind;
 use permguard_core::planes::discovery::plane_enabled;
 use permguard_database::schema::Schema;
 use permguard_host::backend::Outage;
+use permguard_host::spaces::Floors;
+use permguard_host_core::ids::PlaneId;
 
 use crate::Connected;
 use crate::import::{Import, Imported, Leaves};
@@ -40,6 +42,10 @@ pub struct Owner {
     pub left: Option<Leaves>,
     /// Its tables a backup's barrier does not pause.
     pub unpaused: Unpaused,
+    /// The number each document of its space was last published at to other Hosts, by the
+    /// document's name, as its tables hold it: what a volume's Plane says in its storage rules
+    /// (`permguard_host::spaces::rules::Document`). `None` for one that publishes none.
+    pub published: Option<fn(&Connected, PlaneId) -> Result<Floors>>,
 }
 
 /// The stores of an owner, by who finds them ([`permguard_host::backend::Shared`]).
@@ -170,6 +176,11 @@ pub fn served(config: &Config, owners: &[Owner]) -> Result<Vec<Owner>> {
 }
 
 impl Owner {
+    /// Whether the spaces of `kind` are its Plane's.
+    pub(crate) fn keeps(&self, kind: Kind) -> bool {
+        matches!(self.of, OwnerOf::Plane { kind: Some(of), .. } if of == kind)
+    }
+
     /// Whether it is a Plane's that `config` serves.
     fn plane_served(&self, config: &Config) -> bool {
         match self.of {
@@ -211,6 +222,7 @@ mod tests {
             import: None,
             left: None,
             unpaused: Unpaused::NONE,
+            published: None,
         }
     }
 

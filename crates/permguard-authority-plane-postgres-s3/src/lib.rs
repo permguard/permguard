@@ -44,7 +44,26 @@ pub const PLANE: Owner = Owner {
         left_out: &[],
         in_part: &[],
     },
+    published: Some(published),
 };
+
+/// The revision of the Identity Sources' document last published in the space `plane`, which
+/// neither opens nor lays out its store.
+fn published(
+    connected: &Connected,
+    plane: permguard_host_core::ids::PlaneId,
+) -> Result<permguard_host::spaces::Floors> {
+    use permguard_authority_plane::authority;
+    let table = permguard_authority_plane::state::postgres::PostgresTable::new(
+        connected.database.clone(),
+        plane,
+        authority::PUBLISHED_STORE,
+    );
+    let last = authority::last_published(&table)?;
+    let mut floors = permguard_host::spaces::Floors::default();
+    floors.raise(authority::PUBLISHED_DOCUMENT.name, last);
+    Ok(floors)
+}
 
 /// The Authority Plane's state, each store opened for its space by its plane id.
 fn stores(connected: &Connected, outage: &Outage) -> Result<Stores> {
