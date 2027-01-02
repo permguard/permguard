@@ -9,13 +9,14 @@
 //!
 //! | Step                                      | How                                                       |
 //! | ----------------------------------------- | --------------------------------------------------------- |
-//! | no assignment names the tenant, no source of it unretired | else `deletion_incomplete`: steps 1 and 5 come first; the deletion's own `gc.manage` aside |
+//! | no assignment names the tenant, no source of it unretired | else `deletion_incomplete`: steps 1 and 5 come first; the deletion's own `gc.manage` aside; judged again in the operation's turn |
 //! | each identity's deletion recorded         | a security mutation, `authority.identities.recorded`, so `restore reconcile` deletes it again |
 //! | every token of the tenant revoked         | `INVALID` in its status list, in the same operation       |
 //! | the tenant's identities gone              | with their assignments, whole                             |
 //! | the tenant's data at rest gone            | its identities' and its retired Identity Sources', on a volume its directories |
-//! | the tenant's tokens gone                  | once every one has expired: a revoked token's list entry is read from it; the lists stay the space's |
+//! | the tenant's tokens gone                  | once every one is a clock skew past its expiry, until when a Plane accepts it: a revoked token's list entry is read from it; the lists stay the space's |
 //!
+//! Every step is one operation's, in the turn of one change among the tokens ([`crate::issuing`]).
 //! The fixed tenants, `administration` and `application`, are never deleted. Run again, it finds
 //! nothing more to record or revoke, and forgets the tokens expired since: a run past the tenant's
 //! longest token removes everything.
@@ -28,15 +29,15 @@ use permguard_core::{ApiError, ErrorClass};
 use permguard_host::operations::mutation::Applied;
 use serde::{Deserialize, Serialize};
 
-use super::{Authority, ChangeError, Refusal, unavailable};
+use super::identity_sources::backend_failure;
+use super::{Authority, ChangeError, Refusal, failure, token_failure, unavailable};
 use crate::identities::{self, actions};
 use crate::identity_sources::SourceState;
-use crate::tokens;
 
 /// The operation that deletes a tenant's identities.
 const DELETE: &str = "authority.tenant.delete";
 
-/// What deleting a tenant's identities did.
+/// What deleting a tenant's identities did: nothing, of an operation found already made.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TenantRemoved {
     /// The identities deleted.
@@ -121,9 +122,11 @@ impl Authority {
         Ok((identities, tokens))
     }
 
-    /// Deletes `tenant`'s identities, as `by` asks: each identity's deletion recorded and every
-    /// token of the tenant revoked in one operation, then the tenant's tokens forgotten. The caller
-    /// checked [`Self::tenant_deletion_blocked`] under the deletion's right.
+    /// Deletes `tenant`'s identities, as `by` asks, in one operation and so in one turn: what blocks
+    /// it judged again, each identity's deletion recorded, every token of the tenant revoked, and
+    /// its rows and the tokens that ended removed. Whatever else is made of the tenant meanwhile is
+    /// made before the operation, and goes with it, or after it, and stays whole. `by` was admitted
+    /// under the deletion's right.
     pub fn delete_tenant(&self, tenant: Tenant, by: &str) -> Result<TenantRemoved, Refusal> {
         if tenant == Tenant::Platform {
             return Err(Refusal::Api(ApiError::new(
@@ -132,14 +135,8 @@ impl Authority {
                 format!("`{tenant}` is a fixed tenant: it is never deleted"),
             )));
         }
-        let now = self.now();
         let target = format!("tenant/{tenant}");
-        let removed = self
-            .identities
-            .of_tenant(tenant)
-            .map_err(unavailable)?
-            .len();
-        let (tokens_revoked, _) = self.transact(
+        let (removed, _) = self.transact(
             by,
             identities::DOMAIN,
             DELETE,
@@ -149,38 +146,46 @@ impl Authority {
             &target,
             || Ok::<(), ChangeError>(()),
             |applying| {
-                let (_, mut revoked) = self.remove_identities_of(applying, by, tenant, now)?;
+                if let Some(why) = self
+                    .tenant_deletion_blocked(tenant)
+                    .map_err(|refusal| failure(ChangeError::from(refusal)))?
+                {
+                    return Err(failure(ChangeError::Refused(ApiError::new(
+                        ErrorClass::Conflict,
+                        codes::iam::DELETION_INCOMPLETE,
+                        why,
+                    ))));
+                }
+                let now = self.now();
+                let (identities, mut revoked) =
+                    self.remove_identities_of(applying, by, tenant, now)?;
                 let rest = self.revoke(None, &|token| token.subject.tenant() == tenant, by, now)?;
                 revoked.count += rest.count;
-                let revision = self
-                    .identities
-                    .revision()
-                    .map_err(|error| super::failure(ChangeError::from(error)))?;
+                let revision = self.identities.revision().map_err(backend_failure)?;
+                // Nothing of the tenant is left to record: its identities and its retired sources
+                // go whole, its directories with them.
+                self.identities
+                    .remove_tenant(tenant)
+                    .map_err(backend_failure)?;
+                self.identity_sources
+                    .remove_tenant(tenant)
+                    .map_err(backend_failure)?;
+                let tokens_forgotten = self
+                    .registry
+                    .remove_tenant(tenant, now)
+                    .map_err(token_failure)?;
                 Ok(Applied {
                     revision,
                     target: Some(target.clone()),
-                    value: revoked.count,
+                    value: TenantRemoved {
+                        identities,
+                        tokens_revoked: revoked.count,
+                        tokens_forgotten,
+                    },
                 })
             },
-            |_| Ok(0),
+            |_| Ok(TenantRemoved::default()),
         )?;
-        // Nothing of the tenant is left to record: its identities and its retired sources go
-        // whole, its directories with them.
-        self.identities.remove_tenant(tenant).map_err(unavailable)?;
-        self.identity_sources
-            .remove_tenant(tenant)
-            .map_err(unavailable)?;
-        let tokens_forgotten =
-            self.registry
-                .remove_tenant(tenant, now)
-                .map_err(|error| match error {
-                    tokens::TokenError::Invalid(detail) => super::invalid(detail),
-                    other => unavailable(other.to_string()),
-                })?;
-        Ok(TenantRemoved {
-            identities: removed,
-            tokens_revoked,
-            tokens_forgotten,
-        })
+        Ok(removed)
     }
 }

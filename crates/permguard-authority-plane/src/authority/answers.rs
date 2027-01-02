@@ -64,6 +64,7 @@ macro_rules! answers_none {
 answers_none!(
     (),
     u64,
+    super::deletion::TenantRemoved,
     super::identities::Bootstrapped,
     super::fetched::Kept,
     crate::identity_sources::IdentitySource,

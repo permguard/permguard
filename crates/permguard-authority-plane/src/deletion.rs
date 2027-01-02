@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 
+use permguard_core::Refusal;
 use permguard_core::authz::Resource;
 use permguard_core::codes;
 use permguard_core::identifier::Tenant;
@@ -37,8 +38,21 @@ fn tenant_of(scope: &Resource) -> Result<Tenant, GcError> {
     permguard_host::gc::deleted_tenant(scope, crate::PLANE, "the Authority Plane")
 }
 
-fn failed(refusal: permguard_core::Refusal) -> GcError {
-    GcError::Failed(format!("{refusal:?}"))
+fn incomplete(why: String) -> GcError {
+    GcError::Refused {
+        code: codes::iam::DELETION_INCOMPLETE,
+        why,
+    }
+}
+
+fn failed(refusal: Refusal) -> GcError {
+    match refusal {
+        // Blocked since the run asked: judged again in the deletion's turn.
+        Refusal::Api(error) if error.code() == codes::iam::DELETION_INCOMPLETE => {
+            incomplete(error.message().to_owned())
+        }
+        refusal => GcError::Failed(format!("{refusal:?}")),
+    }
 }
 
 impl TenantJob {
@@ -50,10 +64,7 @@ impl TenantJob {
             .tenant_deletion_blocked(tenant)
             .map_err(failed)?
         {
-            return Err(GcError::Refused {
-                code: codes::iam::DELETION_INCOMPLETE,
-                why,
-            });
+            return Err(incomplete(why));
         }
         Ok(tenant)
     }

@@ -110,6 +110,9 @@ struct Pausing {
     reached: (Mutex<bool>, Condvar),
     /// Set to let the held read go on.
     released: (Mutex<bool>, Condvar),
+    /// Told once when a tenant's identities are about to be removed, which then waits
+    /// [`Self::HELD_FOR`].
+    removing: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 impl Pausing {
@@ -123,6 +126,7 @@ impl Pausing {
             armed: AtomicUsize::new(0),
             reached: (Mutex::new(false), Condvar::new()),
             released: (Mutex::new(false), Condvar::new()),
+            removing: Mutex::new(None),
         }
     }
 
@@ -214,6 +218,10 @@ impl IdentityDirectory for Pausing {
     }
 
     fn remove_tenant(&self, tenant: Tenant) -> Result<(), BackendError> {
+        if let Some(removing) = self.removing.lock().expect("lock").take() {
+            removing.send(()).expect("who waits for it");
+            std::thread::sleep(Self::HELD_FOR);
+        }
         self.inner.remove_tenant(tenant)
     }
 }
@@ -4164,7 +4172,10 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_identities_removed() {
     // Past the token's expiry, its tokens are forgotten and the tenant's directory removed.
     assert_eq!(
         registry
-            .remove_tenant(gone, theirs.expires_at)
+            .remove_tenant(
+                gone,
+                theirs.expires_at + permguard_host::authz::access_tokens::CLOCK_SKEW
+            )
             .expect("forgotten"),
         1
     );
@@ -4175,10 +4186,130 @@ fn sec_039_a_deleted_tenants_tokens_are_revoked_and_its_identities_removed() {
     assert_eq!(again, crate::authority::TenantRemoved::default());
 }
 
+/// A token of `subject`, as the tokens' store is asked for it.
+fn token_of(subject: &str) -> crate::tokens::TokenDraft {
+    crate::tokens::TokenDraft {
+        subject: crate::tokens::test_id(subject),
+        audience: crate::tokens::test_id(CP),
+        details: vec![AuthorizationDetail {
+            actions: std::iter::once("catalog.read".to_owned()).collect(),
+            selector: Selector::parse("plane/control/*").expect("a selector"),
+        }],
+        expires_at: now() + 600,
+        ..crate::tokens::TokenDraft::default()
+    }
+}
+
+/// SEC-039: what is created while a tenant is deleted is deleted with it or outlives the deletion
+/// whole. An identity of the tenant written, and given a token, as the tenant's rows are about to
+/// go, is held afterwards, since the rows go in the turn of the deletion and the identity's comes
+/// after it: no identity goes without its record, and no token stays valid without its identity.
+fn sec_039_an_identity_written_beside_its_tenants_deletion_is_never_half_deleted() {
+    let bench = bench("sec-039-beside");
+    let gone = Tenant::parse("5048293746102938").expect("a tenant");
+    let named = |name: &str| {
+        format!(
+            "permguard://acme.com/global/eu-west-1/{gone}/identity-pool/default/workload/{name}"
+        )
+    };
+    let (first, late) = (named("payroll"), named("late"));
+    bench.seed(identity(&first, &[]));
+    let registry = bench.authority.registry();
+    let theirs = registry.issue(token_of(&first), now()).expect("a token");
+
+    let (removing, removed) = std::sync::mpsc::channel();
+    *bench.identities.removing.lock().expect("lock") = Some(removing);
+    let given = std::thread::scope(|scope| {
+        let deleting = scope.spawn(|| bench.authority.delete_tenant(gone, "bench"));
+        removed.recv().expect("the rows are about to go");
+        bench.beside_a_change(|| bench.seed(identity(&late, &[])));
+        let given = registry.issue(token_of(&late), now()).expect("a token");
+        let deleted = deleting.join().expect("joined").expect("deleted");
+        assert_eq!((deleted.identities, deleted.tokens_revoked), (1, 1));
+        given
+    });
+    let status_of = |jti: &[u8; 16]| {
+        let token = registry.token(jti).expect("read").expect("held");
+        token.status
+    };
+    assert_eq!(status_of(&theirs.jti), crate::tokens::status::INVALID);
+    assert_eq!(status_of(&given.jti), crate::tokens::status::VALID);
+    let held: Vec<String> = bench
+        .authority
+        .identities()
+        .of_tenant(gone)
+        .expect("read")
+        .into_iter()
+        .map(|identity| identity.identifier.to_string())
+        .collect();
+    assert_eq!(held, [late], "the identity whose token is valid");
+}
+
+#[test]
+fn sec_039_an_identity_written_beside_its_tenants_deletion_is_never_half_deleted_on_a_volume() {
+    sec_039_an_identity_written_beside_its_tenants_deletion_is_never_half_deleted();
+}
+
+/// SEC-039, D-089: what blocks a tenant's deletion is judged again in the deletion's turn. A source
+/// of the tenant made active once the deletion was asked refuses it, `deletion_incomplete`, and
+/// nothing is removed: neither the source, which nobody retired, nor the identities.
+fn sec_039_what_blocks_a_tenants_deletion_is_judged_in_its_turn() {
+    let bench = bench("sec-039-judged");
+    let gone = Tenant::parse("5048293746102938").expect("a tenant");
+    let payroll = format!(
+        "permguard://acme.com/global/eu-west-1/{gone}/identity-pool/default/workload/payroll"
+    );
+    bench.seed(identity(&payroll, &[]));
+    let registry = bench.authority.registry();
+    let theirs = registry.issue(token_of(&payroll), now()).expect("a token");
+    assert_eq!(
+        bench.authority.tenant_deletion_blocked(gone).expect("read"),
+        None
+    );
+    bench.trust(&x509_source(gone, "payroll-ca", &bench.ca));
+    let refused = bench
+        .authority
+        .delete_tenant(gone, "bench")
+        .expect_err("a source of it is active");
+    let Refusal::Api(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(refused.code(), codes::iam::DELETION_INCOMPLETE);
+    assert!(refused.message().contains("payroll-ca"), "{refused:?}");
+    let sources = bench.authority.identity_sources().of_tenant(gone);
+    assert_eq!(sources.expect("read").len(), 1);
+    let identities = bench.authority.identities().of_tenant(gone);
+    assert_eq!(identities.expect("read").len(), 1);
+    let token = registry.token(&theirs.jti).expect("read").expect("held");
+    assert_eq!(token.status, crate::tokens::status::VALID);
+}
+
+#[test]
+fn sec_039_what_blocks_a_tenants_deletion_is_judged_in_its_turn_on_a_volume() {
+    sec_039_what_blocks_a_tenants_deletion_is_judged_in_its_turn();
+}
+
 /// SEC-042 (`req1-iam-community.md` One semantics on both backends): these security tests again,
 /// unchanged, with the bench's state on `postgresql-s3`; not the two that read the volume's
 /// directories (`arch_005_and_sec_011_…`, `sec_039_…`).
 mod sec_042_on_postgresql {
+    #[test]
+    fn sec_039_an_identity_written_beside_its_tenants_deletion_is_never_half_deleted_on_postgresql()
+    {
+        crate::bench::on_postgresql(
+            "sec_039_an_identity_written_beside_its_tenants_deletion_is_never_half_deleted_on_postgresql",
+            super::sec_039_an_identity_written_beside_its_tenants_deletion_is_never_half_deleted,
+        );
+    }
+
+    #[test]
+    fn sec_039_what_blocks_a_tenants_deletion_is_judged_in_its_turn_on_postgresql() {
+        crate::bench::on_postgresql(
+            "sec_039_what_blocks_a_tenants_deletion_is_judged_in_its_turn_on_postgresql",
+            super::sec_039_what_blocks_a_tenants_deletion_is_judged_in_its_turn,
+        );
+    }
+
     #[test]
     fn a_certificate_is_proved_by_an_active_source_and_a_workload_only_while_it_is_held_on_postgresql()
      {

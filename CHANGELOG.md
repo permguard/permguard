@@ -384,6 +384,9 @@ is cut.
   A document past 1 MiB was refused by the command itself; it now reads 64 MiB, and the Authority Plane judges the rest.
 - **Over gRPC, `limits.body_bytes` is what one request of the Authority Plane takes.**
   Set above 4 MiB, it was followed over HTTP alone.
+- **A tenant's deletion on the Authority Plane is one operation.**
+  An identity of the tenant made while `gc tenant run` worked could lose its row with no record while its token stayed valid, and a source made active meanwhile went with the retired ones.
+  What is made meanwhile is now deleted with the tenant and recorded, or comes after and stays; a source or an assignment that blocks the deletion refuses it, `deletion_incomplete`, at whatever moment it was made.
 - **On `postgresql-s3`, a node that is lost stops no other for more than half a minute.**
   What its connections held, the turn of a change or of a token among it, stayed held until the database server's own keepalive noticed, two hours later by default on Linux, and every Authority Plane of the database refused changes, or tokens, meanwhile.
   Every connection now asks the server to watch its client, as a connection that holds a scope did.
