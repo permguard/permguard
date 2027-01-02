@@ -113,7 +113,7 @@ is cut.
   `audit::Engine::open`, `Mutations::open_offline` and what a shared backend opens offline take the registry.
   `audit::REGISTRY` holds the Host's own actions, and `permguard_host::membership::registry()` adds those of the memberships.
   An engine refuses an action its registry does not hold.
-  A shared backend gives the memberships' store among its handles, as `permguard_host::membership::store::SharedMembers`, and not as a field of `backend::Shared`.
+  A shared backend gives the memberships' store and the secrets of the spaces among its handles, as `permguard_host::membership::store::SharedMembers` and `permguard_host::secrets::SharedSecrets`, and not as fields of `backend::Shared`.
 - **For Rust callers, the Host asks its memberships through what they answer it.**
   A key bundle is built from `keys::bundle::BundledPeers`, a peer is proved by `identity::prover::PeerProver`, and a reset of the identity settles what `api::reset::ResetPart` holds.
   `keys::bundle::Source` has `peers` in place of `memberships`, `ProvedPeer` is in `permguard_host::identity::prover`, and `peer_address` is `permguard_core::peer`'s alone.

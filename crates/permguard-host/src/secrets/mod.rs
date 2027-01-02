@@ -37,6 +37,7 @@ use zeroize::Zeroizing;
 use permguard_core::domains::{digest, kdf as purposes};
 use permguard_core::identifier::{HostId, Tenant, Uuid, ZoneId};
 use permguard_core::{SecretRef, SecretStore};
+use permguard_host_core::ids::PlaneId;
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::crypto::kdf::{self, KEY_LEN, MIN_ROOT_LEN};
 
@@ -477,6 +478,15 @@ impl ZoneTuple {
     pub(crate) fn named(&self) -> String {
         format!("{}/{}", self.tenant, self.path().join("/"))
     }
+}
+
+/// The secrets of the spaces on a backend that is not a volume: what the composition finds among
+/// [`crate::backend::Shared::host_handles`].
+pub struct SharedSecrets {
+    /// A space's secrets, sealed by what seals the Host's secrets and made for its plane id: every
+    /// row names it and its tenant (`req1-iam-community.md` Tenants on the volume, Every backend).
+    /// Made once the identity is open, since the seal binds its `host_id`.
+    pub space: Box<dyn Fn(Arc<sealed::Sealer>, PlaneId) -> Arc<dyn SpaceSecrets> + Send + Sync>,
 }
 
 /// The store of one space's secrets, by tenant (`req1-iam-community.md` Files on the volume,

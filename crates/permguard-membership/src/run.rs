@@ -32,7 +32,7 @@ use permguard_host::composition::{
 use permguard_host::inventory::{Followed, Membership};
 use permguard_host::membership::Sides;
 use permguard_host::membership::member::Connector;
-use permguard_host::secrets::{Coordinator, SpaceSecrets};
+use permguard_host::secrets::{Coordinator, SharedSecrets, SpaceSecrets};
 use permguard_host::streams::Retention;
 use permguard_host::tasks::contracts::Contracts;
 use permguard_host::tasks::watch::Hub;
@@ -297,7 +297,10 @@ fn open(host: &HostState<'_>) -> Result<Memberships> {
                         .map_err(anyhow::Error::msg)
                         .context("sealing the spaces' secrets")?,
                 );
-                Box::new(move |plane_id| Ok((shared.secrets)(Arc::clone(&sealer) as _, plane_id)))
+                let kept = shared
+                    .host_handle::<SharedSecrets>()
+                    .context("the shared backend keeps no secrets of its spaces")?;
+                Box::new(move |plane_id| Ok((kept.space)(Arc::clone(&sealer), plane_id)))
             }
         };
         sides

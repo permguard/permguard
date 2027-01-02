@@ -34,6 +34,7 @@ use permguard_host::registration::store::{
     SharedRegistrations, VolumeRegistered, VolumeRegistrations,
 };
 use permguard_host::restore::VolumeRestore;
+use permguard_host::secrets::SharedSecrets;
 use permguard_host::secrets::files::{FileSpaceSecrets, FileWitnesses};
 use permguard_host::spaces::VolumeSpaces;
 use permguard_host::spaces::rules::PlaneRules;
@@ -123,9 +124,6 @@ pub(super) fn backend(root: &Path) -> Shared {
             time: Arc::clone(&time),
         }),
         witnesses: Arc::new(FileWitnesses::open(volume).expect("the witnesses")),
-        secrets: Box::new(move |_, space| {
-            Arc::new(FileSpaceSecrets::open(volume, space).expect("the space's secrets"))
-        }),
         versions: Arc::new(FileVersionWitnesses::new(volume.root())),
         held: Arc::new(FileHeld::open(volume).expect("what is held of the authority")),
         bootstrap: Arc::new(FileBootstrap::open(volume).expect("the bootstrap commitment")),
@@ -179,6 +177,11 @@ pub(super) fn backend(root: &Path) -> Shared {
                     .map_err(|error| error.to_string())
             }))),
             Arc::new(SharedSessions(Arc::new(|_| Arc::new(Alone) as _))),
+            Arc::new(SharedSecrets {
+                space: Box::new(move |_, space| {
+                    Arc::new(FileSpaceSecrets::open(volume, space).expect("the space's secrets"))
+                }),
+            }),
             Arc::new(ShippedState(Arc::new(VolumeShipped::new(volume.root())))),
             Arc::new(Relayed(Arc::new(Alone))),
             Arc::new(ArrivalsRelayed(Arc::new(Alone))),

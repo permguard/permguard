@@ -25,6 +25,7 @@ use permguard_host::membership::registrations::RegistrationSlot;
 use permguard_host::membership::store::SharedMembers;
 use permguard_host::membership::task::SharedSessions;
 use permguard_host::registration::store::SharedRegistrations;
+use permguard_host::secrets::SharedSecrets;
 use permguard_host::tasks::contracts::ContractRole;
 use permguard_host::tasks::local::LOCAL_TASK;
 use permguard_host::tasks::watch::Relayed;
@@ -291,6 +292,10 @@ async fn no_plane_reaches_what_the_host_keeps_on_a_shared_backend() {
             (
                 "SharedSessions",
                 plane.extension::<SharedSessions>().is_some(),
+            ),
+            (
+                "SharedSecrets",
+                plane.extension::<SharedSecrets>().is_some(),
             ),
             ("ShippedState", plane.extension::<ShippedState>().is_some()),
             ("Relayed", plane.extension::<Relayed>().is_some()),

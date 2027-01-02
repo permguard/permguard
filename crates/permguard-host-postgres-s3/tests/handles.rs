@@ -17,6 +17,7 @@ use permguard_host::jobs::Jobs;
 use permguard_host::membership::store::SharedMembers;
 use permguard_host::membership::task::SharedSessions;
 use permguard_host::registration::store::SharedRegistrations;
+use permguard_host::secrets::SharedSecrets;
 use permguard_host::standing::testing::{ANOTHER, entry, joined};
 use permguard_host::standing::{SharedEntries, of_space};
 use permguard_host::tasks::watch::Relayed;
@@ -47,6 +48,7 @@ fn a_plane_is_handed_nothing_of_the_hosts_on_postgresql_and_s3() {
     of_the_host::<SharedMembers>(&backend);
     of_the_host::<SharedEntries>(&backend);
     of_the_host::<SharedSessions>(&backend);
+    of_the_host::<SharedSecrets>(&backend);
     of_the_host::<ShippedState>(&backend);
     of_the_host::<Relayed>(&backend);
     of_the_host::<ArrivalsRelayed>(&backend);

@@ -24,7 +24,6 @@ pub(crate) const CLOCK_MARK: &str = "host";
 pub fn shared(connected: &Connected, owners: &[Owner]) -> Result<Shared> {
     let database = connected.database.clone();
     let home = claim_home(&database, &connected.bucket)?;
-    let secrets = database.clone();
     let mutations = database.clone();
     let outage = permguard_host::backend::Outage::default();
     let held_off = outage.clone();
@@ -52,15 +51,6 @@ pub fn shared(connected: &Connected, owners: &[Owner]) -> Result<Shared> {
         witnesses: Arc::new(permguard_host_postgres::witnesses::PostgresWitnesses::new(
             database.clone(),
         )),
-        secrets: Box::new(move |sealer, plane_id| {
-            Arc::new(
-                permguard_host_postgres::space_secrets::PostgresSpaceSecrets::new(
-                    secrets.clone(),
-                    sealer,
-                    plane_id,
-                ),
-            )
-        }),
         versions: Arc::new(
             permguard_host_postgres::witnesses::PostgresVersionWitnesses::new(database.clone()),
         ),
@@ -226,6 +216,21 @@ fn host_handles(connected: &Connected, instance: &str) -> Result<Vec<Handle>> {
                 }
             },
         ))),
+        // Each space's secrets, its tenants' zone roots and delivered keys, sealed for this Host.
+        Arc::new(permguard_host::secrets::SharedSecrets {
+            space: {
+                let database = database.clone();
+                Box::new(move |sealer, plane_id| {
+                    Arc::new(
+                        permguard_host_postgres::space_secrets::PostgresSpaceSecrets::new(
+                            database.clone(),
+                            sealer,
+                            plane_id,
+                        ),
+                    )
+                })
+            },
+        }),
         // What the Audit Plane acknowledged of the Host's trails, one row every instance
         // reads, written under the Host's lease (Audit Plane, Kept first).
         Arc::new(permguard_host::audit::ship::ShippedState(Arc::new(
