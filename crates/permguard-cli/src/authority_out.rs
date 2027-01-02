@@ -72,10 +72,10 @@ const IDENTITY_LABELS: usize = 14;
 /// The width of the labels of a source's lines, `max_lifetime:` and two spaces.
 const SOURCE_LABELS: usize = 15;
 /// The width of the labels of the other lines.
-const LABELS: usize = 13;
+pub(crate) const LABELS: usize = 13;
 
 /// `label:` padded to `width`, then `value`.
-fn field(out: &mut dyn Write, width: usize, label: &str, value: &str) -> io::Result<()> {
+pub(crate) fn field(out: &mut dyn Write, width: usize, label: &str, value: &str) -> io::Result<()> {
     let label = format!("{label}:");
     writeln!(out, "{label:<width$}{}", printable(value))
 }
@@ -171,7 +171,7 @@ fn counted(n: u64, one: &str) -> String {
 }
 
 /// `items`, comma separated; `none` when there is none.
-fn joined(items: &[String]) -> String {
+pub(crate) fn joined(items: &[String]) -> String {
     if items.is_empty() {
         "none".to_owned()
     } else {
@@ -1205,18 +1205,6 @@ impl Terminal for PlanView {
             writeln!(out, "{:LABELS$}{}", "", printable(&approval))?;
         }
         Ok(())
-    }
-}
-
-/// `bootstrap`: the sources and identities the bundle applied, and the revision it left.
-pub(crate) struct BootstrappedView(pub(crate) permguard_authority_plane::authority::Bootstrapped);
-
-impl Terminal for BootstrappedView {
-    fn terminal(&self, out: &mut dyn Write) -> io::Result<()> {
-        let bootstrapped = &self.0;
-        field(out, LABELS, "sources", &joined(&bootstrapped.sources))?;
-        field(out, LABELS, "identities", &joined(&bootstrapped.identities))?;
-        field(out, LABELS, "revision", &bootstrapped.revision.to_string())
     }
 }
 

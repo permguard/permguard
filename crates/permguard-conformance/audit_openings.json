@@ -1,13 +1,13 @@
 [
   {
-    "source": "crates/permguard-cli/src/commands/authority.rs",
-    "within": "bootstrap",
+    "source": "crates/permguard-cli/src/commands/authority/bootstrap.rs",
+    "within": "run",
     "call": "Mutations::open_offline_as",
     "registry": "permguard_host::membership::registry()"
   },
   {
-    "source": "crates/permguard-cli/src/commands/authority.rs",
-    "within": "bootstrap",
+    "source": "crates/permguard-cli/src/commands/authority/bootstrap.rs",
+    "within": "run",
     "call": "offline_engine",
     "registry": "permguard_host::membership::registry()"
   },
