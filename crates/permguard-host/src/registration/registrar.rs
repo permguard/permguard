@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 use super::keys::CredentialKey;
 use super::record::{Enrollment, Generation, Registration};
 use super::report::{KeyReport, ReportedRegistration};
+use super::revocations::Revoked;
 use crate::composition::MutationHandle;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{
@@ -1038,33 +1039,46 @@ impl Registrar {
         &self.mutations
     }
 
-    /// The keys of every revoked Host not yet acknowledged by the Authority Plane, by `host_id`.
-    pub fn pending_reports(&self) -> Result<Vec<(HostId, KeyReport)>, Refusal> {
+    /// The keys of every revoked Host to report, by `host_id`: those the Authority Plane has not
+    /// acknowledged, and those `listed`, what it lists now, shows it does not deny: the Host is
+    /// there and one of its keys is not. So an Authority Plane that starts with new state, where
+    /// another acknowledged them, denies them too, once the Host is revoked there
+    /// (ISO-017, `req-005-plane-isolation.md`). A Host that registered no key has none to report.
+    pub fn pending_reports(&self, listed: &Revoked) -> Result<Vec<(HostId, KeyReport)>, Refusal> {
         let registry = self.registry()?;
-        registry
-            .hosts
-            .iter()
-            .filter(|(_, host)| host.revoked_at.is_some() && !host.reported)
-            .map(|(host_id, host)| {
-                let registrations = registry
-                    .credentials
-                    .values()
-                    .filter(|held| &held.host_id == host_id)
-                    .map(|held| ReportedRegistration {
-                        registration: held.registration.clone(),
-                        credential: held.credential.clone(),
-                    })
-                    .collect();
-                Ok((
-                    *host_id,
-                    KeyReport {
-                        host: host.identifier.clone(),
-                        enrollment: host.enrollment.clone(),
-                        registrations,
-                    },
-                ))
-            })
-            .collect()
+        let hosts: BTreeSet<&PermguardId> = listed.hosts.iter().collect();
+        let denied: BTreeSet<&str> = listed.keys.iter().map(String::as_str).collect();
+        let mut pending = Vec::new();
+        for (host_id, host) in &registry.hosts {
+            if host.revoked_at.is_none() || (host.reported && !hosts.contains(&host.identifier)) {
+                continue;
+            }
+            let held: Vec<_> = registry
+                .credentials
+                .iter()
+                .filter(|(_, held)| &held.host_id == host_id)
+                .collect();
+            if held.is_empty()
+                || (host.reported && held.iter().all(|(key, _)| denied.contains(key.as_str())))
+            {
+                continue;
+            }
+            pending.push((
+                *host_id,
+                KeyReport {
+                    host: host.identifier.clone(),
+                    enrollment: host.enrollment.clone(),
+                    registrations: held
+                        .into_iter()
+                        .map(|(_, held)| ReportedRegistration {
+                            registration: held.registration.clone(),
+                            credential: held.credential.clone(),
+                        })
+                        .collect(),
+                },
+            ));
+        }
+        Ok(pending)
     }
 
     /// The Authority Plane acknowledged the report of `host_id`'s keys.

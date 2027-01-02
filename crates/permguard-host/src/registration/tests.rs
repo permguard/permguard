@@ -23,6 +23,7 @@ use super::keys::CredentialKey;
 use super::record::{Body, Countersigner, Enrollment, Generation, Registration};
 use super::registrar::{Caller, Registrar};
 use super::report::{self, KeyReport, KeyReports};
+use super::revocations::Revoked;
 use super::store::{VolumeRegistered, VolumeRegistrations};
 use crate::composition::MutationHandle;
 use crate::first_contact::SigningCredential;
@@ -952,28 +953,42 @@ async fn sec_003_a_revoked_host_and_its_instances_can_no_longer_register_join_or
         .refuse
         .store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
-        report::send(&coordinator.registrar, &authority, &operator)
-            .await
-            .expect("a pass"),
+        report::send(
+            &coordinator.registrar,
+            &authority,
+            &operator,
+            &Revoked::default()
+        )
+        .await
+        .expect("a pass"),
         0
     );
     assert_eq!(
-        coordinator.registrar.pending_reports().expect("read").len(),
+        coordinator
+            .registrar
+            .pending_reports(&Revoked::default())
+            .expect("read")
+            .len(),
         1
     );
     authority
         .refuse
         .store(false, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
-        report::send(&coordinator.registrar, &authority, &operator)
-            .await
-            .expect("a pass"),
+        report::send(
+            &coordinator.registrar,
+            &authority,
+            &operator,
+            &Revoked::default()
+        )
+        .await
+        .expect("a pass"),
         1
     );
     assert!(
         coordinator
             .registrar
-            .pending_reports()
+            .pending_reports(&Revoked::default())
             .expect("read")
             .is_empty()
     );
@@ -984,6 +999,103 @@ async fn sec_003_a_revoked_host_and_its_instances_can_no_longer_register_join_or
             .unwrap_or_else(PoisonError::into_inner),
         BTreeSet::from([space.key.thumbprint().to_owned()])
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// ISO-017 (`req-005-plane-isolation.md`): an Authority Plane that starts with new state lists a
+/// revoked Host once it is revoked there, and none of its keys: the coordinator that had them
+/// acknowledged by another reports them again, and stops once they are listed. To one that does
+/// not list the Host nothing is sent: it denies the keys of a Host it revoked itself.
+#[tokio::test]
+async fn iso_017_a_revoked_host_is_reported_to_an_authority_plane_that_does_not_list_its_keys() {
+    let root = scratch("reported-again");
+    let host = TestHost::new(root.join("host"));
+    let coordinator = TestCoordinator::new(root.join("coordinator"));
+    let space = data_space(&host);
+    let data = RingKey(
+        Arc::clone(&host.data),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
+    enroll(&coordinator, &host);
+    let challenge = coordinator
+        .registrar
+        .challenge(&asker(), NOW)
+        .expect("a challenge");
+    let (first, signers) = body(
+        &host,
+        &space,
+        &[&data],
+        Generation::Claim(1),
+        None,
+        challenge,
+    );
+    let first = signed(&host, &space, first, &signers);
+    register(&coordinator, &space, &first, &Live::default(), NOW).expect("registered");
+    // A Host that registered no key: revoked too, and there is nothing to report of it.
+    let bare = TestHost::new(root.join("bare"));
+    enroll(&coordinator, &bare);
+
+    let operator = principal(&format!(
+        "{ORG}/platform/identity-pool/default/identity/mario"
+    ));
+    for host in [&host, &bare] {
+        coordinator
+            .registrar
+            .revoke_host(&operator, &host.identity.host_id(), NOW)
+            .expect("revoked");
+    }
+    let listed = |hosts: &[&TestHost], keys: &[&str]| Revoked {
+        hosts: hosts.iter().map(|host| host.host_identifier()).collect(),
+        keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+    };
+    let key = space.key.thumbprint();
+    let denied = |authority: &AuthorityPlane| {
+        authority
+            .denied
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    };
+    let pending = coordinator
+        .registrar
+        .pending_reports(&Revoked::default())
+        .expect("read");
+    assert_eq!(pending.len(), 1, "a Host with no key has nothing to report");
+    let (old, new) = (AuthorityPlane::default(), AuthorityPlane::default());
+    for (authority, listed, sent, why) in [
+        (&old, listed(&[&host, &bare], &[]), 1, "never reported"),
+        (&old, listed(&[&host, &bare], &[key]), 0, "listed"),
+        (
+            &new,
+            listed(&[], &[]),
+            0,
+            "another, before it revokes the Host",
+        ),
+        (
+            &new,
+            listed(&[&host, &bare], &[]),
+            1,
+            "another, which lists no key",
+        ),
+        (&new, listed(&[&host, &bare], &[key]), 0, "listed there too"),
+        (
+            &new,
+            listed(&[&host, &bare], &[key]),
+            0,
+            "and no more after",
+        ),
+    ] {
+        assert_eq!(
+            report::send(&coordinator.registrar, authority, &operator, &listed)
+                .await
+                .expect("a pass"),
+            sent,
+            "{why}"
+        );
+    }
+    for authority in [&old, &new] {
+        assert_eq!(denied(authority), BTreeSet::from([key.to_owned()]));
+    }
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -1125,6 +1237,7 @@ async fn sec_027_every_registration_change_takes_the_next_security_seq_of_the_co
         &coordinator.registrar,
         &AuthorityPlane::default(),
         &operator,
+        &Revoked::default(),
     )
     .await
     .expect("sent");

@@ -78,7 +78,7 @@ impl Learning for Learns {
         );
         let mut changed = suspended.hosts + suspended.memberships;
         if let Some(registrations) = self.registrations.get() {
-            let revoked = registrations
+            let here = registrations
                 .learn(revoked, initiator)
                 .map_err(|refusal| refusal.reason)?;
             let reported = runtime
@@ -86,14 +86,15 @@ impl Learning for Learns {
                     registrations.registrar(),
                     &Reporting(authority),
                     initiator,
+                    revoked,
                 ))
                 .map_err(|refusal| refusal.reason)?;
             learnt.push_str(&format!(
                 "; {} Hosts and {} keys revoked for the registrations here, {reported} reports \
                  acknowledged",
-                revoked.hosts, revoked.keys
+                here.hosts, here.keys
             ));
-            changed += revoked.hosts + revoked.keys + reported;
+            changed += here.hosts + here.keys + reported;
         }
         Ok((changed > 0).then_some(learnt))
     }

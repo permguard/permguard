@@ -190,7 +190,7 @@ fn sec_042_a_control_planes_registrations_hold_across_its_instances_on_postgresq
     assert_eq!(
         second_instance
             .registrar()
-            .pending_reports()
+            .pending_reports(&Revoked::default())
             .expect("read")
             .len(),
         1,

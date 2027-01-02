@@ -9,6 +9,9 @@
 //!              ◀── acknowledged: the keys denied ── retried until it is; pending meanwhile
 //! ```
 //!
+//! Acknowledged, they go again only to an Authority Plane that lists the Host and not its keys: one
+//! that started with new state since.
+//!
 //! | The Authority Plane denies a key only                                           | Here               |
 //! | ------------------------------------------------------------------------------- | ------------------ |
 //! | for a Host it revoked itself                                                    | its caller's check |
@@ -30,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use super::keys::CredentialKey;
 use super::record::{Enrollment, Registration};
 use super::registrar::Registrar;
+use super::revocations::Revoked;
 use crate::refusal::Refusal;
 
 /// The most registrations one report carries.
@@ -127,15 +131,17 @@ pub trait KeyReports: Send + Sync {
     fn report<'a>(&'a self, report: &'a KeyReport) -> BoxFuture<'a, Result<(), Refusal>>;
 }
 
-/// Sends every report `registrar` holds pending: each acknowledged is marked so, each refused or
-/// unanswered stays pending and goes again at the next pass. Answers how many were acknowledged.
+/// Sends every report `registrar` holds pending for an Authority Plane that lists `listed`: each
+/// acknowledged is marked so, each refused or unanswered stays pending and goes again at the next
+/// pass. Answers how many were acknowledged.
 pub async fn send(
     registrar: &Registrar,
     link: &dyn KeyReports,
     reporter: &Principal,
+    listed: &Revoked,
 ) -> Result<usize, Refusal> {
     let mut acknowledged = 0;
-    for (host_id, report) in registrar.pending_reports()? {
+    for (host_id, report) in registrar.pending_reports(listed)? {
         match link.report(&report).await {
             Ok(()) => {
                 registrar.reported(reporter, &host_id)?;

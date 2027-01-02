@@ -53,6 +53,7 @@ impl Learning for Learns {
                 self.0.registrar(),
                 &Reporting(authority),
                 initiator,
+                revoked,
             ))
             .map_err(|refusal| refusal.reason)?;
         Ok((learnt.hosts + learnt.keys + reported > 0).then(|| {

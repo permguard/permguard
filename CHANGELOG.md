@@ -375,6 +375,10 @@ is cut.
   The fence of a tenant stays a difference: a Control Plane writes it when a Data Plane mirrors a tenant for the first time or acknowledges a fence that changed, and a backup taken across that is taken again.
 - **A verification a member satisfies while a backup is taken is consumed at its next session.**
   Its document was removed under the barrier, so the snapshot did not hold what the manifest binds.
+- **The keys of a revoked Host are reported again to an Authority Plane that does not deny them.**
+  A Control or Audit Plane reported them once, and an Authority Plane that started with new state since never denied them: such a key got a token.
+  They are reported again while the Authority Plane lists the Host as revoked and one of its keys not as denied.
+  A revoked Host that had registered no key is no longer reported, which was refused, and logged, at every pass.
 - **A file a command writes with `--out` is whole on the disk before the command says so, and a failed one leaves nothing.**
   No command asked the disk before it answered, so a power cut could leave an empty or a partial file after a success; `restore plan` and `host identity reset plan` left a partial one after a full disk.
   Every `--out` goes through one writer now: the name is taken first, before the command asks for anything, and the whole file takes its place once it is flushed.

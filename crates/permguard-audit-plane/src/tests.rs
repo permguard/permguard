@@ -2331,7 +2331,11 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
         .expect_err("a revoked Host registers nothing");
     assert_eq!(refused.code(), codes::common::FORBIDDEN);
 
-    let pending = world.plane.registrar().pending_reports().expect("read");
+    let pending = world
+        .plane
+        .registrar()
+        .pending_reports(&Revoked::default())
+        .expect("read");
     assert_eq!(pending.len(), 1);
     let (_, held) = &pending[0];
     assert_eq!(held.host, host_identifier);
@@ -2363,7 +2367,14 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let send = || runtime.block_on(report::send(world.plane.registrar(), &link, &initiator));
+    let send = || {
+        runtime.block_on(report::send(
+            world.plane.registrar(),
+            &link,
+            &initiator,
+            &Revoked::default(),
+        ))
+    };
     assert_eq!(send().expect("sent"), 0, "unanswered: still pending");
     assert_eq!(send().expect("sent"), 1, "acknowledged");
     assert_eq!(send().expect("sent"), 0, "nothing pending");

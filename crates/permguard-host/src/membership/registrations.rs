@@ -1015,9 +1015,14 @@ mod tests {
         assert_eq!(code(&refused), codes::common::FORBIDDEN);
 
         let authority = Acknowledging::default();
-        let acknowledged = report::send(coordinating.control.registrar(), &authority, &reporter)
-            .await
-            .expect("sent");
+        let acknowledged = report::send(
+            coordinating.control.registrar(),
+            &authority,
+            &reporter,
+            &Revoked::default(),
+        )
+        .await
+        .expect("sent");
         assert_eq!(acknowledged, 1);
         let reported = authority.0.lock().expect("held").clone();
         assert_eq!(reported.len(), 1);
@@ -1028,9 +1033,14 @@ mod tests {
         assert!(denied.contains(space.key.thumbprint()));
         // Acknowledged: nothing is sent again.
         assert_eq!(
-            report::send(coordinating.control.registrar(), &authority, &reporter)
-                .await
-                .expect("sent"),
+            report::send(
+                coordinating.control.registrar(),
+                &authority,
+                &reporter,
+                &Revoked::default()
+            )
+            .await
+            .expect("sent"),
             0
         );
     }
