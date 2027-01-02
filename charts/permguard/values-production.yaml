@@ -53,6 +53,14 @@ controlPlane:
   affinity: {}
   topologySpreadConstraints: []
   extraConfig:
+    operations:
+      # The ring its audit trail is sealed under, with the lifecycle the shipped configuration
+      # states. Without it this Host registers nowhere, and its trail never leaves for the Audit Plane.
+      keys:
+        enabled: "true"
+        publish_ahead: 1h
+        rotate_every: 30d
+        retain: 365d
     controlPlane:
       # The signing ring. Without it a control plane serves no NOTP and no decision routes at all
       # — fail-closed, by design — so a "production" install that leaves it out is three healthy

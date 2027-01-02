@@ -4413,9 +4413,10 @@ fn the_checks_judge_the_decision_log_the_development_all_in_one_composes() {
 }
 
 /// The split rendering under `developmentMode` with `autogenerate` has the same gap and the same
-/// fix: the Control Plane composes its signing ring and keeps what its groups ship, and every Data
-/// Plane group mirrors its memberships' `policy.mirror` tasks; a group's decision log stays its
-/// `evidence.mode`'s, and one that records gets the pseudonyms a Host refuses a log without.
+/// fix: the Control Plane composes its signing rings and keeps what its groups ship, and every Data
+/// Plane group its own, without which it registers nowhere and joins no Control Plane, and mirrors
+/// its memberships' `policy.mirror` tasks; a group's decision log stays its `evidence.mode`'s, and
+/// one that records gets the pseudonyms a Host refuses a log without.
 #[test]
 fn under_development_the_control_plane_and_every_group_compose_the_ring_the_store_and_the_mirror() {
     let rendered = render(
@@ -4433,7 +4434,7 @@ fn under_development_the_control_plane_and_every_group_compose_the_ring_the_stor
         let config = rendered.config(&format!("permguard-data-plane-{group}"));
         assert_eq!(config["dataPlane"]["mirrors"], docker_mirrors(), "{group}");
         assert_eq!(config["dataPlane"]["decisions"]["log"]["enabled"], log);
-        assert_eq!(config["operations"]["keys"]["enabled"], Value::Null);
+        assert_eq!(config["operations"]["keys"], docker_ring(), "{group}");
         let (secrets, audit) = if pseudonyms {
             (secrets.clone(), audit.clone())
         } else {
@@ -4442,6 +4443,41 @@ fn under_development_the_control_plane_and_every_group_compose_the_ring_the_stor
         assert_eq!(config["operations"]["secrets"], secrets, "{group}");
         assert_eq!(config["operations"]["audit"], audit, "{group}");
     }
+}
+
+/// Every Host registers its `host.operations` key before the Audit Plane takes its trail, its own
+/// or its Plane's (`req1-iam-community.md` Audit Plane, Key registration): under development the
+/// shared Planes' workloads, the Platform, Audit and Inventory Plane beside the Authority Plane,
+/// compose the ring too, as `lab/compose` states it for each, and an `extraConfig` of `"false"`
+/// turns it off.
+#[test]
+fn under_development_every_shared_plane_composes_the_ring_its_trail_is_sealed_under() {
+    let shared = |extra: &str| {
+        let planes: String = [
+            ("platformPlane", "platform", ""),
+            ("auditPlane", "audit", "  tls: { secretName: public }\n"),
+            ("inventoryPlane", "inventory", "  tls: { secretName: public }\n"),
+        ]
+        .iter()
+        .map(|(plane, space, tls)| {
+            format!("{plane}:\n  enabled: true\n  assurance: {{ profile: development }}\n  credentials: {{ {space}: {{ secretName: {space} }} }}\n{tls}{extra}")
+        })
+        .collect();
+        render(&format!(
+            "developmentMode: true\nautogenerate: true\nauthorityPlane: {{ assurance: {{ profile: development }} }}\ncontrolPlane: {{ assurance: {{ profile: development }} }}\ndataPlane: {{ enabled: false }}\n{planes}"
+        ))
+    };
+    let composed = shared("");
+    let turned_off = shared("  extraConfig: { operations: { keys: { enabled: \"false\" } } }\n");
+    for plane in ["platform", "audit", "inventory"] {
+        let name = format!("permguard-{plane}-plane");
+        let config = composed.config(&name);
+        assert_eq!(config["operations"]["keys"], docker_ring(), "{name}");
+        let config = turned_off.config(&name);
+        assert_eq!(config["operations"]["keys"]["enabled"], "false", "{name}");
+    }
+    let authority = composed.config("permguard-authority-plane");
+    assert_eq!(authority["operations"]["keys"], docker_ring());
 }
 
 /// Outside development nothing is composed: a deployment above it states its signing-key

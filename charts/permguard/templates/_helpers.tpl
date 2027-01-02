@@ -767,15 +767,17 @@ What a development rendering, `developmentMode` with `autogenerate`, composes fo
 fresh install publishes, mirrors and records decisions, each as the Docker all-in-one sets it
 (`crates/permguard-all-in-one/config.docker-tls.yml`):
 
-| Kind             | Composed                                                                                 |
-| ---------------- | ---------------------------------------------------------------------------------------- |
-| `controlPlane`   | the signing ring, `operations.keys`, and the store of what its groups ship, `decisions`  |
-| `authorityPlane` | the ring its tokens are signed under, `operations.keys`                                  |
-| `dataPlane`      | the mirror of its memberships' `policy.mirror` tasks; the pseudonyms its records need    |
-| `allInOne`       | of the Planes it runs: the ring, the in-process mirror, the decision log on its volume   |
+| Kind           | Composed beside the signing rings, `operations.keys`, every Host's                       |
+| -------------- | ---------------------------------------------------------------------------------------- |
+| `controlPlane` | the store of what its groups ship, `decisions`                                           |
+| `dataPlane`    | the mirror of its memberships' `policy.mirror` tasks; the pseudonyms its records need    |
+| `allInOne`     | of the Planes it runs: the in-process mirror, the decision log on its volume             |
+| every other    | nothing: the Platform, the Authority, the Audit and the Inventory Plane                  |
 
-Without the ring an Authority Plane signs no token and a Control Plane serves no git-like store, so no workspace adds it as a remote or
-publishes to it; without `mirrors` a Data Plane serves no ledger. A decision log names its subjects
+Without the rings a Host registers nowhere and ships no audit trail, its own or its Plane's; an
+Authority Plane signs no token, a Control Plane serves no git-like store, so no workspace adds it
+as a remote or publishes to it, and a Data Plane joins no Control Plane and does not start with a
+decision log. Without `mirrors` a Data Plane serves no ledger. A decision log names its subjects
 by pseudonyms, `operations.audit.pseudonym` under a key of the `directory` secret store, which the
 first start writes under `autogenerate`, and a Host refuses a log without them: a group gets them
 when it records decisions (`records`), the all-in-one with its log. The all-in-one records only
@@ -801,22 +803,17 @@ development. A unit's `extraConfig` is merged over it.
       "sample" (dict "permits" "1.0")
       "include" (dict "subject_properties" list "resource_properties" list "context" list)
 -}}
+{{- $operations := dict "keys" $ring -}}
 {{- $config := dict -}}
 {{- if eq .kind "controlPlane" -}}
-{{- $config = dict "operations" (dict "keys" $ring) "controlPlane" (dict "decisions" (dict "enabled" "true")) -}}
-{{- else if eq .kind "authorityPlane" -}}
-{{- $config = dict "operations" (dict "keys" $ring) -}}
+{{- $config = dict "controlPlane" (dict "decisions" (dict "enabled" "true")) -}}
 {{- else if eq .kind "dataPlane" -}}
 {{- $config = dict "dataPlane" (dict "mirrors" $mirrors) -}}
 {{- if .records -}}
-{{- $_ := set $config "operations" $pseudonyms -}}
+{{- $operations = merge $operations $pseudonyms -}}
 {{- end -}}
 {{- else if eq .kind "allInOne" -}}
 {{- $planes := (include "permguard.allInOnePlanes" .root | fromJson).planes -}}
-{{- $operations := dict -}}
-{{- if or (has "authority" $planes) (has "control" $planes) -}}
-{{- $_ := set $operations "keys" $ring -}}
-{{- end -}}
 {{- if and .persists (has "control" $planes) -}}
 {{- $_ := set $config "controlPlane" (dict "decisions" (dict "enabled" "true")) -}}
 {{- end -}}
@@ -827,8 +824,8 @@ development. A unit's `extraConfig` is merged over it.
 {{- $_ := set $config.dataPlane "decisions" (dict "log" $log) -}}
 {{- end -}}
 {{- end -}}
-{{- with $operations }}{{ $_ := set $config "operations" . }}{{ end -}}
 {{- end -}}
+{{- $_ := set $config "operations" $operations -}}
 {{- toYaml $config -}}
 {{- end -}}
 {{- end -}}

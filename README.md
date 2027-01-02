@@ -852,8 +852,9 @@ The same release, installed again in its namespace, takes its volumes back, and 
 `authorityPlane.enabled: false` runs no Authority Plane, in a workload of its own or in the all-in-one: the release takes its tokens at the one `platformPlane.authority` names, of another release or of another product, which imports the bundle.
 `tracing` exports every Host's traces over OTLP, `host.otel` of its configuration, and `authorityPlane.egress` names where the Authority Plane's trust fetcher may go, its `allow` list and its forward `proxy`; the chart refuses what each Host refuses of them at start.
 Under `developmentMode` with `autogenerate`, the chart composes what `config.docker-tls.yml` composes, so a fresh install publishes, mirrors and records decisions with no other value.
-That is the signing ring of the Authority and of the Control Plane, the Data Plane's mirror, and the decision log with the pseudonyms its records name subjects by; the all-in-one records decisions when `persistence.enabled` keeps its volume.
+That is the signing rings of every Host, the Data Plane's mirror, and the decision log with the pseudonyms its records name subjects by; the all-in-one records decisions when `persistence.enabled` keeps its volume.
 Each is turned off by an `extraConfig` of `"false"`, and nothing of it is composed outside development, where a deployment states its own keys, secrets and decision log.
+A Host with no `operations.keys` registers nowhere, and its audit trail never reaches the Audit Plane: state them for every workload.
 The all-in-one names each Plane at the port it listens on inside the Pod, and a token's DPoP proof names the URL the caller dials: forward each port to itself, or set `allInOne.ports`.
 
 </details>

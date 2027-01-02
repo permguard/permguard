@@ -1211,10 +1211,10 @@ tracing:
 # (`crates/permguard-all-in-one/config.docker-tls.yml`), so a fresh install publishes, mirrors and
 # records decisions with no other value:
 #
-# - the Control Plane's, the Authority Plane's and the all-in-one's signing ring, `operations.keys`
-#   (`publish_ahead: 5m`, `rotate_every: 1h`, `retain: 1d`): without it a Control Plane serves no
-#   git-like store, and a workspace can neither `remote add` it nor publish a ledger, and an
-#   Authority Plane signs no token;
+# - the signing rings of every Host, `operations.keys` (`publish_ahead: 5m`, `rotate_every: 1h`,
+#   `retain: 1d`): without them a Host registers nowhere and ships no audit trail, a Control Plane
+#   serves no git-like store, and a workspace can neither `remote add` it nor publish a ledger, an
+#   Authority Plane signs no token, and a Data Plane joins no Control Plane;
 # - the Data Plane's mirror, `dataPlane.mirrors` (`interval: 15s`): the all-in-one's of its own
 #   Control Plane, in-process, and each group's of its memberships' `policy.mirror` tasks; without
 #   it a Data Plane serves no ledger;
@@ -1229,7 +1229,8 @@ tracing:
 # of it is composed: a deployment above `development` keeps its signing keys in a custody it states
 # (`assurance.custody`), with a lifecycle it owns, resolves its secrets from a store it mounts, and
 # records decisions where its own retention and storage are qualified; a default here would decide
-# those for it. State them in `extraConfig`.
+# those for it. State them in `extraConfig`, the signing rings in every Host's, the Platform, Audit
+# and Inventory Plane's too, as `values-production.yaml` does for the Authority Plane.
 developmentMode: false
 autogenerate: false
 

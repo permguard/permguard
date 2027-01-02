@@ -49,6 +49,11 @@ is cut.
   Every other value of a Plane's workload is still passed over there, so one values file serves both shapes, and the notes of the release name the `extraConfig`, the `extraEnv` and the `assurance` that are not in force.
   `authorityPlane.publicUrl`, new in this version, is the issuer of its Authority Plane too.
 - **A change of one Plane in the Helm chart, or of the chart's version alone, restarts no other workload than one that reads it at its start**: the Platform Plane, another Plane's address; a Data Plane group, that of the Control Plane it follows; every workload, the Platform Plane's.
+- **The Helm chart's development install composes the signing rings of every Host.**
+  Only the Control Plane, the Authority Plane and the all-in-one had `operations.keys`; the Platform, the Audit and the Inventory Plane, and every Data Plane group, had none.
+  Such a Host registers nowhere, so its audit trail never reached the Audit Plane, and a group joined no Control Plane unless its values stated the rings.
+  Above development nothing is composed, as before: state `operations.keys` in the `extraConfig` of every workload.
+  `values-production.yaml` states it for the Control Plane too, whose Host had none there.
 - **The Helm chart keeps the volume of every single workload, as it keeps those of the Data Plane groups.**
   Before, an uninstall deleted the claim of the Control, Platform, Audit and Inventory Plane and of the all-in-one, with the keys, the state and the trail in it, and so did an upgrade that turned the workload off.
   Each carries `helm.sh/resource-policy: keep` now, and with `persistence.perReplica` its StatefulSet says `Retain`.
