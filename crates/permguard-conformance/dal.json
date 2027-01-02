@@ -167,6 +167,10 @@
       "reason": "the volume's implementation of `spaces::SpaceStore`, `host/spaces.cbor`, and the space directories below the volume a Plane's state opens in"
     },
     {
+      "path": "crates/permguard-host/src/spaces/removal.rs",
+      "reason": "a space removed from a volume: its directory, and `host/spaces.cbor` written without it where `restore reconcile` replays the removal"
+    },
+    {
       "path": "crates/permguard-host/src/spaces/tenants.rs",
       "reason": "the layout of a space's data by tenant on a volume, `tenants/<tenant>/`, which the file stores of the catalog, the ledgers and the archives open and the Authority Plane's journals by tenant are kept under"
     },
