@@ -86,7 +86,7 @@ pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure, pool: Blocking) ->
             "/host/v1/inventory-report/heartbeat",
             post(send_inventory_heartbeat),
         )
-        .with_state(Served::new(api, disclosure, pool))
+        .with_state(Served::new(api, disclosure, pool).on_the_peer_api())
 }
 
 /// The certificate the connection showed, whose key a registration names as its credential.

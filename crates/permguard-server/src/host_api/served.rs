@@ -13,7 +13,7 @@ use permguard_host::api::HostApi;
 use permguard_host::blocking::Blocking;
 use tonic::Status;
 
-use super::WIRE;
+use crate::wire::Wire;
 
 /// The Host's facade, how much a refusal says, and the store pool the blocking calls of the listener
 /// run in (req5 P8, P10).
@@ -62,12 +62,12 @@ impl Served {
 
     /// `refusal` as REST carries it.
     pub fn refuse(&self, refusal: &Refusal) -> Response {
-        WIRE.http_refusal(refusal, self.disclosure)
+        Wire::new(self.component).http_refusal(refusal, self.disclosure)
     }
 
     /// `refusal` as gRPC carries it.
     pub fn refuse_rpc(&self, refusal: &Refusal) -> Status {
-        WIRE.grpc_refusal(refusal, self.disclosure)
+        Wire::new(self.component).grpc_refusal(refusal, self.disclosure)
     }
 
     /// Runs `call` on `state`, a facade, off the async workers, in the listener's store pool

@@ -4747,6 +4747,77 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
     service.stop(&context).await.expect("stops");
 }
 
+/// What the log says, kept for a test to read.
+#[derive(Clone, Default)]
+struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .expect("the log is kept")
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Each of the Host's two APIs records a refusal under the name of its own listener, over REST and
+/// over gRPC: an operator looks for it where it was answered.
+#[tokio::test]
+async fn each_api_records_a_refusal_under_its_own_name() {
+    let api = facade("refusals-by-name");
+    let pool = || permguard_host::blocking::for_tests(permguard_host::blocking::Store::PeerApi);
+    for (routes, component) in [
+        (
+            routes(Arc::clone(&api), Disclosure::Full, pool()),
+            "operations-api",
+        ),
+        (
+            peer_routes(Arc::clone(&api), Disclosure::Full, pool()),
+            "peer-api",
+        ),
+    ] {
+        let router = routes
+            .into_router()
+            .layer(ActorLayer::new(Arc::new(Bearers)));
+        for grpc in [false, true] {
+            let captured = Captured::default();
+            let writer = captured.clone();
+            let _logging = tracing::subscriber::set_default(
+                tracing_subscriber::fmt()
+                    .with_max_level(tracing::Level::DEBUG)
+                    .with_writer(move || writer.clone())
+                    .with_ansi(false)
+                    .finish(),
+            );
+            // A second dispatcher keeps tracing asking this one, whatever a sibling test cached.
+            let _beside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+            if grpc {
+                let asked = "/permguard.host.v1.IdentityService/GetIdentity";
+                let answered = grpc_status_as(router.clone(), asked, None).await;
+                assert_eq!(answered.as_deref(), Some("16"), "{component}");
+            } else {
+                let asked = Request::builder()
+                    .uri("/host/v1/identity")
+                    .body(axum::body::Body::empty())
+                    .expect("a request");
+                let answered = router.clone().oneshot(asked).await.expect("answered");
+                assert_eq!(answered.status(), StatusCode::UNAUTHORIZED, "{component}");
+            }
+            let said = String::from_utf8(captured.0.lock().expect("the log is kept").clone())
+                .expect("the log is text");
+            assert!(
+                said.contains(&format!("component=\"{component}\"")),
+                "gRPC {grpc}, {component}: {said}"
+            );
+        }
+    }
+}
+
 /// req5 P8: the Operations API's blocking calls run in the Operations API's store pool. Behind a store
 /// call that holds the pool's one slot, a backup listing is refused at once, `overloaded` (503),
 /// and never queued, while the runtime keeps answering; once the slot is back it is answered.

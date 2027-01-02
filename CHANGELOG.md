@@ -446,6 +446,8 @@ is cut.
   Access records queue for the trail, and what the queue cannot take is dropped, counted and marked by `audit.access_dropped`.
   Before, the mark of the Host's own trail was refused as one of the Data Plane's and counted as a record lost, and the gap of a Data Plane beside another of its kind was marked in the Host's `plane/data` trail, without the Plane's id.
   Each is now marked in the trail that has the gap, with the component and the Plane of the records it stands for, and a reader of the trail is told of it.
+- **What the Peer API refuses is recorded under `peer-api`.**
+  Before, its records carried `component="operations-api"`, the name of the other listener, for a refusal over REST and over gRPC, and for a REST call shed by a full store pool.
 
 ## [0.4.4] - 2026-12-30
 

@@ -51,7 +51,6 @@ use permguard_host::api::members::MembershipsApi;
 use permguard_host::blocking::Blocking;
 
 use crate::plane::{GrpcServices, Routes};
-use crate::wire::Wire;
 
 pub use peer_service::PeerApiService;
 pub use served::Served;
@@ -63,8 +62,6 @@ pub use service::OperationsApiService;
 
 /// The `component` every record of the Operations API's listener carries.
 pub const COMPONENT: &str = "operations-api";
-/// How both APIs' refusals reach each wire.
-const WIRE: Wire = Wire::new(COMPONENT);
 /// The `component` every record of the Peer API's listener carries.
 pub const PEER_COMPONENT: &str = "peer-api";
 
