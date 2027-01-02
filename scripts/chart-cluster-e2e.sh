@@ -297,17 +297,21 @@ forward() { # target, local port, remote port
     for _ in $(seq 1 60); do (: <"/dev/tcp/127.0.0.1/$2") 2>/dev/null && return; sleep 1; done
     fail "no port-forward to $1"
 }
-# The host_id a Host's discovery publishes, through a port-forward to its operations surface.
+# The host_id a Host's discovery publishes, through a port-forward to its operations surface. A pod
+# that runs may not listen yet, and kubectl ends a forward its pod refused: each try has its own.
 port=25443
 host_id_of() { # a pod or a service
-    local host_id
-    forward "$1" "${port}" 5443
-    host_id="$(curl -fsS "http://127.0.0.1:${port}/.well-known/server-configuration" | jq -er '.host_id')" || host_id=""
-    kill "${forwards[${#forwards[@]}-1]}" 2>/dev/null || true
-    # Gone before the next one takes its port: a caller's `$(…)` keeps no count of them.
-    wait "${forwards[${#forwards[@]}-1]}" 2>/dev/null || true
-    # Said, never left empty: two that are missing would be taken for the same one.
-    [ -n "${host_id}" ] || fail "$1 publishes no host_id"
+    local host_id="" deadline=$((SECONDS + 120))
+    while [ -z "${host_id}" ]; do
+        # Said, never left empty: two that are missing would be taken for the same one.
+        [ "${SECONDS}" -lt "${deadline}" ] || fail "$1 publishes no host_id"
+        forward "$1" "${port}" 5443
+        host_id="$(curl -fsS "http://127.0.0.1:${port}/.well-known/server-configuration" 2>/dev/null | jq -er '.host_id')" || host_id=""
+        kill "${forwards[${#forwards[@]}-1]}" 2>/dev/null || true
+        # Gone before the next one takes its port: a caller's `$(…)` keeps no count of them.
+        wait "${forwards[${#forwards[@]}-1]}" 2>/dev/null || true
+        [ -n "${host_id}" ] || sleep 2
+    done
     printf '%s\n' "${host_id}"
 }
 
