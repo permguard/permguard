@@ -403,6 +403,12 @@ is cut.
   They are in `host/spaces.cbor` on a volume, in the table `permguard_floors` on `postgresql-s3`, and in the record of the removal as `published`, which `restore reconcile` replays.
   A space whose key sets or whose Identity Sources do not read is not removed, for what comes after it could not be numbered: restore the volume or the database first.
   0.4.4 keeps no such number, so remove the space with this version.
+- **An Authority Plane restored for disaster recovery is taken by every Host that knew it past the snapshot.**
+  `restore run --mode dr` brought back the epochs of its two key sets and the revision of its Identity Sources as the snapshot had them.
+  A Host that had taken a rotation or a change of an Identity Source since refused them as a rollback, and answered `503` to every token until each number had passed what it held.
+  A `dr` now raises the three numbers to the instant of the restore, in milliseconds, or keeps the snapshot's where higher, and both key sets open with a new key: the keys of `authority.trust` are revoked as those of `authority.tokens` were.
+  The answer has `trust_keys_revoked` and `published_above`.
+  Where the clock of the restore reads a time before an earlier one, the Hosts go on refusing: correct it and restore again.
 - **A Control, Audit or Inventory Plane whose state is new under its identifier takes the Hosts that knew it.**
   Removed and added again, or started on another database, it holds no Host and no registration, and refuses one that continues what a Host remembers: `forbidden`, the space's Host is not enrolled there, or `registration_stale`.
   A Host enrolled at each of them once for its life, so it was refused at every attempt from then on, and the Plane added had no members and took no trail.

@@ -282,24 +282,25 @@ impl Snapshot {
         )
         .expect("the spaces open")
         .spaces;
-        // The Authority Plane's space signs its tokens with its own set.
+        // The Authority Plane's space signs with its own two sets.
+        use permguard_host::composition::{AUTHORITY_TOKENS, AUTHORITY_TRUST, RingCustody};
         for authority in spaces
             .iter()
             .filter(|space| space.kind() == permguard_core::identifier::Kind::AuthorityPlane)
         {
-            permguard_offline::factories::plane_ring_for(
-                &config,
-                &opener,
-                permguard_host_core::rings::in_space(
-                    authority.plane_id(),
-                    permguard_host_core::rings::AUTHORITY_TOKENS,
-                ),
-                permguard_host::composition::AUTHORITY_TOKENS,
-                permguard_host::composition::RingCustody::Tokens,
-            )
-            .expect("authority.tokens")
-            .maintain_now()
-            .expect("its first key");
+            for set in [AUTHORITY_TOKENS, AUTHORITY_TRUST] {
+                let ring = permguard_host_core::rings::in_space(authority.plane_id(), set.as_str());
+                permguard_offline::factories::plane_ring_for(
+                    &config,
+                    &opener,
+                    ring,
+                    set,
+                    RingCustody::Tokens,
+                )
+                .expect("the ring")
+                .maintain_now()
+                .expect("its first key");
+            }
         }
         spaces
     }
@@ -613,7 +614,31 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
         Some(2),
         "{restored}"
     );
-    assert_eq!(snapshot.registry(), spaces, "every space kept");
+    let registry = snapshot.registry();
+    assert!(registry.iter().eq(spaces.iter()), "every space kept");
+    // D-060: what the Authority Plane publishes goes on above the instant of the restore, both key
+    // sets with a key made now.
+    assert_eq!(
+        restored["trust_keys_revoked"].as_array().map(Vec::len),
+        Some(1),
+        "{restored}"
+    );
+    let instant = restored["published_above"].as_u64().expect("an instant");
+    let names = ["authority.tokens", "authority.trust", "identity-sources"];
+    assert!(
+        registry
+            .floors()
+            .iter()
+            .eq(names.map(|name| (name, instant)))
+    );
+    let published = permguard_host_postgres::ring::published_in(
+        &snapshot.schema.database,
+        plane(&spaces, AUTHORITY),
+    )
+    .expect("read");
+    for set in &names[..2] {
+        assert_eq!(published.of(set), instant + 1, "{set}");
+    }
     let marker = snapshot.marker().expect("recorded");
     assert_eq!(marker.mode, permguard_host::restore::Mode::Dr);
     assert_eq!(
@@ -798,7 +823,10 @@ fn a_restore_is_refused_a_space_of_a_plane_not_served_on_postgresql_and_s3() {
     ]);
     assert_eq!(snapshot.marker(), Some(marker), "nothing is settled");
     assert_eq!(snapshot.last_start(), started);
-    assert_eq!(snapshot.registry(), spaces);
+    assert!(
+        snapshot.registry().iter().eq(spaces.iter()),
+        "every space kept"
+    );
 }
 
 /// Under `auto`, which brings the tables of what the configuration serves to this build's as it

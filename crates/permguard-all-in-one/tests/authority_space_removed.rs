@@ -13,8 +13,9 @@
 //!
 //! A Host that follows the Authority Plane keeps the epoch of each of its key sets and the revision
 //! of its Identity Sources, by the Host that publishes them, and refuses what goes back: the
-//! Authority Plane added after the removal publishes above the one removed, on a volume and on a
-//! database and a bucket.
+//! Authority Plane added after the removal publishes above the one removed, and one restored for
+//! disaster recovery above what it published past its snapshot, on a volume and on a database and a
+//! bucket.
 
 #![allow(clippy::expect_used)]
 #![cfg(unix)]
@@ -161,126 +162,419 @@ fn kept(dir: &Path) -> Option<[u64; 3]> {
     ])
 }
 
-/// The trust root loses its Authority Plane and runs another one in its place, its state where
-/// `storage` puts it, while the Control Plane of another Host goes on.
-fn added_again(tag: &str, storage: impl FnOnce(&Path) -> Option<String>) {
-    let scratch = Scratch::new(tag);
-    let [root, cluster] = ["root", "cluster"].map(|name| scratch.volume(name));
-    let [platform, authority, control] = [(); 3].map(|()| hosts::free_port());
-    let storage = storage(&root);
-    std::fs::write(
-        root.join("config.yml"),
-        hosts::trust_root(platform, authority, storage.as_deref()),
-    )
-    .expect("written");
-    let running = hosts::start(&root);
-    let cli = Cli {
-        first: root.clone(),
-        platform,
-    };
-    let administer = || cli.attach(ADMINISTRATOR, BILLING, &["zone-manager@plane/control/*"]);
-    administer();
-    // More changes than the next Authority Plane is given: its own revisions stay below.
-    for (kind, resource, permission) in [
-        ("host", BILLING, "hosts.enroll@plane/control/*"),
-        ("control-plane", AUTHORITY, "key-reporter@plane/authority"),
-    ] {
-        cli.attach(&format!("{PREFIX}/{kind}/"), resource, &[permission]);
+/// A database and a bucket of the test's own, and the schema each snapshot of the database is in. The
+/// bucket takes none: an object is named by what it holds, so those of a snapshot are in it still.
+struct Shared {
+    database: permguard_postgres::Config,
+    bucket: permguard_s3::Config,
+    schema: permguard_host_postgres::testing::Scratch,
+    snapshots: std::cell::RefCell<Vec<String>>,
+}
+
+impl Shared {
+    /// `None` with no server to run `test` on.
+    fn of(test: &str) -> Option<Self> {
+        let server = permguard_host_postgres::testing::server(test)?;
+        let bucket = permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled)?;
+        let owners: Vec<_> = permguard_cli::backend::OWNERS
+            .iter()
+            .map(|owner| owner.schema)
+            .collect();
+        let schema = permguard_host_postgres::testing::scratch_for(&server, 2, &owners);
+        Some(Self {
+            database: permguard_host_postgres::testing::config(
+                &server,
+                Some(schema.schema.clone()),
+                2,
+            ),
+            bucket: permguard_s3::Config {
+                prefix: format!("followed-{}-{}/", std::process::id(), schema.schema),
+                ..bucket
+            },
+            schema,
+            snapshots: std::cell::RefCell::default(),
+        })
     }
 
-    hosts::share_authority(&root, &cluster);
-    hosts::issue_credential(&root, &cluster, "billing", BILLING);
-    std::fs::write(
-        cluster.join("config.yml"),
-        format!(
-            "{}controlPlane:\n{}",
-            hosts::host_config(
-                hosts::free_port(),
-                Some(hosts::free_port()),
-                "[control]",
-                &hosts::platform_reader(platform)
-            ),
-            hosts::control_plane("billing", control),
-        ),
-    )
-    .expect("written");
-    let _cluster = hosts::start(&cluster);
-    let answers = || cli.toward(BILLING, control, &["zones", "list"]).status == 0;
-    let logs = [root.as_path(), cluster.as_path()];
-    hosts::wait_until(&logs, "a token of the first Authority Plane taken", answers);
-    hosts::wait_until(&logs, "its Identity Sources kept", || {
-        kept(&cluster).is_some()
-    });
-    running.stop();
-    let before = kept(&cluster).expect("kept");
+    fn run(&self, statements: impl Fn(&[String]) -> String) {
+        let schema = self.schema.schema.as_str();
+        let ran = self.schema.database.write(|unit| {
+            let tables = unit.query(
+                "SELECT table_name::text FROM information_schema.tables
+                 WHERE table_schema = $1 AND table_type = 'BASE TABLE'",
+                &[&schema],
+            )?;
+            let tables: Vec<String> = tables.iter().map(|row| row.get(0)).collect();
+            unit.batch_execute(&statements(&tables))
+        });
+        ran.expect("the statements run");
+    }
 
-    let removed = added(&root);
-    let mut line = serde_json::json!([
-        "permguard",
+    fn snapshot(&self, name: &str) {
+        let (of, to) = (
+            &self.schema.schema,
+            format!("{}_{name}", self.schema.schema),
+        );
+        self.snapshots.borrow_mut().push(to.clone());
+        self.run(|tables| {
+            let copies = tables
+                .iter()
+                .map(|table| format!("CREATE TABLE {to}.{table} AS TABLE {of}.{table};"));
+            format!("CREATE SCHEMA {to};{}", copies.collect::<String>())
+        });
+    }
+
+    /// The database as the snapshot `name` holds it, whatever it holds now.
+    fn restore(&self, name: &str) {
+        let (to, of) = (
+            &self.schema.schema,
+            format!("{}_{name}", self.schema.schema),
+        );
+        self.run(|tables| {
+            let all: Vec<String> = tables.iter().map(|table| format!("{to}.{table}")).collect();
+            let copies = tables.iter().map(|table| {
+                format!("INSERT INTO {to}.{table} OVERRIDING SYSTEM VALUE TABLE {of}.{table};")
+            });
+            format!(
+                "SET LOCAL session_replication_role = replica; TRUNCATE {};{}",
+                all.join(", "),
+                copies.collect::<String>()
+            )
+        });
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        for schema in self.snapshots.borrow().iter() {
+            let drop = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
+            let _ = self.schema.database.write(|unit| unit.batch_execute(&drop));
+        }
+    }
+}
+
+/// A trust root, and a Control Plane on another Host that follows its Authority Plane.
+struct Followed {
+    root: std::path::PathBuf,
+    cluster: std::path::PathBuf,
+    cli: Cli,
+    control: u16,
+    shared: Option<Shared>,
+    _following: hosts::Running,
+    scratch: Scratch,
+}
+
+impl Followed {
+    /// Both started, the trust root on `shared` or on its volume, and the trust root with what it
+    /// runs: the Control Plane took a token of the Authority Plane and keeps what it published.
+    fn started(tag: &str, shared: Option<Shared>) -> (Self, hosts::Running) {
+        let scratch = Scratch::new(tag);
+        let [root, cluster] = ["root", "cluster"].map(|name| scratch.volume(name));
+        let [platform, authority, control] = [(); 3].map(|()| hosts::free_port());
+        let storage = shared
+            .as_ref()
+            .map(|shared| hosts::shared_storage(&root, &shared.database, &shared.bucket));
+        std::fs::write(
+            root.join("config.yml"),
+            hosts::trust_root(platform, authority, storage.as_deref()),
+        )
+        .expect("written");
+        let running = hosts::start(&root);
+        let cli = Cli {
+            first: root.clone(),
+            platform,
+        };
+        administer(&cli);
+        // More changes than the next Authority Plane is given: its own revisions stay below.
+        for (kind, resource, permission) in [
+            ("host", BILLING, "hosts.enroll@plane/control/*"),
+            ("control-plane", AUTHORITY, "key-reporter@plane/authority"),
+        ] {
+            cli.attach(&format!("{PREFIX}/{kind}/"), resource, &[permission]);
+        }
+
+        hosts::share_authority(&root, &cluster);
+        hosts::issue_credential(&root, &cluster, "billing", BILLING);
+        std::fs::write(
+            cluster.join("config.yml"),
+            format!(
+                "{}controlPlane:\n{}",
+                hosts::host_config(
+                    hosts::free_port(),
+                    Some(hosts::free_port()),
+                    "[control]",
+                    &hosts::platform_reader(platform)
+                ),
+                hosts::control_plane("billing", control),
+            ),
+        )
+        .expect("written");
+        let followed = Self {
+            _following: hosts::start(&cluster),
+            root,
+            cluster,
+            cli,
+            control,
+            shared,
+            scratch,
+        };
+        followed.takes_a_token("the first Authority Plane");
+        followed.wait_until("its Identity Sources kept", || {
+            kept(&followed.cluster).is_some()
+        });
+        (followed, running)
+    }
+
+    fn wait_until(&self, what: &str, done: impl FnMut() -> bool) {
+        hosts::wait_until(&[self.root.as_path(), self.cluster.as_path()], what, done);
+    }
+
+    fn takes_a_token(&self, of: &str) {
+        self.wait_until(
+            &format!("a token of {of} taken by the Control Plane"),
+            || {
+                self.cli
+                    .toward(BILLING, self.control, &["zones", "list"])
+                    .status
+                    == 0
+            },
+        );
+    }
+
+    /// Waits until the Control Plane keeps, of each thing the Authority Plane publishes, a number
+    /// above `before`.
+    fn keeps_above(&self, what: &str, before: [u64; 3]) {
+        self.keeps(&format!("{what}, {before:?}"), |kept| {
+            kept.iter().zip(before).all(|(now, then)| *now > then)
+        });
+    }
+
+    fn keeps(&self, what: &str, these: impl Fn(&[u64; 3]) -> bool) {
+        self.wait_until(what, || kept(&self.cluster).as_ref().is_some_and(&these));
+    }
+
+    /// An offline command on the stopped trust root, which finds its state at the arguments added.
+    fn offline(&self, args: &[&str]) {
+        let mut line = serde_json::json!(["permguard"]);
+        let named = match &self.shared {
+            Some(_) => ["--server-config".into(), self.root.join("config.yml")],
+            None => ["--volume".into(), self.root.clone()],
+        };
+        let line_of = line.as_array_mut().expect("a line");
+        line_of.extend(args.iter().map(|argument| serde_json::json!(argument)));
+        line_of.extend(named.map(|argument| serde_json::json!(argument)));
+        hosts::offline("offline_line", &self.root, &line);
+    }
+
+    /// What `started` runs is stopped: what the Control Plane keeps then.
+    fn stopped(&self, started: hosts::Running) -> [u64; 3] {
+        started.stop();
+        kept(&self.cluster).expect("kept")
+    }
+
+    /// An operator rotates both key sets of the Authority Plane: each epoch goes up.
+    fn rotated(&self) {
+        let before = kept(&self.cluster).expect("kept");
+        let operations = std::fs::read_to_string(self.root.join("config.yml"))
+            .expect("read")
+            .lines()
+            .skip_while(|line| *line != "admin:")
+            .nth(1)
+            .and_then(|line| line.rsplit(':').next()?.parse().ok())
+            .expect("its Operations API");
+        let (host, _) = hosts::host_of(&self.root);
+        let on_host = |args: &[&str]| {
+            let args = [&["host", "--host", &host], args].concat();
+            let answered = self.cli.host(operations, &args);
+            assert_eq!(answered.status, 0, "{args:?}: {}", answered.said);
+            answered.report
+        };
+        for kind in ["authority.tokens", "authority.trust"] {
+            let ring = format!("{}.{kind}", added(&self.root));
+            let epoch = on_host(&["keys", "show", &ring])["epoch"].to_string();
+            on_host(&["keys", "rotate", &ring, "--expected-epoch", &epoch]);
+        }
+        self.keeps("both key sets rotated", |now| {
+            now[0] > before[0] && now[1] > before[1]
+        });
+    }
+
+    /// The state of the stopped trust root, as `name`.
+    fn snapshot(&self, name: &str) {
+        match &self.shared {
+            Some(shared) => shared.snapshot(name),
+            None => copied(&self.root, &self.scratch.0.join(name)),
+        }
+    }
+
+    /// The stopped trust root loses its state: the snapshot `name` is restored in its place, for
+    /// disaster recovery, and its Planes reconciled with no Audit Plane to read.
+    fn restored(&self, name: &str) {
+        match &self.shared {
+            Some(shared) => shared.restore(name),
+            None => {
+                let root = &self.root;
+                std::fs::remove_dir_all(root).expect("the volume is lost");
+                copied(&self.scratch.0.join(name), root);
+                let boot = std::fs::read(root.join("host/identity/BOOT")).expect("a start");
+                let boot = permguard_host_core::records::Boot::decode(&boot).expect("a BOOT");
+                permguard_host_core::storage::volume::set_claim(root, boot.generation + 1)
+                    .expect("claimed");
+            }
+        }
+        let plan = self.scratch.0.join("restore.plan").display().to_string();
+        let _ = std::fs::remove_file(&plan);
+        let dr = ["--mode", "dr"];
+        for (step, more) in [
+            ("plan", [&dr[..], &["--reason", "lost", "--out", &plan]]),
+            ("run", [&dr[..], &["--confirm-file", &plan]]),
+            (
+                "reconcile",
+                [
+                    &["--accept-risk", "no Audit Plane"],
+                    &["--operator", "mario"],
+                ],
+            ),
+        ] {
+            self.restore_step(&[&["restore", step], &more.concat()[..]].concat());
+        }
+    }
+
+    /// A step of a restore, which takes the configuration on both backends.
+    fn restore_step(&self, args: &[&str]) {
+        let config = self.root.join("config.yml").display().to_string();
+        let line = [&["permguard"], args, &["--server-config", &config]].concat();
+        if self.shared.is_some() {
+            return hosts::offline("offline_line", &self.root, &serde_json::json!(line));
+        }
+        let volume = self.root.display().to_string();
+        let line = [&line[..], &["--volume", &volume]].concat();
+        hosts::offline("offline_line", &self.root, &serde_json::json!(line));
+    }
+}
+
+fn copied(from: &Path, to: &Path) {
+    let status = std::process::Command::new("cp")
+        .arg("-Rp")
+        .args([from, to])
+        .status();
+    assert!(status.expect("cp runs").success());
+}
+
+fn administer(cli: &Cli) {
+    cli.attach(ADMINISTRATOR, BILLING, &["zone-manager@plane/control/*"]);
+}
+
+/// The trust root loses its Authority Plane and runs another one in its place, its state on `shared`
+/// or on its volume, while the Control Plane of another Host goes on.
+fn added_again(tag: &str, shared: Option<Shared>) {
+    let (followed, running) = Followed::started(tag, shared);
+    let before = followed.stopped(running);
+    let _running = replaced(&followed);
+    followed.takes_a_token("the second Authority Plane");
+    followed.keeps_above(
+        "the Identity Sources of the second kept in place of the first's",
+        before,
+    );
+}
+
+/// The space of the Authority Plane removed, and another one started in its place.
+fn replaced(followed: &Followed) -> hosts::Running {
+    let removed = added(&followed.root);
+    followed.offline(&[
         "host",
         "spaces",
         "remove",
         "--space",
-        removed,
+        &removed,
         "--confirm",
-        AUTHORITY
+        AUTHORITY,
     ]);
-    let named = match &storage {
-        Some(_) => ["--server-config".into(), root.join("config.yml")],
-        None => ["--volume".into(), root.clone()],
-    };
-    line.as_array_mut()
-        .expect("a line")
-        .extend(named.map(|argument| serde_json::json!(argument)));
-    hosts::offline("offline_line", &root, &line);
-
-    let _running = hosts::start(&root);
-    assert_ne!(added(&root), removed, "a new space");
-    administer();
-    hosts::wait_until(
-        &logs,
-        "a token of the second Authority Plane taken by a Host that knew the first",
-        answers,
-    );
-    hosts::wait_until(
-        &logs,
-        &format!("the Identity Sources of the second kept in place of the first's, {before:?}"),
-        || {
-            kept(&cluster)
-                .is_some_and(|kept| kept.iter().zip(before).all(|(now, then)| *now > then))
-        },
-    );
+    let running = hosts::start(&followed.root);
+    assert_ne!(added(&followed.root), removed, "a new space");
+    administer(&followed.cli);
+    running
 }
 
 #[test]
 fn a_host_that_knew_the_authority_plane_removed_takes_the_one_added_since() {
-    added_again("authority-added-again", |_| None);
+    added_again("authority-added-again", None);
 }
 
 #[test]
 fn a_host_that_knew_the_authority_plane_removed_takes_the_one_added_since_on_postgresql_and_s3() {
     let test = "a_host_that_knew_the_authority_plane_removed_takes_the_one_added_since_on_postgresql_and_s3";
-    let (Some(server), Some(bucket)) = (
-        permguard_host_postgres::testing::server(test),
-        permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled),
-    ) else {
-        return;
+    if let Some(shared) = Shared::of(test) {
+        added_again("authority-added-again-shared", Some(shared));
+    }
+}
+
+/// D-060: the trust root is restored for disaster recovery, its state on `shared` or on its volume,
+/// while the Control Plane of another Host goes on, which keeps what the Authority Plane published
+/// past the snapshot, and refuses anything below:
+///
+/// | The restore                               | The snapshot misses                      |
+/// | ----------------------------------------- | ---------------------------------------- |
+/// | the first                                 | a rotation of both key sets, two changes |
+/// | a second one of the same snapshot         | the first restore, and a rotation since  |
+/// | one after the Authority Plane was removed | a rotation of the one added since        |
+fn restored(tag: &str, shared: Option<Shared>) {
+    let (followed, running) = Followed::started(tag, shared);
+    let (root, cli) = (&followed.root, &followed.cli);
+    let operator = |cli: &Cli| {
+        cli.attach(
+            ADMINISTRATOR,
+            &format!("{PREFIX}/host/"),
+            &["operator@host"],
+        );
     };
-    let schema = permguard_host_postgres::testing::scratch_for(
-        &server,
-        2,
-        &permguard_cli::backend::OWNERS
-            .iter()
-            .map(|owner| owner.schema)
-            .collect::<Vec<_>>(),
+    operator(cli);
+    followed.stopped(running);
+    followed.snapshot("before");
+
+    let running = hosts::start(root);
+    cli.attach(
+        ADMINISTRATOR,
+        BILLING,
+        &["membership-manager@plane/control/*"],
     );
-    let database =
-        permguard_host_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
-    let bucket = permguard_s3::Config {
-        prefix: format!("added-again-{}-{}/", std::process::id(), schema.schema),
-        ..bucket
-    };
-    added_again("authority-added-again-shared", |dir| {
-        Some(hosts::shared_storage(dir, &database, &bucket))
-    });
+    cli.attach(ADMINISTRATOR, AUTHORITY, &["auditor@plane/authority"]);
+    followed.rotated();
+    let mut past = followed.stopped(running);
+    for restore in ["the Authority Plane restored", "the one restored again"] {
+        followed.restored("before");
+        let running = hosts::start(root);
+        followed.takes_a_token(restore);
+        followed.keeps_above(restore, past);
+        followed.rotated();
+        past = followed.stopped(running);
+    }
+
+    let running = replaced(&followed);
+    operator(cli);
+    followed.takes_a_token("the one added after a restore");
+    followed.keeps_above("the one added after a restore", past);
+    followed.stopped(running);
+    followed.snapshot("replaced");
+    let running = hosts::start(root);
+    followed.rotated();
+    let past = followed.stopped(running);
+    followed.restored("replaced");
+    let _running = hosts::start(root);
+    followed.takes_a_token("the one added, restored");
+    followed.keeps_above("the one added, restored", past);
+}
+
+#[test]
+fn a_host_that_knew_what_an_authority_plane_published_past_its_snapshot_takes_it_restored() {
+    restored("authority-restored", None);
+}
+
+#[test]
+fn a_host_that_knew_what_an_authority_plane_published_past_its_snapshot_takes_it_restored_on_postgresql_and_s3()
+ {
+    let test = "a_host_that_knew_what_an_authority_plane_published_past_its_snapshot_takes_it_restored_on_postgresql_and_s3";
+    if let Some(shared) = Shared::of(test) {
+        restored("authority-restored-shared", Some(shared));
+    }
 }

@@ -1048,6 +1048,7 @@ permguard restore run --volume /var/lib/permguard --mode dr --confirm-file resto
 `plan` proves the fence, scans the volume, every space under `spaces/` and each space's `tenants/` directories, lists the spaces the Host holds and opens its keys; `run` is refused when the volume or its claim moved since, or when its `--mode` is not the plan's.
 A server started on the volume after the plan, or an offline command that opened its identity, moves it: raise the claim again with `volume claim` and plan again.
 A `dr` restore revokes every key of `authority.tokens`: the Host lost may have issued tokens, or revoked some, after the snapshot, so every access token issued before the restore is refused and clients obtain new ones with their credentials.
+It revokes every key of `authority.trust` too, for one of them may have been rotated away since, and both key sets open with a new key.
 It also retires the Authority Plane's status lists, so no list entry is drawn twice, and leaves the Authority and Control Planes not ready, answering `restore_not_reconciled`, until `restore reconcile` has applied the security mutations past the snapshot.
 A `clone` restore removes the snapshot's spaces from the Host's registry and its volume, then resets the Host's identity: the new Host's Planes start in new spaces.
 It spends its plan before it changes anything, and records each step it completes.
@@ -1059,6 +1060,18 @@ The fence is the Host's lease: `plan` takes it, refused while an instance holds 
 `run` is refused when an instance held the lease or started since the plan: stop every instance and plan again.
 A `dr` restore rolls no producer run over there, since a Data Plane keeps its runs on its own volume.
 A `clone` restore removes every row of the snapshot's spaces and their objects in the bucket.
+
+#### What the other Hosts hold of a restored Authority Plane
+
+Each Host keeps the epoch of the Authority Plane's two key sets and the revision of its Identity Sources, and refuses a lower one as a rollback.
+What the Authority Plane published after the snapshot is lost with the storage, so a `dr` restore raises all three to the instant of the restore, in milliseconds since 1970, or to what the snapshot holds where that is higher.
+The Hosts then take its new keys and its Identity Sources at their next pass, with nothing to do on them.
+
+`run` names the instant as `published above`, `published_above` under `-o json`, and the keys it revoked in `token_keys_revoked` and `trust_keys_revoked`.
+
+The instant is the clock of the machine that runs the restore.
+Where it reads a time before an earlier `dr` restore of the same Authority Plane, the numbers stay below what the Hosts hold and they go on refusing: their log says `a rollback`, and every call with a token answers `503`.
+Correct the clock, then plan and run the restore again.
 
 ### restore reconcile
 

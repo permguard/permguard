@@ -7,7 +7,7 @@
 //!
 //! | On a volume           | Here                                                              |
 //! | --------------------- | ----------------------------------------------------------------- |
-//! | `host/spaces.cbor`    | [`SharedSpaces`]: `permguard_spaces`, a row a space, and `permguard_floors`, the highest number a space removed had published under each name |
+//! | `host/spaces.cbor`    | [`SharedSpaces`]: `permguard_spaces`, a row a space, and `permguard_floors`, the highest number each name may have been published at before |
 //! | `host/platform.cbor`  | [`SharedPlatform`]: `permguard_platform`, the document, one row   |
 //! | `host/RESTORE`        | [`SharedRestore`]: `permguard_restore`, the marker, one row       |
 //! | `host/RESTORE-SPENT`  | [`SharedRestore`]: `permguard_restore_spent`, a `clone` run's spent receipt, one row |
@@ -575,7 +575,13 @@ pub fn retire_space(
     Ok(found.get())
 }
 
-/// The highest number each space the Host removed had published under each name.
+/// Keeps `floors` in the registry, the greater number of each name, under `held`: what the Host
+/// publishes from then on is above each.
+pub fn publish_above(database: &Database, held: &Lease, floors: &Floors) -> Result<(), String> {
+    under(database, held, |unit| raise(unit, floors))
+}
+
+/// The highest number each name may have been published at before what publishes it now.
 fn floors(database: &Database) -> Result<Floors, String> {
     let rows = database
         .write(|unit| unit.query("SELECT name, highest FROM permguard_floors", &[]))

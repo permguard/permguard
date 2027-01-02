@@ -4,14 +4,14 @@
 //! What a Plane declares of its space for the backup, the restore and the removal of a space, which
 //! the Host does as a whole and which know no Plane.
 //!
-//! | Rule                                     | Read by                                            |
-//! | ---------------------------------------- | -------------------------------------------------- |
-//! | what its tenants' stores issue meanwhile | the backup's inventory, and its verification       |
-//! | what it signs again                      | the backup's verification                          |
-//! | what it writes while a backup is taken   | the backup's verification                          |
-//! | whether it awaits `restore reconcile`    | the restore for disaster recovery                  |
-//! | the layouts it lays out                  | the start, and the removal of the space            |
-//! | the documents it publishes to Hosts      | the removal of the space, and the next one's start |
+//! | Rule                                     | Read by                                                 |
+//! | ---------------------------------------- | ------------------------------------------------------- |
+//! | what its tenants' stores issue meanwhile | the backup's inventory, and its verification            |
+//! | what it signs again                      | the backup's verification                               |
+//! | what it writes while a backup is taken   | the backup's verification                               |
+//! | whether it awaits `restore reconcile`    | the restore for disaster recovery                       |
+//! | the layouts it lays out                  | the start, and the removal of the space                 |
+//! | the documents it publishes to Hosts      | the removal of the space, a restore, and the next start |
 //!
 //! A rule holds in the spaces of its Plane alone: one Plane's never excuses a difference in
 //! another's. A space whose Plane declares nothing, or whose Plane this process does not know, is
@@ -118,6 +118,13 @@ impl PlaneRules {
         self.0
             .values()
             .flat_map(|rules| rules.layouts.iter().map(|(subsystem, _)| *subsystem))
+    }
+
+    /// The name of every document the Planes known here publish to other Hosts.
+    pub fn documents(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.0
+            .values()
+            .flat_map(|rules| rules.documents.iter().map(|document| document.name))
     }
 
     /// The layouts `space` is laid out under that no space of `left` is.

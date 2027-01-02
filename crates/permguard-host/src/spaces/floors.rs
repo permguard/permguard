@@ -1,8 +1,9 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The highest number each thing a removed space published had reached, which a space added since
-//! publishes above.
+//! The highest number each thing a space publishes may have reached before the state it has now,
+//! which it publishes above: in a space removed, for the one added since, and past the snapshot the
+//! Host was restored from.
 //!
 //! Every Host keeps the epoch of each key set of its Authority Plane, and the revision of the
 //! document it published, and refuses a lower one as a rollback, and the same one with another
@@ -15,9 +16,11 @@
 //! | the kind of a ring, `authority.tokens`  | the ring's epoch     |
 //! | a document, `identity-sources`          | its `revision`       |
 //!
-//! They are kept with the registry of the spaces, in the write that takes the space out of it, and
-//! recorded with the removal, so `restore reconcile` puts them back. A clone is another Host and
-//! has none of them.
+//! They are kept with the registry of the spaces. A removal writes them as it takes the space out of
+//! it, and its record has them, so `restore reconcile` puts them back. A restore for disaster
+//! recovery writes the instant it runs at, in milliseconds, under every name ([`Floors::all_at`]):
+//! what was published past the snapshot is not known, and no number raised one at a time is above
+//! that instant. A clone is another Host and has none of them.
 
 use std::collections::BTreeMap;
 
@@ -27,8 +30,8 @@ use permguard_objects::cbor::Value;
 /// The longest name.
 const MAX_NAME_BYTES: usize = 64;
 
-/// The highest number published under each name by the spaces the Host removed: never 0, a name
-/// that is not here having none.
+/// The highest number each name may have been published at before what publishes it now: never 0,
+/// a name that is not here having none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Floors(BTreeMap<String, u64>);
 
@@ -36,6 +39,15 @@ impl Floors {
     /// The highest number published under `name`, 0 for none.
     pub fn of(&self, name: &str) -> u64 {
         self.0.get(name).copied().unwrap_or_default()
+    }
+
+    /// Every one of `names` at `highest`.
+    pub fn all_at<'a>(names: impl IntoIterator<Item = &'a str>, highest: u64) -> Self {
+        let mut floors = Self::default();
+        for name in names {
+            floors.raise(name, highest);
+        }
+        floors
     }
 
     /// Whether there is none.

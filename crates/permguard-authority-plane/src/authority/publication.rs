@@ -14,8 +14,9 @@
 //! The document's `revision` is the revision of what it publishes: the Identity Sources'
 //! revision and the identities' revision together, their sum. Each only rises, so the sum rises
 //! with every change of a source or of an identity that admits one, and a Plane never meets one
-//! revision with two digests. An Authority Plane added to a Host that removed another counts from
-//! past the last document of that one ([`Publishing::above`]), which the same Planes hold.
+//! revision with two digests. An Authority Plane added to a Host that removed another, or restored
+//! from a snapshot, counts from past any document the same Planes may hold
+//! ([`Publishing::above`]).
 //!
 //! The document is one for every replica: it is kept in the Authority Plane's shared state, the
 //! table [`STORE`], signed by one replica at a time once per revision or refresh, and served by
@@ -73,8 +74,9 @@ pub struct Publishing {
     pub tokens: RingPresentation,
     pub trust: RingPresentation,
     pub published: std::sync::Arc<dyn Table<Published>>,
-    /// The highest revision an Authority Plane this Host removed had published, 0 for none: every
-    /// Host that held it refuses a document at or below it.
+    /// The highest revision the document may have been published at before: by an Authority Plane
+    /// this Host removed, or past the snapshot this one was restored from, 0 for none. Every Host
+    /// that holds such a document refuses one at or below it.
     pub above: u64,
 }
 
@@ -208,7 +210,7 @@ impl Authority {
 
     /// The revision of what the document publishes: the Identity Sources' revision and the
     /// identities' revision together, which rises with every change of either, counted from past
-    /// what an Authority Plane removed published.
+    /// what was published before.
     fn published_revision(&self, publishing: &Publishing) -> Result<u64, Refusal> {
         let sources = self.identity_sources.revision().map_err(unavailable)?;
         let identities = self.identities.revision().map_err(unavailable)?;

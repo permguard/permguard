@@ -847,6 +847,64 @@ fn a_revoked_key_leaves_the_set_at_once_and_an_active_one_is_replaced() {
     assert_eq!(slots, vec![thumbprint_part(&replacement)]);
 }
 
+/// D-060: what a ring is raised above never lifts a key published before it: a key beside others
+/// takes the next epoch, and the first of a set made anew, once every key of the one before is
+/// revoked, the first above it.
+#[test]
+fn a_set_made_anew_opens_above_what_the_ring_is_raised_to() {
+    let fixture = Fixture::new("raised");
+    let ring = fixture.ring();
+    ring.maintain().expect("first");
+    ring.raise_above(1_000);
+    let first = ring.active_key_id().expect("active").to_string();
+    let waiting = ring
+        .rotate(&Applying::for_tests(1), 1)
+        .expect("prepublished beside the first");
+    assert_eq!(waiting.epoch, 2);
+    let revoke = |ring: &Ring, seed, kid: &str| {
+        ring.revoke(
+            &Applying::for_tests(seed),
+            kid,
+            "restored",
+            None,
+            ring.epoch(),
+        )
+        .expect("revoked")
+        .epoch
+    };
+    assert_eq!(revoke(&ring, 2, &waiting.kid), 3, "the first is left");
+    assert_eq!(revoke(&ring, 3, &first), 1_001);
+    let statement = ring.statement().expect("published");
+    assert_eq!((statement.epoch, statement.keys.len()), (1_001, 1));
+    ring.raise_above(500);
+    let second = ring.active_key_id().expect("active").to_string();
+    assert_eq!(revoke(&ring, 4, &second), 1_003, "above it already");
+    drop(ring);
+
+    // Read back as it was written; a set left with no key at all opens above too.
+    let ring = fixture.ring();
+    let last = ring.active_key_id().expect("active").to_string();
+    append(
+        &fixture.dir(),
+        &Entry {
+            seq: journal_entries(&fixture.dir()).expect("journal").len() as u64 + 1,
+            kind: Kind::Revoked,
+            kid: last,
+            epoch: 1_004,
+            at: 1_800_000_000,
+            operation_id: None,
+            reason: Some("cut before its successor".to_owned()),
+            jwk: None,
+            compromised_at: None,
+        },
+    );
+    drop(ring);
+    let ring = fixture.ring();
+    ring.raise_above(2_000);
+    ring.maintain().expect("a key again");
+    assert_eq!(ring.epoch(), 2_001);
+}
+
 #[test]
 fn a_key_that_stopped_signing_is_revoked_once_and_its_half_is_not_destroyed_twice() {
     let fixture = Fixture::new("revoke-retired");
@@ -1203,6 +1261,17 @@ fn every_history_the_ring_does_not_allow_is_refused() {
                     kind: Kind::Bound,
                     kid: second.kid.clone(),
                     ..good[1].clone()
+                },
+            ],
+        ),
+        (
+            "an epoch raised beside a key published",
+            vec![
+                first.clone(),
+                good[1].clone(),
+                Entry {
+                    epoch: 9,
+                    ..second.clone()
                 },
             ],
         ),

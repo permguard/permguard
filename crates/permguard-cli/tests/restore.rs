@@ -221,9 +221,25 @@ impl Snapshot {
         Identity::open(held, custodied.provider).expect("the identity opens")
     }
 
-    /// The keys of `authority.tokens`, each with its state, the ring laid out first as a server
-    /// with the Authority Plane lays it out, its first key active, when `lay_out`.
-    fn token_keys(&self, lay_out: bool) -> Vec<(String, permguard_host::keys::record::State)> {
+    /// A copy of this snapshot under `name`, its configuration and volume as they are.
+    fn copied(&self, name: &str) -> Snapshot {
+        let dir = scratch(name);
+        copy_tree(&self.dir, &dir);
+        Snapshot {
+            volume: dir.join("volume"),
+            config: dir.join("server.yml"),
+            dir,
+        }
+    }
+
+    /// The epoch of `set`, `authority.tokens` or `authority.trust`, and its keys, each with its
+    /// state, the ring laid out first as a server with the Authority Plane lays it out, its first
+    /// key active, when `lay_out`.
+    fn authority_keys(
+        &self,
+        set: permguard_host::composition::RingId,
+        lay_out: bool,
+    ) -> (u64, Vec<(String, permguard_host::keys::record::State)>) {
         use permguard_server::offline;
         let config =
             offline::config(env!("CARGO_PKG_VERSION"), Some(&self.config)).expect("the config");
@@ -248,14 +264,14 @@ impl Snapshot {
         // Authority Plane records it before it lays its sets out.
         if lay_out {
             use permguard_host::spaces::SpaceStore as _;
-            permguard_host::spaces::VolumeSpaces::new(&held)
-                .store(
-                    &permguard_host::spaces::Spaces::from_spaces(
-                        permguard_host::keys::ring::testing::spaces(),
-                    )
-                    .expect("the spaces"),
-                )
-                .expect("the registry is written");
+            let registry = permguard_host::spaces::VolumeSpaces::new(&held);
+            if registry.load().expect("reads").is_none() {
+                let spaces = permguard_host::keys::ring::testing::spaces();
+                let spaces = permguard_host::spaces::Spaces::from_spaces(spaces);
+                registry
+                    .store(&spaces.expect("the spaces"))
+                    .expect("the registry is written");
+            }
         }
         let space = permguard_host::spaces::space_at(
             held.root(),
@@ -267,23 +283,16 @@ impl Snapshot {
         let ring = permguard_offline::factories::plane_ring_for(
             &config,
             &opener,
-            permguard_host_core::rings::in_space(
-                space,
-                permguard_host_core::rings::AUTHORITY_TOKENS,
-            ),
-            permguard_host::composition::AUTHORITY_TOKENS,
+            permguard_host_core::rings::in_space(space, set.as_str()),
+            set,
             permguard_host::composition::RingCustody::Tokens,
         )
         .expect("the ring");
         if lay_out {
             ring.maintain_now().expect("its first key");
         }
-        ring.view()
-            .expect("the view")
-            .keys
-            .into_iter()
-            .map(|key| (key.kid, key.state))
-            .collect()
+        let keys = ring.view().expect("the view").keys.into_iter();
+        (ring.epoch(), keys.map(|key| (key.kid, key.state)).collect())
     }
 
     /// A start under the volume's current claim: the identity opened, a new `BOOT` recorded.
@@ -622,46 +631,61 @@ fn a_restore_planned_under_another_claim_is_refused() {
     assert_eq!(snapshot.marker(), None);
 }
 
-/// BUG-0400: a `dr` restore revokes every published key of `authority.tokens`, so no token the
-/// Host lost signed after the snapshot, or revoked after it, is accepted again; a new key signs.
+/// BUG-0400 and D-060: a `dr` restore revokes every published key of `authority.tokens`, so no token
+/// the Host lost signed after the snapshot, or revoked after it, is accepted again, and of
+/// `authority.trust`, which it may have rotated away; a new key of each signs, above the instant of
+/// the restore. The same snapshot restored later publishes above the first restore.
 #[test]
-fn a_dr_restore_revokes_the_token_keys() {
+fn a_dr_restore_revokes_the_keys_the_authority_plane_publishes_and_raises_new_ones() {
+    use permguard_host::composition::{AUTHORITY_TOKENS, AUTHORITY_TRUST};
     use permguard_host::keys::record::State;
-    let snapshot = Snapshot::new("dr-tokens", "");
-    let published: Vec<String> = snapshot
-        .token_keys(true)
-        .into_iter()
-        .filter(|(_, state)| state.is_published())
-        .map(|(kid, _)| kid)
-        .collect();
-    assert!(!published.is_empty(), "a key signs before the restore");
-    snapshot.claim(snapshot.boot().generation + 1);
-    let plan = snapshot.dir.join("restore.plan");
-    json(&snapshot.plan("dr", &plan));
-    let ran = json(&snapshot.restore("dr", &plan));
-    let mut revoked: Vec<String> = ran["token_keys_revoked"]
-        .as_array()
-        .expect("the keys revoked")
-        .iter()
-        .map(|kid| kid.as_str().expect("a kid").to_owned())
-        .collect();
-    revoked.sort();
-    let mut expected = published.clone();
-    expected.sort();
-    assert_eq!(revoked, expected, "{ran}");
-    let after = snapshot.token_keys(false);
-    for kid in &published {
-        assert!(
-            after.contains(&(kid.clone(), State::Revoked)),
-            "{kid} revoked: {after:?}"
-        );
+    let sets = [
+        (AUTHORITY_TOKENS, "token_keys_revoked"),
+        (AUTHORITY_TRUST, "trust_keys_revoked"),
+    ];
+    let snapshot = Snapshot::new("dr-keys", "");
+    let published = sets.map(|(set, _)| {
+        let (epoch, keys) = snapshot.authority_keys(set, true);
+        assert_eq!(epoch, 1);
+        let published = keys.into_iter().filter(|(_, state)| state.is_published());
+        let kids: Vec<String> = published.map(|(kid, _)| kid).collect();
+        assert!(!kids.is_empty(), "a key signs before the restore");
+        kids
+    });
+    let copy = snapshot.copied("dr-keys-again");
+    let mut above = 1;
+    for lost in [&snapshot, &copy] {
+        lost.claim(lost.boot().generation + 1);
+        let plan = lost.dir.join("restore.plan");
+        json(&lost.plan("dr", &plan));
+        let ran = json(&lost.restore("dr", &plan));
+        let instant = ran["published_above"].as_u64().expect("an instant");
+        assert!(instant > above, "{instant} above {above}");
+        for ((set, answered), published) in sets.iter().zip(&published) {
+            let mut revoked: Vec<String> =
+                serde_json::from_value(ran[answered].clone()).expect("the keys revoked");
+            revoked.sort();
+            let mut expected = published.clone();
+            expected.sort();
+            assert_eq!(revoked, expected, "{ran}");
+            let (epoch, after) = lost.authority_keys(*set, false);
+            assert_eq!(epoch, instant + 1, "one new key");
+            for kid in published {
+                assert!(
+                    after.contains(&(kid.clone(), State::Revoked)),
+                    "{kid} revoked: {after:?}"
+                );
+            }
+            assert!(
+                after
+                    .iter()
+                    .any(|(kid, state)| *state == State::Active && !published.contains(kid)),
+                "a new key signs: {after:?}"
+            );
+            above = above.max(epoch);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
-    assert!(
-        after
-            .iter()
-            .any(|(kid, state)| *state == State::Active && !published.contains(kid)),
-        "a new key signs: {after:?}"
-    );
 }
 
 /// BUG-0402: a start under the claim the plan proved, between the plan and the run, moves the
@@ -916,6 +940,19 @@ fn spaces_of(volume: &Path, identifiers: &[&str]) -> permguard_host::spaces::Spa
     opened.spaces
 }
 
+/// Every file below `from`, copied to `to`.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("the copy");
+    for entry in std::fs::read_dir(from).expect("lists").flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("a type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("copied");
+        }
+    }
+}
+
 /// The registry the volume holds now.
 fn registry_of(volume: &Path) -> permguard_host::spaces::Spaces {
     use permguard_host::spaces::SpaceStore as _;
@@ -924,6 +961,22 @@ fn registry_of(volume: &Path) -> permguard_host::spaces::Spaces {
         .load()
         .expect("reads")
         .unwrap_or_default()
+}
+
+/// The registry on `volume` holds `spaces` after a `dr`, and the instant of the restore under each
+/// name an Authority Plane of the Host publishes, whether the snapshot had one or not (D-060).
+fn kept_and_raised(volume: &Path, spaces: &permguard_host::spaces::Spaces, at: &str) {
+    let registry = registry_of(volume);
+    assert!(registry.iter().eq(spaces.iter()), "{at}: every space kept");
+    let raised: Vec<_> = registry.floors().iter().collect();
+    let (_, instant) = raised.first().copied().expect("raised");
+    let names = ["authority.tokens", "authority.trust", "identity-sources"];
+    assert_eq!(raised, names.map(|name| (name, instant)), "{at}");
+    let now = permguard_core::time::unix_now() * 1000;
+    assert!(
+        (now - 600_000..=now).contains(&instant),
+        "{at}: {instant}, now {now}"
+    );
 }
 
 const AUTHORITY: &str = "permguard://cluster.local/global/local-region/platform/authority-plane";
@@ -998,7 +1051,7 @@ fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_aw
     );
     let restored = json(&snapshot.restore("dr", &plan));
     assert_eq!(restored["status_lists_retired"], 1, "{restored}");
-    assert_eq!(registry_of(&snapshot.volume), spaces, "every space kept");
+    kept_and_raised(&snapshot.volume, &spaces, "the restore");
     let marker = snapshot.marker().expect("recorded");
     assert_eq!(
         marker.audit_plane.as_ref(),
@@ -1441,7 +1494,7 @@ fn the_manifest_and_the_scan_cover_the_audit_and_inventory_planes_and_a_dr_keeps
     let (audit_state, inventory_state) = (state(&audit), state(&inventory));
     json(&snapshot.plan("dr", &plan));
     json(&snapshot.restore("dr", &plan));
-    assert_eq!(registry_of(&snapshot.volume), spaces, "every space kept");
+    kept_and_raised(&snapshot.volume, &spaces, "the restore");
     assert_eq!(state(&audit), audit_state, "the Audit Plane's state");
     assert_eq!(
         state(&inventory),
@@ -2174,31 +2227,7 @@ mod crashing {
 
     use permguard_host_core::storage::crash::{CRASH_AT, CRASH_HIT, POINTS};
 
-    /// Every file below `from`, copied to `to`.
-    fn copy_tree(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).expect("the copy");
-        for entry in std::fs::read_dir(from).expect("lists").flatten() {
-            let target = to.join(entry.file_name());
-            if entry.file_type().expect("a type").is_dir() {
-                copy_tree(&entry.path(), &target);
-            } else {
-                std::fs::copy(entry.path(), &target).expect("copied");
-            }
-        }
-    }
-
     impl Snapshot {
-        /// A copy of this snapshot under `name`, its configuration and volume as they are.
-        fn copied(&self, name: &str) -> Snapshot {
-            let dir = scratch(name);
-            copy_tree(&self.dir, &dir);
-            Snapshot {
-                volume: dir.join("volume"),
-                config: dir.join("server.yml"),
-                dir,
-            }
-        }
-
         /// `restore run` aborted at `point`'s `hit`-th pass; whether it died of that abort.
         fn restore_crashed(&self, mode: &str, plan: &Path, point: &str, hit: u64) -> bool {
             use std::os::unix::process::ExitStatusExt as _;
@@ -2315,16 +2344,38 @@ mod crashing {
 
     #[test]
     fn every_crash_point_of_a_dr_restore_run_recovers_to_one_restore() {
+        use permguard_host::composition::{AUTHORITY_TOKENS, AUTHORITY_TRUST};
+        use permguard_host::keys::record::State;
         let base = Snapshot::new("crash-base", "");
-        let spaces = spaces_of(&base.volume, &[CONTROL, DATA]);
+        let spaces = spaces_of(&base.volume, &[AUTHORITY, CONTROL, DATA]);
+        let published = [AUTHORITY_TOKENS, AUTHORITY_TRUST].map(|set| {
+            let (_, keys) = base.authority_keys(set, true);
+            (set, keys[0].0.clone())
+        });
         let control = spaces
             .of(&permguard_core::identifier::PermguardId::parse(CONTROL).expect("parses"))
             .expect("held")
             .plane_id();
         let crashed = crash_round(&base, "dr", |round, _, at| {
-            assert_eq!(registry_of(&round.volume), spaces, "{at}: every space kept");
+            kept_and_raised(&round.volume, &spaces, at);
             let marker = round.marker().expect("recorded");
             assert!(marker.awaits(control), "{at}: the Control Plane awaits");
+            let instant = registry_of(&round.volume).floors().of("authority.trust");
+            for (set, kid) in &published {
+                // Maintained as at the next start: a run stopped between the revocation and its
+                // successor leaves a set with no key, which opens its next one.
+                let (epoch, keys) = round.authority_keys(*set, true);
+                assert!(epoch > instant, "{at}: {epoch}, above {instant}");
+                assert!(keys.contains(&(kid.clone(), State::Revoked)), "{at}");
+                let left: Vec<_> = keys
+                    .iter()
+                    .filter(|(_, state)| state.is_published())
+                    .collect();
+                assert!(
+                    left.len() == 1 && left[0].1 == State::Active,
+                    "{at}: {keys:?}"
+                );
+            }
         });
         assert!(
             crashed >= 4,

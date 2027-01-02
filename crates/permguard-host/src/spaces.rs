@@ -129,7 +129,7 @@ impl Spaces {
         self.spaces.iter()
     }
 
-    /// The highest number published under each name by the spaces the Host removed.
+    /// The highest number each name may have been published at before what publishes it now.
     pub fn floors(&self) -> &Floors {
         &self.floors
     }

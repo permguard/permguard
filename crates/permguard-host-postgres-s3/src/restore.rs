@@ -86,6 +86,14 @@ impl Fence {
             .context("releasing the Host's lease")
     }
 
+    /// Keeps `floors` in the registry of the spaces, under this holding: what the Host publishes
+    /// from then on is above each.
+    pub fn publish_above(&self, floors: &Floors) -> Result<()> {
+        permguard_host_postgres::host_state::publish_above(&self.database, &self.lease, floors)
+            .map_err(anyhow::Error::msg)
+            .context("keeping what the Host publishes above")
+    }
+
     /// The space `plane_id` removed again, its rows and its objects, under this holding: what
     /// `restore reconcile` does when it replays a `host spaces remove`. Answers whether the
     /// registry held it. The registry holds from then on what the record of the removal says the

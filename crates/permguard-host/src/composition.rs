@@ -1160,8 +1160,8 @@ impl HostBuilder {
         self
     }
 
-    /// The highest number the spaces this Host removed published under each name, from its
-    /// registry: what a Plane publishes its documents above ([`Registration::published_above`]).
+    /// The highest number each name may have been published at before, from the Host's registry:
+    /// what a Plane publishes its documents above ([`Registration::published_above`]).
     pub fn floors(mut self, floors: crate::spaces::Floors) -> Self {
         self.floors = floors;
         self
@@ -2124,7 +2124,8 @@ impl Registration {
     }
 
     /// The number this Plane publishes its document `name` above, which its storage rules declare:
-    /// the highest a space this Host removed had published it at, 0 for none.
+    /// the highest it may have been published at by a space this Host removed, or past the snapshot
+    /// this Host was restored from, 0 for none.
     pub fn published_above(&self, name: &str) -> Result<u64, CompositionError> {
         self.documents
             .get(name)

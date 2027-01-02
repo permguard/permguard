@@ -52,8 +52,9 @@ impl std::error::Error for OpenError {}
 pub struct Stores {
     pub ring: Arc<dyn RingStore>,
     pub slots: Arc<dyn SlotStore>,
-    /// The highest epoch a space the Host removed published a ring of this kind at, 0 for none: the
-    /// first key of this one is above it ([`crate::spaces::Floors`]).
+    /// The highest epoch a ring of this kind may have been published at by a space the Host
+    /// removed, or past the snapshot the Host was restored from, 0 for none: a set made anew opens
+    /// above it ([`crate::spaces::Floors`]).
     pub above: u64,
 }
 

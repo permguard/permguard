@@ -17,7 +17,7 @@
 //!
 //! | Mode       | The run, in order                                                                     |
 //! | ---------- | ------------------------------------------------------------------------------------- |
-//! | `dr`       | every space's producer runs rolled over (WP-7.7), the `authority.tokens` keys revoked, the Authority Plane's status lists retired, the marker naming the Authority and Control Planes' spaces awaiting reconcile, the plan spent |
+//! | `dr`       | every space's producer runs rolled over (WP-7.7), what the Authority Plane publishes raised above the instant of the restore, its `authority.tokens` and `authority.trust` keys revoked and new ones in their place, its status lists retired, the marker naming the Authority and Control Planes' spaces awaiting reconcile, the plan spent |
 //! | `forensic` | the marker, the plan spent                                                            |
 //! | `clone`    | the plan spent, the snapshot's spaces retired, the offline emergency reset, the marker |
 //!
@@ -157,6 +157,13 @@ struct RestoreReport {
     /// The `authority.tokens` keys a `dr` restore revoked (BUG-0400).
     #[serde(skip_serializing_if = "Option::is_none")]
     token_keys_revoked: Option<Vec<String>>,
+    /// The `authority.trust` keys a `dr` restore revoked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trust_keys_revoked: Option<Vec<String>>,
+    /// The number the epochs of both key sets and the revision of the Identity Sources go on above
+    /// after a `dr` restore: its instant, in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    published_above: Option<u64>,
     /// The Authority Plane's status lists a `dr` restore retired, so no entry is drawn twice.
     #[serde(skip_serializing_if = "Option::is_none")]
     status_lists_retired: Option<u64>,
@@ -219,6 +226,12 @@ impl Report for RestoreReport {
                  with their credentials."
             )?;
             writeln!(out)?;
+        }
+        for kid in self.trust_keys_revoked.iter().flatten() {
+            writeln!(out, "revoked           {kid}")?;
+        }
+        if let Some(above) = self.published_above {
+            writeln!(out, "published above   {above}")?;
         }
         if let Some(retired) = self.status_lists_retired {
             writeln!(out, "status lists      {retired} retired")?;
@@ -963,10 +976,13 @@ fn run(
         Mode::Dr => Some(roll_over_streams(&held, &opened, &rings, &time)?),
         Mode::Forensic | Mode::Clone => None,
     };
-    // The token keys too, before the marker: a crash between leaves the run to be done again,
-    // which revokes the key the first run made active, one that never signed.
-    let token_keys_revoked = match mode {
-        Mode::Dr => Some(revoke_token_keys(&mutations, &rings)?),
+    // What the Authority Plane publishes too, before the marker: a crash between leaves the run to
+    // be done again, which revokes the keys the first run made active, which never signed.
+    let published = match mode {
+        Mode::Dr => Some(publish_anew(&mutations, &rings, &time, |floors| {
+            let registry = permguard_host::spaces::VolumeSpaces::new(&held);
+            registry.store(&spaces.clone().above(floors))
+        })?),
         Mode::Forensic | Mode::Clone => None,
     };
     // The status lists too, before the marker: a run again finds them retired and retires none.
@@ -988,7 +1004,9 @@ fn run(
             plan_id: plan.plan_id.clone(),
             reset: None,
             streams,
-            token_keys_revoked,
+            published_above: published.as_ref().and_then(|published| published.above),
+            token_keys_revoked: published.as_ref().map(|published| published.tokens.clone()),
+            trust_keys_revoked: published.map(|published| published.trust),
             status_lists_retired,
             awaiting_reconcile,
             spaces_retired: None,
@@ -1114,6 +1132,8 @@ impl Cloned {
             reset: self.reset,
             streams: None,
             token_keys_revoked: None,
+            trust_keys_revoked: None,
+            published_above: None,
             status_lists_retired: None,
             awaiting_reconcile: None,
             spaces_retired: Some(self.retired.unwrap_or_default()),
@@ -1334,33 +1354,87 @@ fn rolled_over() -> [permguard_stream::engine::Descriptor; 2] {
     ]
 }
 
-/// Rolls every producer run of the volume over (WP-7.7, owner decision of 2026-10-26): each ends
-/// at its snapshot's last durable record and its successor opens under the boot id the restore's
-/// identity open recorded. Every producer directory is read first: one of a stream this restore
-/// does not know refuses it, nothing written.
-/// Revokes every published key of `authority.tokens` in a `dr` restore (BUG-0400). The Host lost
-/// may have issued tokens after the snapshot, and revoked some, that the restored Authority does
-/// not know: neither can be revoked, or refused, one by one, so every token a key of the ring
-/// signed is refused. The prepublished key goes too, which the Host lost may have activated and
-/// signed with; the active one last, replaced by a key generated now. Answers the kids revoked.
-fn revoke_token_keys(
+/// What a `dr` restore changed of what the Authority Plane publishes.
+struct PublishedAnew {
+    /// The kids revoked of `authority.tokens`, and of `authority.trust`.
+    tokens: Vec<String>,
+    trust: Vec<String>,
+    /// The number each goes on above; none on a Host that runs no Authority Plane.
+    above: Option<u64>,
+}
+
+/// Raises what the Authority Plane publishes to other Hosts above what they may hold, and retires
+/// both key sets, in a `dr` restore (`req1-iam-community.md` Restore and clone). Every Host keeps the
+/// epoch of each set and the revision of the Identity Sources, and refuses a lower one: the Host
+/// lost may have raised each past the snapshot, by as much as nobody knows, so each goes on above
+/// the instant of the restore in milliseconds, which numbers raised one at a time do not reach, or
+/// above the snapshot's own where that is higher. `keep` writes that in the registry first, so a
+/// run done again after a crash, or a start, never publishes below it.
+///
+/// A set goes up with a new key alone, the snapshot's revoked. A `tokens` key may have signed tokens
+/// the restored Authority does not know, so can neither revoke nor refuse one by one (BUG-0400). A
+/// `trust` key may have been rotated away for a reason, and nothing needs it: it signs the Identity
+/// Sources alone, which the next start signs again, and a Host verified the document it holds when
+/// it took it.
+fn publish_anew(
     mutations: &dyn permguard_host::operations::mutation::Engine,
     rings: &[Arc<permguard_host::keys::ring::Ring>],
+    time: &permguard_host::time::TimeGuard,
+    keep: impl FnOnce(&permguard_host::spaces::Floors) -> Result<(), String>,
+) -> Result<PublishedAnew, Failure> {
+    use permguard_host_core::rings::{AUTHORITY_TOKENS, AUTHORITY_TRUST, of_kind};
+
+    let instant = time.trusted_now().map_err(|anomaly| {
+        Failure::unavailable(format!("the instant of the restore: {anomaly}"))
+    })?;
+    let above = u64::try_from(instant)
+        .ok()
+        .and_then(|seconds| seconds.checked_mul(1000))
+        .ok_or_else(|| Failure::unavailable("the clock reads no instant a restore runs at"))?;
+    let sets = [AUTHORITY_TOKENS, AUTHORITY_TRUST];
+    let planes = super::offline_ops::plane_rules();
+    keep(&permguard_host::spaces::Floors::all_at(
+        sets.into_iter().chain(planes.documents()),
+        above,
+    ))
+    .map_err(|error| Failure::unavailable(format!("raising what the Host publishes: {error}")))?;
+    let revoke = |set: &str, reason: &str| {
+        let Some(ring) = rings.iter().find(|ring| of_kind(ring.id(), set)) else {
+            return Ok(None);
+        };
+        ring.raise_above(above);
+        revoke_keys(mutations, ring, reason).map(Some)
+    };
+    let tokens = revoke(
+        AUTHORITY_TOKENS,
+        "a dr restore: the Host lost may have signed tokens after the snapshot",
+    )?;
+    let trust = revoke(
+        AUTHORITY_TRUST,
+        "a dr restore: the Host lost may have rotated the key away after the snapshot",
+    )?;
+    Ok(PublishedAnew {
+        above: (tokens.is_some() || trust.is_some()).then_some(above),
+        tokens: tokens.unwrap_or_default(),
+        trust: trust.unwrap_or_default(),
+    })
+}
+
+/// Revokes every published key of `ring`. The prepublished key goes too, which the Host lost may
+/// have activated and signed with; the active one last, replaced by a key generated now. Answers the
+/// kids revoked.
+fn revoke_keys(
+    mutations: &dyn permguard_host::operations::mutation::Engine,
+    ring: &permguard_host::keys::ring::Ring,
+    reason: &str,
 ) -> Result<Vec<String>, Failure> {
     use permguard_host::keys::record::State;
     use permguard_host::keys::ring::{AUDIT_REVOKED, DOMAIN, REVOKE_RUN};
     use permguard_host::operations::mutation::{Applied, Begin, Failure as Refused};
-    use permguard_host_core::rings::AUTHORITY_TOKENS;
 
-    let Some(ring) = rings
-        .iter()
-        .find(|ring| permguard_host_core::rings::of_kind(ring.id(), AUTHORITY_TOKENS))
-    else {
-        return Ok(Vec::new());
-    };
     let view = ring
         .view()
-        .map_err(|error| Failure::unavailable(format!("reading `{AUTHORITY_TOKENS}`: {error}")))?;
+        .map_err(|error| Failure::unavailable(format!("reading `{}`: {error}", ring.id())))?;
     let mut published: Vec<_> = view
         .keys
         .into_iter()
@@ -1382,13 +1456,7 @@ fn revoke_token_keys(
                 },
                 |applying| {
                     let transition = ring
-                        .revoke(
-                            applying,
-                            &key.kid,
-                            "a dr restore: the Host lost may have signed tokens after the snapshot",
-                            None,
-                            ring.epoch(),
-                        )
+                        .revoke(applying, &key.kid, reason, None, ring.epoch())
                         .map_err(|error| Refused::Refused(error.to_string()))?;
                     Ok(Applied {
                         revision: transition.epoch,
@@ -1403,6 +1471,10 @@ fn revoke_token_keys(
     Ok(revoked)
 }
 
+/// Rolls every producer run of the volume over (WP-7.7, owner decision of 2026-10-26): each ends
+/// at its snapshot's last durable record and its successor opens under the boot id the restore's
+/// identity open recorded. Every producer directory is read first: one of a stream this restore
+/// does not know refuses it, nothing written.
 fn roll_over_streams(
     held: &Volume,
     opened: &permguard_host::identity::Identity,
@@ -2071,10 +2143,18 @@ fn ran_shared(
         )
         .map_err(|error| Failure::unavailable(format!("consuming the plan: {error}")))
     };
-    // The token keys and the status lists before the marker, as on a volume; no producer run
-    // to roll over, the shared backend keeping none (E6).
-    let token_keys_revoked = match mode {
-        Mode::Dr => Some(revoke_token_keys(host.mutations.as_ref(), &rings)?),
+    // What the Authority Plane publishes and the status lists before the marker, as on a volume; no
+    // producer run to roll over, the shared backend keeping none (E6).
+    let published = match mode {
+        Mode::Dr => Some(publish_anew(
+            host.mutations.as_ref(),
+            &rings,
+            &host.time,
+            |floors| {
+                let kept = fence.publish_above(floors);
+                kept.map_err(|error| format!("{error:#}"))
+            },
+        )?),
         Mode::Forensic | Mode::Clone => None,
     };
     let status_lists_retired = match mode {
@@ -2094,7 +2174,9 @@ fn ran_shared(
                 plan_id: plan.plan_id.clone(),
                 reset: None,
                 streams: None,
-                token_keys_revoked,
+                published_above: published.as_ref().and_then(|published| published.above),
+                token_keys_revoked: published.as_ref().map(|published| published.tokens.clone()),
+                trust_keys_revoked: published.map(|published| published.trust),
                 status_lists_retired,
                 awaiting_reconcile,
                 spaces_retired: None,

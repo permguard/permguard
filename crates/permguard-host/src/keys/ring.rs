@@ -25,7 +25,7 @@
 use permguard_host_core::statement::RingStatement;
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -469,11 +469,12 @@ impl Materialized {
                     ));
                 }
                 self.suite = Some(suite);
-                // The first key opens the ring above every epoch a removed space published, at any
-                // from 1 up; each later one at the next.
-                epoch = match self.seq {
-                    0 => entry.epoch.max(1),
-                    _ => epoch.saturating_add(1),
+                // A set made anew, its first key or the one that follows a set revoked whole, opens
+                // at any epoch above the last; a key beside others published, at the next.
+                let next = epoch.saturating_add(1);
+                epoch = match self.published().next() {
+                    None => entry.epoch.max(next),
+                    Some(_) => next,
                 };
                 self.keys.push(KeyView {
                     kid: entry.kid.clone(),
@@ -673,8 +674,8 @@ pub struct Ring {
     undone: Arc<AtomicBool>,
     /// How old that reading may be when the ring signs or publishes: [`FRESH_FOR`].
     fresh_for: Duration,
-    /// The epoch the ring's first key is above, 0 for none.
-    above: u64,
+    /// The epoch a set made anew opens above, 0 for none.
+    above: AtomicU64,
 }
 
 /// How long a ring on a store other instances share signs and publishes from what it read before
@@ -821,7 +822,7 @@ impl Ring {
             read_at: Mutex::new(std::time::Instant::now()),
             undone: Arc::new(AtomicBool::new(false)),
             fresh_for: FRESH_FOR,
-            above: 0,
+            above: AtomicU64::new(0),
         };
         Ok(opened)
     }
@@ -831,11 +832,18 @@ impl Ring {
         *self.hold.write().unwrap_or_else(PoisonError::into_inner) = Some(hold);
     }
 
-    /// Opens the ring's first epoch above `highest`, what a space the Host removed published a ring
-    /// of this kind at; a ring that has a key goes on from its own.
-    pub(crate) fn above(mut self, highest: u64) -> Self {
-        self.above = highest;
+    /// Opens a set of the ring made anew above `highest`, what a ring of its kind was published at
+    /// by a space the Host removed, or by this one past the snapshot it was restored from: the
+    /// first key of all, and the one that follows a set revoked whole. A key published beside
+    /// others goes on from their epoch.
+    pub(crate) fn above(self, highest: u64) -> Self {
+        self.raise_above(highest);
         self
+    }
+
+    /// [`Ring::above`] for a ring that is open: the greater of `highest` and what it had.
+    pub fn raise_above(&self, highest: u64) {
+        self.above.fetch_max(highest, Ordering::SeqCst);
     }
 
     /// Signs the ring's bindings with `binder`.
@@ -1125,10 +1133,15 @@ impl Ring {
         }
     }
 
+    /// The epoch a set made anew follows, the ring being at `epoch`.
+    fn anew(&self, epoch: u64) -> u64 {
+        epoch.max(self.above.load(Ordering::SeqCst))
+    }
+
     fn entry(&self, kind: Kind, kid: &str, epoch_step: u64, at: u64) -> Entry {
         let state = self.read();
-        let epoch = match state.seq {
-            0 => self.above,
+        let epoch = match (kind, state.published().next()) {
+            (Kind::Prepublished, None) => self.anew(state.epoch),
             _ => state.epoch,
         };
         Entry {
@@ -1657,7 +1670,7 @@ impl Ring {
             )));
         }
         let now = self.time.now_secs();
-        let (was, published, destroyed, waiting) = {
+        let (was, published, destroyed, waiting, alone) = {
             let state = self.read();
             let key = state.key(kid).map(|key| key.state);
             (
@@ -1665,6 +1678,7 @@ impl Ring {
                 key.is_some_and(State::is_published),
                 state.destroyed.contains(kid),
                 state.prepublished().map(|key| key.kid.clone()),
+                state.published().all(|key| key.kid == kid),
             )
         };
         let revoked = Entry {
@@ -1682,10 +1696,11 @@ impl Ring {
             let successor = match waiting {
                 Some(kid) => kid,
                 None => {
-                    let prepublished = self.prepare(
-                        Self::following(&revoked, Kind::Prepublished, "", 1, now),
-                        revoked.operation_id,
-                    )?;
+                    let mut following = Self::following(&revoked, Kind::Prepublished, "", 1, now);
+                    if alone {
+                        following.epoch = self.anew(revoked.epoch).saturating_add(1);
+                    }
+                    let prepublished = self.prepare(following, revoked.operation_id)?;
                     let kid = prepublished.kid.clone();
                     entries.push(prepublished);
                     kid
